@@ -11,7 +11,8 @@ from pathlib import Path
 from fastapi import HTTPException, UploadFile
 from PIL import Image, ImageOps
 
-from . import config
+from . import config, pdfwork
+from .safe_env import safe_env
 
 log = logging.getLogger("pfh.convert")
 
@@ -100,12 +101,12 @@ CALC_EXT = {".xls", ".xlsx", ".ods", ".csv"}
 
 
 def _soffice(src: Path, work: Path, fmt: str) -> subprocess.CompletedProcess:
-    env = {**os.environ, "HOME": str(work)}
+    env = safe_env({"HOME": str(work), "USERPROFILE": str(work)})
     profile = (work / "profile").as_uri()
     return subprocess.run(
         [config.SOFFICE, "--headless", "--norestore", f"-env:UserInstallation={profile}", "--convert-to", fmt,
          "--outdir", str(work), str(src)],
-        capture_output=True, text=True, timeout=180, env=env)
+        capture_output=True, text=True, timeout=170, env=env)
 
 
 def _office_to_pdf(src: Path, out: Path, single_page_sheets: bool = False) -> None:
@@ -141,10 +142,24 @@ def _check_pdf(p: Path) -> None:
         raise HTTPException(400, "File PDF không hợp lệ")
 
 
-async def run_limited(fn, *args):
-    """Run a blocking CPU/memory heavy function in a thread, at most 2 at a time."""
+BUSY_MSG = "Tệp PDF quá phức tạp hoặc bị lỗi"
+
+
+async def run_limited(fn, *args, timeout: float | None = None):
+    """Run a blocking CPU/memory heavy function in a thread, at most 2 at a time (optional timeout)."""
     async with _slots():
-        return await asyncio.to_thread(fn, *args)
+        if timeout is None:
+            return await asyncio.to_thread(fn, *args)
+        return await asyncio.wait_for(asyncio.to_thread(fn, *args), timeout)
+
+
+async def run_pdf(fn, *args, timeout: float = pdfwork.TIMEOUT):
+    """Run a pdfwork worker function in the killable process pool under the same 2-slot limit."""
+    async with _slots():
+        try:
+            return pdfwork.unwrap(await pdfwork.run(fn, *args, timeout=timeout))
+        except asyncio.TimeoutError:
+            raise HTTPException(400, BUSY_MSG)
 
 
 async def to_pdf(src: Path, ext: str, out: Path, single_page_sheets: bool = False) -> None:
@@ -154,6 +169,9 @@ async def to_pdf(src: Path, ext: str, out: Path, single_page_sheets: bool = Fals
     elif ext in IMAGE_EXT:
         await run_limited(_image_to_pdf, src, out)
     elif ext in OFFICE_EXT:
-        await run_limited(_office_to_pdf, src, out, single_page_sheets)
+        try:
+            await run_limited(_office_to_pdf, src, out, single_page_sheets, timeout=180)
+        except asyncio.TimeoutError:
+            raise HTTPException(400, "Chuyển đổi sang PDF quá lâu")
     else:
         raise HTTPException(400, f"Không hỗ trợ định dạng {ext or '(không có đuôi)'}")

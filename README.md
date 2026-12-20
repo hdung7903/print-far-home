@@ -69,7 +69,7 @@ Mặc định hub chỉ lắng nghe ở `127.0.0.1:8080`, để chạy sau một
 - **Cloudflare Tunnel:** trỏ tunnel về `http://127.0.0.1:8080`.
 - Chỉ thử trong mạng LAN: đổi port thành `"8080:8000"` và để trống `PUBLIC_URL`.
 
-Nếu proxy không chạy trên cùng máy với container, đặt `FORWARDED_ALLOW_IPS` thành IP của proxy.
+Nếu proxy chạy trong Docker (Traefik/Coolify/Caddy) hoặc trên máy khác, đặt `FORWARDED_ALLOW_IPS` thành đúng IP của proxy (vd `172.18.0.2`). Đừng đặt cả dải IP nội bộ nếu port được mở ra Internet, vì như vậy ai cũng giả mạo được địa chỉ IP của mình.
 
 > Image nhỏ hơn nhiều nếu bỏ hỗ trợ file Office: `docker compose build --build-arg INSTALL_LIBREOFFICE=false`
 

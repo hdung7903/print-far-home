@@ -6,7 +6,8 @@
 #   --public-url URL             public https URL (sets PUBLIC_URL)
 #   --with-office                install LibreOffice with Homebrew (cask) if missing
 #   --uninstall [--purge]        remove the LaunchDaemon and /usr/local/pfh (keeps config/data unless --purge)
-# The daemon runs as the invoking admin user (SUDO_USER): admin users may manage CUPS queues (lpadmin).
+# The daemon runs as a dedicated hidden, non-admin service account (_pfh); SUDO_USER is only used to run
+# brew/npm unprivileged. CUPS queues are NOT auto-created (PFH_AUTO_SETUP=false): the agent uses existing queues.
 set -eu
 
 APP=/usr/local/pfh
@@ -14,6 +15,8 @@ CONF_DIR=/usr/local/etc/pfh
 ENV_FILE=$CONF_DIR/pfh.env
 DATA=/usr/local/var/pfh
 LOG=/usr/local/var/log/pfh.log
+SVC_USER=_pfh
+SVC_GROUP=_pfh
 LABEL=vn.printfarhome.hub
 PLIST=/Library/LaunchDaemons/$LABEL.plist
 
@@ -39,6 +42,52 @@ have() { command -v "$1" >/dev/null 2>&1; }
 [ "$(uname -s)" = "Darwin" ] || die "Script này chỉ dành cho macOS."
 [ "$(id -u)" -eq 0 ] || die "Hãy chạy bằng sudo."
 
+# Refuse to operate on symlinked paths (we run as root and chown/touch them).
+no_symlink() {
+  for p in "$@"; do
+    [ ! -L "$p" ] || die "$p là symlink - từ chối thao tác (kiểm tra và xoá symlink rồi chạy lại)."
+  done
+}
+
+# Pick a free numeric id in 400-499 that is unused as both a UID and a GID.
+free_id() {
+  used=$( { dscl . -list /Users UniqueID; dscl . -list /Groups PrimaryGroupID; } 2>/dev/null | awk '{print $2}')
+  n=499
+  while [ "$n" -ge 400 ]; do
+    echo "$used" | grep -qx "$n" || { echo "$n"; return 0; }
+    n=$((n-1))
+  done
+  return 1
+}
+
+ensure_service_account() {
+  if dscl . -read "/Groups/$SVC_GROUP" PrimaryGroupID >/dev/null 2>&1; then
+    GID_V=$(dscl . -read "/Groups/$SVC_GROUP" PrimaryGroupID | awk '{print $2}')
+  else
+    GID_V=$(free_id) || die "Không tìm được GID trống trong 400-499."
+    dscl . -create "/Groups/$SVC_GROUP"
+    dscl . -create "/Groups/$SVC_GROUP" PrimaryGroupID "$GID_V"
+    dscl . -create "/Groups/$SVC_GROUP" RealName "Print Far Home service"
+    dscl . -create "/Groups/$SVC_GROUP" Password '*'
+  fi
+  if ! dscl . -read "/Users/$SVC_USER" UniqueID >/dev/null 2>&1; then
+    UID_V=$(free_id) || die "Không tìm được UID trống trong 400-499."
+    dscl . -create "/Users/$SVC_USER"
+    dscl . -create "/Users/$SVC_USER" UserShell /usr/bin/false
+    dscl . -create "/Users/$SVC_USER" RealName "Print Far Home service"
+    dscl . -create "/Users/$SVC_USER" UniqueID "$UID_V"
+    dscl . -create "/Users/$SVC_USER" PrimaryGroupID "$GID_V"
+    dscl . -create "/Users/$SVC_USER" NFSHomeDirectory /var/empty
+    dscl . -create "/Users/$SVC_USER" Password '*'
+    dscl . -create "/Users/$SVC_USER" IsHidden 1
+    log "Đã tạo tài khoản dịch vụ ẩn $SVC_USER (uid $UID_V, không phải admin)"
+  fi
+  # never let the service account be an admin (CUPS SystemGroup = admin would grant it root-equivalent power)
+  dscl . -delete /Groups/admin GroupMembership "$SVC_USER" 2>/dev/null || true
+  id -Gn "$SVC_USER" 2>/dev/null | tr ' ' '\n' | grep -qx admin && die "$SVC_USER thuộc nhóm admin - từ chối."
+  return 0
+}
+
 unload_daemon() {
   launchctl bootout "system/$LABEL" 2>/dev/null || launchctl unload "$PLIST" 2>/dev/null || true
 }
@@ -50,7 +99,9 @@ if [ "$UNINSTALL" -eq 1 ]; then
   rm -rf "$APP"
   if [ "$PURGE" -eq 1 ]; then
     rm -rf "$CONF_DIR" "$DATA" "$LOG"
-    log "Đã xoá cả cấu hình, dữ liệu và log."
+    dscl . -delete "/Users/$SVC_USER" 2>/dev/null || true
+    dscl . -delete "/Groups/$SVC_GROUP" 2>/dev/null || true
+    log "Đã xoá cả cấu hình, dữ liệu, log và tài khoản $SVC_USER."
   else
     log "Giữ lại $CONF_DIR, $DATA và $LOG (thêm --purge để xoá)."
   fi
@@ -59,9 +110,7 @@ fi
 
 RUN_USER=${SUDO_USER:-}
 [ -n "$RUN_USER" ] && [ "$RUN_USER" != root ] || die "Hãy chạy bằng 'sudo' từ tài khoản admin thường (không phải đăng nhập trực tiếp bằng root)."
-id -Gn "$RUN_USER" | tr ' ' '\n' | grep -qx admin || die "Tài khoản $RUN_USER không thuộc nhóm admin (cần để quản lý máy in CUPS)."
-RUN_HOME=$(dscl . -read "/Users/$RUN_USER" NFSHomeDirectory 2>/dev/null | sed 's/^NFSHomeDirectory: //')
-[ -d "${RUN_HOME:-}" ] || RUN_HOME=/Users/$RUN_USER
+id -Gn "$RUN_USER" | tr ' ' '\n' | grep -qx admin || die "Tài khoản $RUN_USER không thuộc nhóm admin."
 
 case "$LISTEN" in ""|127.0.0.1|0.0.0.0) ;; *) die "--listen chỉ nhận 127.0.0.1 hoặc 0.0.0.0" ;; esac
 case "$PORT" in
@@ -107,7 +156,8 @@ fi
 if [ ! -f "$ROOT/web/dist/index.html" ]; then
   have npm || die "Thiếu web/dist và chưa có Node.js. Cài: brew install node (>= 18) rồi chạy lại, hoặc build web trên máy khác (scripts/build-dist.sh)."
   log "Build web"
-  sudo -u "$RUN_USER" -H sh -c "cd '$ROOT/web' && npm ci && npm run build"
+  # no install scripts, run unprivileged
+  sudo -u "$RUN_USER" -H sh -c "cd '$ROOT/web' && npm ci --ignore-scripts && npm run build"
 fi
 [ -f "$ROOT/web/dist/index.html" ] || die "web/dist/index.html không tồn tại sau khi build."
 if [ ! -f "$ROOT/dist/agent/pfh_agent.tar.gz" ]; then
@@ -117,6 +167,8 @@ fi
 # ---- copy app ----
 log "Sao chép ứng dụng vào $APP"
 unload_daemon
+no_symlink "$APP" "$CONF_DIR" "$ENV_FILE" "$DATA" "$LOG"
+ensure_service_account
 mkdir -p "$APP/web" "$APP/dist" "$CONF_DIR" "$DATA" "$(dirname "$LOG")"
 rm -rf "$APP/server" "$APP/agent" "$APP/web/dist" "$APP/dist/agent"
 copy_tree() {
@@ -162,14 +214,20 @@ default_env PORT 8080
 default_env LOCAL_AGENT_MODE spawn
 default_env ENABLE_LOCAL_AGENT true
 default_env DATA_DIR "$DATA"
+default_env PFH_AUTO_SETUP false
 [ -z "$LISTEN" ] || set_env HOST "$LISTEN"
 [ -z "$PORT" ] || set_env PORT "$PORT"
 [ -z "$PUBLIC_URL" ] || set_env PUBLIC_URL "$PUBLIC_URL"
-chown "$RUN_USER" "$ENV_FILE"
-chmod 600 "$ENV_FILE"
+no_symlink "$ENV_FILE"
+chown -h root:"$SVC_GROUP" "$ENV_FILE"
+chmod 640 "$ENV_FILE"
+chown -h root:wheel "$CONF_DIR"; chmod 755 "$CONF_DIR"
 HOST_V=$(get_env HOST); PORT_V=$(get_env PORT)
-chown -R "$RUN_USER" "$DATA"
-touch "$LOG"; chown "$RUN_USER" "$LOG"; chmod 640 "$LOG"
+chown -hR "$SVC_USER:$SVC_GROUP" "$DATA"
+chmod 700 "$DATA"
+no_symlink "$LOG"
+( umask 027; touch "$LOG" )
+chown -h "$SVC_USER:$SVC_GROUP" "$LOG"; chmod 640 "$LOG"
 
 # ---- LaunchDaemon ----
 log "Tạo LaunchDaemon $LABEL"
@@ -178,14 +236,15 @@ cat > "$PLIST" <<PLISTEOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$LABEL</string>
-  <key>UserName</key><string>$RUN_USER</string>
+  <key>UserName</key><string>$SVC_USER</string>
+  <key>GroupName</key><string>$SVC_GROUP</string>
   <key>ProgramArguments</key><array>
     <string>$APP/venv/bin/python</string><string>-m</string><string>app</string>
   </array>
   <key>WorkingDirectory</key><string>$APP/server</string>
   <key>EnvironmentVariables</key><dict>
     <key>PFH_ENV_FILE</key><string>$ENV_FILE</string>
-    <key>HOME</key><string>$RUN_HOME</string>
+    <key>HOME</key><string>$DATA</string>
     <key>PYTHONUNBUFFERED</key><string>1</string>
     <key>PYTHONDONTWRITEBYTECODE</key><string>1</string>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>

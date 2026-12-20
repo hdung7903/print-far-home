@@ -12,7 +12,7 @@ log() { printf '==> %s\n' "$*"; }
 if [ "$SKIP_WEB" -eq 0 ]; then
   command -v npm >/dev/null 2>&1 || { echo "Cần npm (Node.js >= 18) để build web"; exit 1; }
   log "Build web"
-  (cd "$ROOT/web" && npm ci && npm run build)
+  (cd "$ROOT/web" && npm ci --ignore-scripts && npm run build)
 fi
 
 log "Đóng gói agent"

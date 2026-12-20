@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import agent_ws, auth, config, convert, db, hub, hubchecks, pdfprep, uploads
+from . import agent_ws, auth, config, convert, db, hub, hubchecks, pdfprep, pdfwork, uploads
 
 log = logging.getLogger("pfh.routes")
 router = APIRouter()
@@ -39,9 +39,11 @@ async def login(body: LoginBody, request: Request, response: Response):
     ip = request.client.host if request.client else ""
     if auth.login_locked(ip):  # public IPs only; the password is not even checked while locked
         raise HTTPException(429, auth.LOCK_MESSAGE.format(m=auth.lock_minutes(ip)))
-    if not auth.check_password(body.password):
-        auth.record_failure(ip)
-        await auth.fail_delay(auth.extra_delay(ip))
+    try:
+        ok = await asyncio.wait_for(auth.attempt_login(ip, body.password), 20)
+    except asyncio.TimeoutError:
+        raise HTTPException(429, "Máy chủ đang bận, thử lại sau")
+    if not ok:
         raise HTTPException(401, "Sai mật khẩu")
     response.set_cookie(auth.COOKIE, auth.make_token(), max_age=config.SESSION_HOURS * 3600,
                         httponly=True, samesite="strict", secure=config.COOKIE_SECURE)
@@ -220,7 +222,8 @@ async def create_upload(file: UploadFile = File(...), single_page_sheets: str = 
     try:
         await convert.save_upload(file, tmp)
         await convert.to_pdf(tmp, ext, out, spp)
-        pages, orient = await asyncio.to_thread(pdfprep.inspect, out)
+        pages, orient = await convert.run_pdf(pdfwork.w_inspect, str(out))
+        uploads.make_room(out.stat().st_size)
     except BaseException:
         out.unlink(missing_ok=True)
         raise
@@ -412,7 +415,7 @@ async def create_job(body: JobBody):
     job_id = uuid.uuid4().hex[:16]
     out = config.JOBS_DIR / f"{job_id}.pdf"
     try:
-        pages = await convert.run_limited(pdfprep.build, Path(up["file_path"]), out, opts)
+        pages = await convert.run_pdf(pdfwork.w_build, up["file_path"], str(out), opts)
     except BaseException:
         out.unlink(missing_ok=True)
         raise

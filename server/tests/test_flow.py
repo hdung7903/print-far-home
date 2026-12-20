@@ -436,7 +436,7 @@ def test_real_server_chunked_unauth_upload():
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
     sock.close()
-    env = {**os.environ, "DATA_DIR": str(d), "WEB_DIST": str(d / "nodist")}
+    env = {**os.environ, "DATA_DIR": str(d), "WEB_DIST": str(d / "nodist"), "APP_PASSWORD": "secret-pass-123"}
     server_dir = Path(__file__).resolve().parents[1]
     try:
         proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
@@ -518,3 +518,104 @@ def test_login_limiter_shared_peer_and_global_delay():
     finally:
         auth.fail_delay = orig
         auth.reset_limiter()
+
+
+def _real_server(env_extra):
+    import socket
+    import subprocess
+    import time
+    d = Path(tempfile.mkdtemp(prefix="pfh-real-"))
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    env = {**os.environ, "DATA_DIR": str(d), "WEB_DIST": str(d / "nodist"), "APP_PASSWORD": "secret-pass-123", **env_extra}
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
+                            cwd=Path(__file__).resolve().parents[1], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(150):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            return proc, port
+        except OSError:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.1)
+    proc.kill()
+    import pytest
+    pytest.skip("uvicorn did not start")
+
+
+def _xff_statuses(trusted: str, n: int) -> list[int]:
+    import http.client
+    proc, port = _real_server({"FORWARDED_ALLOW_IPS": trusted, "LOGIN_MAX_FAILURES": "3"})
+    try:
+        out = []
+        for _ in range(n):
+            h = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+            h.request("POST", "/api/login", body='{"password":"bad"}',
+                      headers={"Content-Type": "application/json", "X-Forwarded-For": "8.8.8.8"})
+            out.append(h.getresponse().status)
+        return out
+    finally:
+        proc.terminate()
+        proc.wait(5)
+
+
+def test_forged_xff_from_untrusted_peer_ignored():
+    # Control: trusted proxy -> client is 8.8.8.8 (public) -> hard lock after 3 failures.
+    assert _xff_statuses("127.0.0.1", 4) == [401, 401, 401, 429]
+    # Untrusted peer: XFF ignored, key is 127.0.0.1 (shared/loopback) -> never hard-locked.
+    assert _xff_statuses("192.0.2.1", 4) == [401, 401, 401, 401]
+
+
+def test_failed_logins_serialized_and_correct_password_wins(monkeypatch):
+    import asyncio
+    import time
+    import httpx
+    from app import auth
+    auth.reset_limiter()
+    monkeypatch.setattr(auth, "SHARED_DELAY", 0.0)
+
+    async def delay(extra=0.0):
+        await asyncio.sleep(0.05)
+    monkeypatch.setattr(auth, "fail_delay", delay)
+
+    async def go():
+        tr = httpx.ASGITransport(app=app, client=("203.0.113.9", 1))
+        async with httpx.AsyncClient(transport=tr, base_url="https://testserver") as c:
+            n = 8
+            t = time.monotonic()
+            rs = await asyncio.gather(*[c.post("/api/login", json={"password": "bad"}) for _ in range(n)])
+            el = time.monotonic() - t
+            assert all(r.status_code in (401, 429) for r in rs)
+            assert el >= (sum(r.status_code == 401 for r in rs) - 1) * 0.05
+            auth.reset_limiter()
+            rs = await asyncio.gather(*([c.post("/api/login", json={"password": "bad"}) for _ in range(5)]
+                                        + [c.post("/api/login", json={"password": "secret-pass-123"})]))
+            assert rs[-1].status_code == 200
+    asyncio.run(go())
+    auth.reset_limiter()
+
+
+def test_private_key_failures_serialized(monkeypatch):
+    import asyncio
+    import time
+    import httpx
+    from app import auth
+    auth.reset_limiter()
+    monkeypatch.setattr(auth, "SHARED_DELAY", 0.0)
+
+    async def delay(extra=0.0):
+        await asyncio.sleep(0.05)
+    monkeypatch.setattr(auth, "fail_delay", delay)
+
+    async def go():
+        tr = httpx.ASGITransport(app=app, client=("10.0.0.7", 1))
+        async with httpx.AsyncClient(transport=tr, base_url="https://testserver") as c:
+            n = 8
+            t = time.monotonic()
+            rs = await asyncio.gather(*[c.post("/api/login", json={"password": "bad"}) for _ in range(n)])
+            assert all(r.status_code == 401 for r in rs)  # private key never hard-locked
+            assert time.monotonic() - t >= (n - 1) * 0.05
+    asyncio.run(go())
+    auth.reset_limiter()

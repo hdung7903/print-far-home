@@ -24,7 +24,11 @@ if len(APP_PASSWORD) < MIN_PASSWORD_LEN or APP_PASSWORD.lower() in EXAMPLE_PASSW
 
 SECRET_KEY = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "50"))
+MAX_UPLOAD_STORAGE_MB = int(os.environ.get("MAX_UPLOAD_STORAGE_MB", "2048"))  # total stored uploads + previews
 SESSION_HOURS = int(os.environ.get("SESSION_HOURS", "168"))
+# Secrets live only in this module's variables; child processes must never inherit them.
+for _k in ("APP_PASSWORD", "SECRET_KEY"):
+    os.environ.pop(_k, None)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -81,7 +85,7 @@ AGENT_DIST = Path(os.environ["AGENT_DIST"]) if os.environ.get("AGENT_DIST") else
 PORT = int(os.environ.get("PORT", "8080") or 8080)
 ENABLE_LOCAL_AGENT = os.environ.get("ENABLE_LOCAL_AGENT", "true").lower() in ("1", "true", "yes")
 LOCAL_AGENT_MODE = os.environ.get("LOCAL_AGENT_MODE", "spawn").lower()
-LOCAL_AGENT_TOKEN = os.environ.get("LOCAL_AGENT_TOKEN", "")
+LOCAL_AGENT_TOKEN = os.environ.pop("LOCAL_AGENT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
 # Secure cookies by default whenever the public URL is HTTPS; explicit COOKIE_SECURE wins.
 COOKIE_SECURE = _bool("COOKIE_SECURE") if "COOKIE_SECURE" in os.environ else PUBLIC_URL.startswith("https://")

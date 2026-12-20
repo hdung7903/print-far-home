@@ -138,8 +138,14 @@ if [ "$need_node" -eq 1 ]; then
   if [ "$node_major" -lt 18 ]; then
     die "Node.js $(node -v) quá cũ (cần >= 18). Cài bản mới: https://github.com/nodesource/distributions rồi chạy lại; hoặc build web trên máy khác (scripts/build-dist.sh) và copy thư mục web/dist."
   fi
-  log "Build web (npm ci && npm run build)"
-  (cd "$ROOT/web" && npm ci && npm run build)
+  # Never run npm install scripts as root: --ignore-scripts, and drop to the invoking user when known.
+  log "Build web (npm ci --ignore-scripts && npm run build)"
+  if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && have runuser; then
+    runuser -u "$SUDO_USER" -- sh -c "cd '$ROOT/web' && npm ci --ignore-scripts && npm run build" \
+      || die "Build web thất bại (chạy bằng $SUDO_USER). Kiểm tra quyền ghi trên $ROOT/web hoặc build trước bằng scripts/build-dist.sh."
+  else
+    (cd "$ROOT/web" && npm ci --ignore-scripts && npm run build)
+  fi
 fi
 [ -f "$ROOT/web/dist/index.html" ] || die "web/dist/index.html không tồn tại sau khi build."
 if [ ! -f "$ROOT/dist/agent/pfh_agent.tar.gz" ]; then

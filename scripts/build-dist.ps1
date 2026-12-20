@@ -9,7 +9,7 @@ if (-not $SkipWeb) {
     Write-Host "==> Build web"
     Push-Location (Join-Path $root "web")
     try {
-        npm ci
+        npm ci --ignore-scripts
         if ($LASTEXITCODE -ne 0) { throw "npm ci that bai (ma $LASTEXITCODE)" }
         npm run build
         if ($LASTEXITCODE -ne 0) { throw "npm run build that bai (ma $LASTEXITCODE)" }

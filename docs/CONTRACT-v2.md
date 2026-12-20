@@ -88,3 +88,10 @@ Detection sources:
 - Linux: `/sys/bus/usb/devices/*/{idVendor,idProduct,manufacturer,product,serial,speed,busnum,devpath}` + interface class 07 under `*:*/bInterfaceClass`, driver link (`usblp`, `ipp-usb` via `systemctl is-active ipp-usb`), `lsusb` fallback; CUPS via lpinfo/lpstat/lpoptions; `/etc/os-release` for distro.
 - macOS: `system_profiler SPUSBDataType -json` (vendor_id contains 0x04f9, location_id, serial_num), CUPS same as Linux (`lpinfo` may need admin: report `permissions` warn).
 - Windows: PowerShell `Get-CimInstance Win32_PnPEntity | ? { $_.PNPDeviceID -like 'USB\VID_04F9*' }` (Status, ConfigManagerErrorCode, Name), `Get-PnpDeviceProperty` DEVPKEY_Device_LocationInfo for port, `Get-Printer` / `Get-PrinterPort` / `Get-PrinterDriver` (or win32print) to bind printer <-> USB00x port <-> device, `Get-Service Spooler`. Use `powershell -NoProfile -NonInteractive -Command ... | ConvertTo-Json` via subprocess with timeout; tolerate failures (emit check with status warn + detail).
+
+## Hub hardening (security pass)
+- Login: failed attempts are serialized by a global semaphore held through the failure delay; a wait over 20 s -> 429 "Máy chủ đang bận, thử lại sau". Locked public IPs still get 429 without a password check.
+- Previews: `w` (80..1200) snaps up to {160,240,320,480,800,1200}; bitmaps are capped at 20 MP; pages with aspect > 50:1 return a placeholder PNG; max 200 cached PNGs per upload.
+- Upload storage: MAX_UPLOAD_STORAGE_MB (2048) total; oldest uploads are evicted first; a single file over the cap -> 413.
+- PDF inspect/build/render run in a killable spawn process pool (60 s timeout -> 400 "Tệp PDF quá phức tạp hoặc bị lỗi"); soffice 180 s. `PFH_INPROCESS_PDF=1` runs in threads (tests only).
+- APP_PASSWORD / SECRET_KEY / LOCAL_AGENT_TOKEN are removed from os.environ after config reads them; soffice and hub checks use `safe_env()` (allow-list).

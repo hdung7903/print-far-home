@@ -158,6 +158,30 @@ async def fail_delay(extra: float = 0.0) -> None:
     await asyncio.sleep(1.5 + extra)
 
 
+_login_sem: "dict[asyncio.AbstractEventLoop, asyncio.Semaphore]" = {}
+
+
+def _sem() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    for k in [k for k in _login_sem if k.is_closed()]:
+        del _login_sem[k]
+    s = _login_sem.get(loop)
+    if s is None:
+        s = _login_sem[loop] = asyncio.Semaphore(1)
+    return s
+
+
+async def attempt_login(ip: str, pw: str) -> bool:
+    """Failed attempts are serialized: the semaphore is held through the failure delay, so N parallel
+    guesses take >= (N-1) * delay. A correct password waits its turn, then releases immediately."""
+    async with _sem():
+        if check_password(pw):
+            return True
+        record_failure(ip)
+        await fail_delay(extra_delay(ip))
+        return False
+
+
 def bearer(headers) -> str | None:
     h = headers.get("authorization", "")
     if h.lower().startswith("bearer "):

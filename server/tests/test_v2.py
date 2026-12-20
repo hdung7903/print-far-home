@@ -313,3 +313,106 @@ def test_main_passes_forwarded_allow_ips(monkeypatch):
     from app import __main__ as m
     m.main()
     assert seen["forwarded_allow_ips"] == "127.0.0.1,10.0.0.0/8,fd00::/8" and seen["proxy_headers"] is True
+
+
+def _one_page_pdf(w, h) -> bytes:
+    b = io.BytesIO()
+    pw = PdfWriter()
+    pw.add_blank_page(w, h)
+    pw.write(b)
+    return b.getvalue()
+
+
+def test_preview_snapping_and_bounds(client):
+    from app import config, pdfwork
+    c = client
+    u = up(c, pdf_pages(1)).json()["upload"]
+    r = c.get(f"/api/uploads/{u['id']}/pages/1.png?w=300")
+    assert Image.open(io.BytesIO(r.content)).size[0] == 320
+    assert (config.UPLOADS_DIR / f"{u['id']}-p1-w320.png").is_file()
+    assert pdfwork.snap_width(1200) == 1200 and pdfwork.snap_width(81) == 160 and pdfwork.snap_width(1100) == 1200
+    # absurd aspect -> placeholder, not a 14400 px tall render
+    u2 = up(c, _one_page_pdf(1, 14400)).json()["upload"]
+    r = c.get(f"/api/uploads/{u2['id']}/pages/1.png?w=1200")
+    assert r.status_code == 200
+    assert Image.open(io.BytesIO(r.content)).size == (320, 448)
+    # large but legal aspect -> clamped to <= 20 MP
+    u3 = up(c, _one_page_pdf(10, 400)).json()["upload"]
+    r = c.get(f"/api/uploads/{u3['id']}/pages/1.png?w=1200")
+    iw, ih = Image.open(io.BytesIO(r.content)).size
+    assert r.status_code == 200 and iw * ih <= 20_000_000 + 2 * max(iw, ih) and iw >= 1
+    s, ok = pdfwork.render_size(1, 14400, 1200)
+    assert not ok
+    s, ok = pdfwork.render_size(10, 400, 1200)
+    assert ok and 10 * s * 400 * s <= 20_000_001
+
+
+def test_pdf_process_pool_kills_hung_worker():
+    import asyncio
+    import time
+    from app import convert, pdfwork
+
+    async def go():
+        with pytest.raises(asyncio.TimeoutError):
+            await pdfwork.run(time.sleep, 60, timeout=1.0)
+        assert pdfwork._pool is None  # workers killed, pool dropped
+        from fastapi import HTTPException
+        with pytest.raises(HTTPException) as e:
+            await convert.run_pdf(time.sleep, 60, timeout=0.5)
+        assert e.value.status_code == 400 and "quá phức tạp" in e.value.detail
+        # fresh pool works afterwards, in a real child process
+        assert await pdfwork.run(os.getpid) != os.getpid()
+    asyncio.run(go())
+    pdfwork.kill_pool()
+
+
+def test_secrets_not_in_environ_and_safe_env(monkeypatch):
+    from app import config, local_agent
+    from app.safe_env import safe_env
+    for k in ("APP_PASSWORD", "SECRET_KEY", "LOCAL_AGENT_TOKEN"):
+        assert k not in os.environ
+    assert config.APP_PASSWORD == "secret-pass-123"
+    monkeypatch.setenv("APP_PASSWORD", "x")
+    monkeypatch.setenv("SECRET_KEY", "y")
+    monkeypatch.setenv("RANDOM_OTHER", "z")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    e = safe_env({"HOME": "/w"})
+    assert "APP_PASSWORD" not in e and "SECRET_KEY" not in e and "RANDOM_OTHER" not in e
+    assert e["PATH"] == "/usr/bin" and e["HOME"] == "/w"
+    monkeypatch.delenv("APP_PASSWORD")
+    monkeypatch.delenv("SECRET_KEY")
+    monkeypatch.setattr(config, "LOCAL_AGENT_TOKEN", "tok123")
+    env = local_agent._env()
+    assert env["PFH_TOKEN"] == "tok123" and "APP_PASSWORD" not in env and "SECRET_KEY" not in env
+
+
+def test_upload_storage_quota_and_preview_cap(client, monkeypatch):
+    from app import config, uploads
+    c = client
+    ids = [up(c, pdf_pages(1)).json()["upload"]["id"] for _ in range(3)]
+    size = (config.UPLOADS_DIR / f"{ids[0]}.pdf").stat().st_size
+    # cap fits ~3.5 files: a 4th upload evicts the oldest only
+    monkeypatch.setattr(config, "MAX_UPLOAD_STORAGE_MB", 1)
+    monkeypatch.setattr(uploads.config, "MAX_UPLOAD_STORAGE_MB", 1)
+    big = pdf_pages(1)
+    # shrink the cap by faking a tiny MB unit: emulate via many bytes -> use direct make_room
+    from app import db
+    total = sum(uploads._upload_bytes(i) for i in ids)
+    monkeypatch.setattr(config, "MAX_UPLOAD_STORAGE_MB", 1)
+    # fill so that only 1 MB total fits: pad the oldest file
+    with (config.UPLOADS_DIR / f"{ids[0]}.pdf").open("ab") as f:
+        f.write(b"0" * (1024 * 1024 - total))
+    uploads.make_room(size)
+    assert not uploads.pdf_path(ids[0]).exists() and uploads.pdf_path(ids[1]).exists()
+    assert db.q1("SELECT 1 FROM uploads WHERE id=?", (ids[0],)) is None and db.q1("SELECT 1 FROM uploads WHERE id=?", (ids[1],))
+    # a single file larger than the cap -> 413
+    monkeypatch.setattr(config, "MAX_UPLOAD_STORAGE_MB", 0)
+    assert up(c, big).status_code == 413
+    monkeypatch.setattr(config, "MAX_UPLOAD_STORAGE_MB", 2048)
+    # preview cap
+    monkeypatch.setattr(uploads, "MAX_PREVIEWS", 2)
+    u = up(c, pdf_pages(3)).json()["upload"]["id"]
+    for n in (1, 2, 3):
+        assert c.get(f"/api/uploads/{u}/pages/{n}.png?w=160").status_code == 200
+    assert len(list(config.UPLOADS_DIR.glob(f"{u}-p*-w*.png"))) == 2
+    assert (config.UPLOADS_DIR / f"{u}-p3-w160.png").exists()

@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from . import config
+from .safe_env import safe_env
 
 
 def _chk(id_, title, status, detail, fix=None) -> dict:
@@ -19,7 +20,8 @@ def run() -> list[dict]:
     out = []
     if config.SOFFICE:
         try:
-            p = subprocess.run([config.SOFFICE, "--version"], capture_output=True, text=True, timeout=20)
+            p = subprocess.run([config.SOFFICE, "--version"], capture_output=True, text=True, timeout=20,
+                               env=safe_env())
             ver = (p.stdout or p.stderr).strip().splitlines()
             out.append(_chk("libreoffice", "LibreOffice", "ok" if p.returncode == 0 else "warn",
                             f"{config.SOFFICE}: {ver[0] if ver else ''}"))

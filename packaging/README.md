@@ -20,6 +20,7 @@ Cần Python >= 3.10. Nếu thiếu `web/dist` thì script sẽ cài Node.js (>=
 | Bỏ LibreOffice | `--no-office` (Linux) | `-NoOffice` |
 | Cài LibreOffice qua Homebrew | `--with-office` (macOS) | (mặc định cài qua winget) |
 | Mở firewall (chỉ khi `-Listen 0.0.0.0`) | - | `-OpenFirewall` (profile Private/Domain) |
+| Chạy bằng admin hiện tại thay vì tài khoản dịch vụ (kém an toàn) | - | `-RunAsCurrentUser` |
 | Gỡ cài đặt | `--uninstall` | `-Uninstall` |
 | Gỡ + xoá cấu hình & dữ liệu | `--uninstall --purge` | `-Uninstall -Purge` |
 
@@ -38,11 +39,11 @@ Mặc định hub chỉ nghe `127.0.0.1` (không ai ngoài máy truy cập đư�
 | | Linux | macOS | Windows |
 |---|---|---|---|
 | Ứng dụng | `/opt/pfh` | `/usr/local/pfh` | `C:\ProgramData\pfh\app` |
-| Cấu hình | `/etc/pfh/pfh.env` (0640 root:pfh) | `/usr/local/etc/pfh/pfh.env` (0600) | `C:\ProgramData\pfh\pfh.env` (chỉ Administrators + user chạy) |
+| Cấu hình | `/etc/pfh/pfh.env` (0640 root:pfh) | `/usr/local/etc/pfh/pfh.env` (0640 root:_pfh) | `C:\ProgramData\pfh\pfh.env` (chỉ Administrators + tài khoản chạy; cả `C:\ProgramData\pfh` bị khoá ACL: chỉ Administrators/SYSTEM ghi, tài khoản chạy chỉ đọc + Modify trên `data`, `logs`) |
 | Dữ liệu | `/var/lib/pfh` | `/usr/local/var/pfh` | `C:\ProgramData\pfh\data` |
-| Dịch vụ | systemd `pfh` | LaunchDaemon `vn.printfarhome.hub` | Scheduled Task `PrintFarHome` (khi khởi động + khi đăng nhập) |
+| Dịch vụ | systemd `pfh` | LaunchDaemon `vn.printfarhome.hub` | Scheduled Task `PrintFarHome` (khi khởi động) |
 | Log | `journalctl -u pfh -f` | `/usr/local/var/log/pfh.log` | `C:\ProgramData\pfh\logs\pfh.log` |
-| Chạy bằng user | `pfh` (nhóm CUPS `lpadmin`/`lp`/`sys`, không phải root/wheel) | user admin đã chạy `sudo` | user đang chạy installer |
+| Chạy bằng user | `pfh` (nhóm CUPS `lpadmin`/`lp`/`sys`, không phải root/wheel) | `_pfh` (tài khoản ẩn, không phải admin, HOME = thư mục dữ liệu 0700) | `pfh-svc` (tài khoản local thường; `-RunAsCurrentUser` = user đang cài) |
 
 Sửa file cấu hình rồi khởi động lại: `sudo systemctl restart pfh` / `sudo launchctl kickstart -k system/vn.printfarhome.hub` / `Stop-ScheduledTask PrintFarHome; Start-ScheduledTask PrintFarHome`.
 
@@ -61,6 +62,6 @@ Dùng cờ gỡ ở bảng trên. Không có `--purge`/`-Purge` thì cấu hình
 
 ## Ghi chú theo hệ điều hành
 
-- **Linux**: dịch vụ chạy bằng user không đặc quyền với `NoNewPrivileges`, `ProtectSystem=full`, `ProtectHome`, `PrivateTmp`. Nếu bật SELinux (Fedora) và dịch vụ không khởi động, xem `journalctl -u pfh` và `ausearch -m avc`.
-- **macOS**: macOS thường tự thêm máy Brother cắm USB (AirPrint/IPP-USB) và agent sẽ thấy nó. Nếu model không hỗ trợ driverless, hãy cài driver macOS của Brother (support.brother.com) rồi thêm máy in trong System Settings > Printers & Scanners. Daemon chạy như user admin nên không cần quyền root cho CUPS.
-- **Windows**: dùng driver Brother chính thức của Windows (Windows Update thường tự cài khi cắm USB). Task chạy bằng S4U nên không thấy máy in kiểu "per-user/network" - máy in USB cục bộ thì bình thường. Nếu không tạo được S4U thì task chỉ chạy sau khi đăng nhập.
+- **Linux**: với `--no-service` (WSL/container) hub chạy nền bằng user `pfh` nhưng KHÔNG có các hạn chế của systemd (`NoNewPrivileges`, `ProtectSystem`, `PrivateTmp`...). Nếu cần npm để build web, installer chạy `npm ci --ignore-scripts` (bằng `SUDO_USER` nếu có) - không chạy script cài đặt của npm bằng root. Dịch vụ chạy bằng user không đặc quyền với `NoNewPrivileges`, `ProtectSystem=full`, `ProtectHome`, `PrivateTmp`. Nếu bật SELinux (Fedora) và dịch vụ không khởi động, xem `journalctl -u pfh` và `ausearch -m avc`.
+- **macOS**: macOS thường tự thêm máy Brother cắm USB (AirPrint/IPP-USB) và agent sẽ thấy nó. Nếu model không hỗ trợ driverless, hãy cài driver macOS của Brother (support.brother.com) rồi thêm máy in trong System Settings > Printers & Scanners. Daemon chạy bằng tài khoản ẩn `_pfh` (UID 400-499, shell `/usr/bin/false`, home `/var/empty`, không thuộc nhóm `admin` nên không có quyền sudo/quản trị CUPS). Vì vậy installer đặt `PFH_AUTO_SETUP=false`: agent KHÔNG tự tạo/sửa hàng đợi CUPS mà chỉ dùng hàng đợi đã có (macOS tự thêm máy USB), và báo cáo chẩn đoán sẽ hiện cảnh báo về quyền quản trị máy in - bình thường. Muốn thêm/sửa máy in hãy dùng System Settings. Gỡ cài đặt với `--purge` sẽ xoá cả tài khoản `_pfh`. Installer từ chối chạy nếu `/usr/local/etc/pfh`, `/usr/local/var/pfh` hoặc file log là symlink. brew/npm được chạy bằng user admin gọi `sudo`, không bằng root.
+- **Windows**: dùng driver Brother chính thức của Windows (Windows Update thường tự cài khi cắm USB). Hub chạy bằng tài khoản local `pfh-svc` (chỉ thuộc nhóm Users, mật khẩu ngẫu nhiên 32 ký tự do Task Scheduler giữ, installer không lưu; chạy lại installer sẽ đặt lại mật khẩu). Máy in USB cài trên Windows là máy in toàn máy nên `pfh-svc` in được; máy in mạng/per-user của tài khoản admin thì KHÔNG nhìn thấy - hãy thêm chúng là máy in toàn máy (shared/TCP-IP port cho mọi user). SumatraPDF cài theo user sẽ được sao chép vào `C:\ProgramData\pfh\tools`; LibreOffice nên là bản cài toàn máy (Program Files). Có thể dùng `-RunAsCurrentUser` để chạy bằng admin hiện tại (S4U, cũ, kém an toàn hơn: dịch vụ có toàn quyền của user đó). Build web dùng `npm ci --ignore-scripts`.

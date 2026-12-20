@@ -1,7 +1,9 @@
 # Print Far Home - native all-in-one installer (hub + built-in agent) for Windows 10/11.
 # Run in an ELEVATED PowerShell from a repo checkout:
 #   powershell -ExecutionPolicy Bypass -File packaging\windows\install.ps1 [-Listen 127.0.0.1|0.0.0.0] [-Port 8080]
-#       [-PublicUrl https://...] [-NoOffice] [-OpenFirewall] [-Uninstall [-Purge]]
+#       [-PublicUrl https://...] [-NoOffice] [-OpenFirewall] [-RunAsCurrentUser] [-Uninstall [-Purge]]
+# By default the hub runs as a dedicated, non-admin local account "pfh-svc" (random password kept only by Task Scheduler;
+# rerunning the installer resets it). -RunAsCurrentUser runs it as the installing admin instead (less secure).
 # (ASCII only on purpose: Windows PowerShell 5.1 reads BOM-less files as ANSI.)
 param(
     [string]$Listen = "",
@@ -9,6 +11,7 @@ param(
     [string]$PublicUrl = "",
     [switch]$NoOffice,
     [switch]$OpenFirewall,
+    [switch]$RunAsCurrentUser,
     [switch]$Uninstall,
     [switch]$Purge
 )
@@ -23,6 +26,8 @@ $dataDir = Join-Path $base "data"
 $logDir = Join-Path $base "logs"
 $envFile = Join-Path $base "pfh.env"
 $wrapper = Join-Path $base "run-hub.cmd"
+$toolsDir = Join-Path $base "tools"
+$svcName = "pfh-svc"
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) { throw "Hay mo PowerShell bang 'Run as administrator' roi chay lai." }
@@ -40,6 +45,10 @@ if ($Uninstall) {
     Write-Host "==> Go Print Far Home"
     Stop-Hub
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+    if ($Purge -and (Get-LocalUser -Name $svcName -ErrorAction SilentlyContinue)) {
+        Remove-LocalUser -Name $svcName -ErrorAction SilentlyContinue
+        Write-Host "==> Da xoa tai khoan dich vu $svcName."
+    }
     Get-NetFirewallRule -DisplayName $fwName -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
     if ($Purge) {
         Remove-Item $base -Recurse -Force -ErrorAction SilentlyContinue
@@ -63,6 +72,46 @@ if (-not ((Test-Path (Join-Path $root "server\app")) -and (Test-Path (Join-Path 
 
 $runUser = "$env:USERDOMAIN\$env:USERNAME"
 if ($env:USERNAME -like '*$') { throw "Hay chay bang tai khoan nguoi dung thuong (khong phai SYSTEM)." }
+if ($RunAsCurrentUser) { $runAccount = $runUser } else { $runAccount = "$env:COMPUTERNAME\$svcName" }
+
+# 32-char random password (rejection sampling, guaranteed upper/lower/digit/symbol). Never stored by this script.
+function New-ServicePassword {
+    $chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#%^*-_=+"
+    $rng = New-Object System.Security.Cryptography.RNGCryptoServiceProvider
+    try {
+        $limit = 256 - (256 % $chars.Length)
+        while ($true) {
+            $sb = New-Object System.Text.StringBuilder
+            $one = New-Object byte[] 1
+            while ($sb.Length -lt 32) {
+                $rng.GetBytes($one)
+                if ($one[0] -lt $limit) { [void]$sb.Append($chars[$one[0] % $chars.Length]) }
+            }
+            $pw = $sb.ToString()
+            if ($pw -cmatch '[A-Z]' -and $pw -cmatch '[a-z]' -and $pw -match '[0-9]' -and $pw -match '[!@#%^*_=+-]') { return $pw }
+        }
+    } finally { $rng.Dispose() }
+}
+
+# Create/refresh the local service account (Users only, no admin rights). Returns the fresh plaintext password.
+function Initialize-ServiceAccount {
+    $pw = New-ServicePassword
+    $secure = ConvertTo-SecureString $pw -AsPlainText -Force
+    if (-not (Get-LocalUser -Name $svcName -ErrorAction SilentlyContinue)) {
+        New-LocalUser -Name $svcName -Password $secure -FullName "Print Far Home service" `
+            -Description "Runs the Print Far Home hub (no interactive use)" `
+            -PasswordNeverExpires -UserMayNotChangePassword -AccountNeverExpires | Out-Null
+        Write-Host "==> Da tao tai khoan dich vu $svcName (khong phai admin)"
+    } else {
+        Set-LocalUser -Name $svcName -Password $secure -PasswordNeverExpires $true -UserMayChangePassword $false
+        Enable-LocalUser -Name $svcName -ErrorAction SilentlyContinue
+    }
+    try { Add-LocalGroupMember -SID "S-1-5-32-545" -Member $svcName -ErrorAction Stop } catch { }
+    foreach ($sid in @("S-1-5-32-544", "S-1-5-32-551", "S-1-5-32-580")) {
+        try { Remove-LocalGroupMember -SID $sid -Member $svcName -ErrorAction Stop } catch { }
+    }
+    return $pw
+}
 
 function Refresh-Path {
     $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
@@ -188,6 +237,28 @@ if (-not (Test-Path (Join-Path $root "dist\agent\pfh_agent.tar.gz"))) {
 Write-Host "==> Sao chep ung dung vao $appDir"
 Stop-Hub
 foreach ($d in @($base, $appDir, $dataDir, $logDir)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+
+# Service account first (ACLs below refer to it), then lock the base dir BEFORE anything is written into it:
+# Administrators + SYSTEM full, run account read/execute only; Modify only on data + logs.
+$svcPassword = ""
+if (-not $RunAsCurrentUser) { $svcPassword = Initialize-ServiceAccount }
+Invoke-Checked "icacls (base)" { icacls $base /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "${runAccount}:(OI)(CI)RX" | Out-Null }
+Invoke-Checked "icacls (data)" { icacls $dataDir /grant "${runAccount}:(OI)(CI)M" | Out-Null }
+Invoke-Checked "icacls (logs)" { icacls $logDir /grant "${runAccount}:(OI)(CI)M" | Out-Null }
+if (-not $RunAsCurrentUser) {
+    # profile-like dirs for the service account (LibreOffice / SumatraPDF write settings here)
+    foreach ($d in @("tmp", "appdata", "localappdata")) { New-Item -ItemType Directory -Force -Path (Join-Path $dataDir $d) | Out-Null }
+    # Per-user tool installs (winget often installs SumatraPDF under the admin's profile) are unreadable by pfh-svc:
+    # copy the portable SumatraPDF.exe into the root-locked tools dir instead.
+    if ($sumatra -and $env:USERPROFILE -and $sumatra.StartsWith($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase)) {
+        New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
+        Copy-Item -Path $sumatra -Destination (Join-Path $toolsDir "SumatraPDF.exe") -Force
+        $sumatra = Join-Path $toolsDir "SumatraPDF.exe"
+    }
+    if ($soffice -and $env:USERPROFILE -and $soffice.StartsWith($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase)) {
+        Write-Warning "LibreOffice nam trong profile cua $env:USERNAME ($soffice) - $svcName khong doc duoc. Cai ban machine-wide (Program Files)."
+    }
+}
 foreach ($d in @("server", "agent", "web\dist", "dist\agent")) {
     $p = Join-Path $appDir $d
     if (Test-Path $p) { Remove-Item $p -Recurse -Force }
@@ -221,8 +292,8 @@ function New-RandomText([int]$bytes, [bool]$hex) {
 }
 
 if (-not (Test-Path $envFile)) { New-Item -ItemType File -Path $envFile | Out-Null }
-# lock down BEFORE writing secrets: Administrators + the run user only
-Invoke-Checked "icacls (env file)" { icacls $envFile /inheritance:r /grant:r "*S-1-5-32-544:(F)" "${runUser}:(R)" | Out-Null }
+# lock down BEFORE writing secrets: Administrators + the run account only
+Invoke-Checked "icacls (env file)" { icacls $envFile /inheritance:r /grant:r "*S-1-5-32-544:(F)" "${runAccount}:(R)" | Out-Null }
 
 $lines = New-Object System.Collections.ArrayList
 foreach ($l in (Get-Content -Path $envFile -ErrorAction SilentlyContinue)) { [void]$lines.Add([string]$l) }
@@ -255,15 +326,16 @@ if ($sumatra) { Set-Env "PFH_SUMATRA" $sumatra }
 $hostV = Get-Env "HOST"
 $portV = [int](Get-Env "PORT")
 
-# the run user must be able to write data + logs
-Invoke-Checked "icacls (data)" { icacls $dataDir /grant "${runUser}:(OI)(CI)M" | Out-Null }
-Invoke-Checked "icacls (logs)" { icacls $logDir /grant "${runUser}:(OI)(CI)M" | Out-Null }
-
 # ---------- wrapper + scheduled task ----------
+$profileEnv = ""
+if (-not $RunAsCurrentUser) {
+    $profileEnv = "set `"HOME=$dataDir`"`r`nset `"USERPROFILE=$dataDir`"`r`nset `"TEMP=$dataDir\tmp`"`r`nset `"TMP=$dataDir\tmp`"`r`nset `"APPDATA=$dataDir\appdata`"`r`nset `"LOCALAPPDATA=$dataDir\localappdata`""
+}
 $wrapperText = @"
 @echo off
 rem Print Far Home hub launcher (generated by packaging\windows\install.ps1)
 set "PFH_ENV_FILE=$envFile"
+$profileEnv
 cd /d "$appDir\server"
 if exist "$logDir\pfh.log" move /y "$logDir\pfh.log" "$logDir\pfh.log.1" >nul 2>&1
 :loop
@@ -278,19 +350,27 @@ $settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
     -StartWhenAvailable -MultipleInstances IgnoreNew
 Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-# Preferred: at startup AND logon as the current user without an interactive session (S4U).
-# Limitation: S4U sessions cannot see per-user (network/connection) printers; local USB printers are fine.
-try {
-    $triggers = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn -User $runUser))
-    $principal = New-ScheduledTaskPrincipal -UserId $runUser -LogonType S4U -RunLevel Limited
-    Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $triggers -Settings $settings `
-        -Principal $principal -Description "Print Far Home hub + agent" -ErrorAction Stop | Out-Null
-    Write-Host "==> Task '$taskName' chay luc khoi dong + dang nhap (S4U, user $runUser)"
-} catch {
-    Write-Warning "Khong dang ky duoc task S4U/AtStartup ($($_.Exception.Message)) - chuyen sang chay khi dang nhap."
-    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-    Register-ScheduledTask -TaskName $taskName -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $runUser) `
-        -Settings $settings -Description "Print Far Home hub + agent" | Out-Null
+if (-not $RunAsCurrentUser) {
+    # Dedicated non-admin account; Task Scheduler stores the password (LogonType Password). Runs at startup, no logon needed.
+    Register-ScheduledTask -TaskName $taskName -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $settings `
+        -User $runAccount -Password $svcPassword -RunLevel Limited -Description "Print Far Home hub + agent" -ErrorAction Stop | Out-Null
+    $svcPassword = ""
+    Write-Host "==> Task '$taskName' chay luc khoi dong bang tai khoan $runAccount (khong phai admin)"
+} else {
+    # Less secure legacy mode: run as the installing admin, S4U (no stored password); at startup AND logon.
+    # Limitation: S4U sessions cannot see per-user (network/connection) printers; local USB printers are fine.
+    try {
+        $triggers = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn -User $runUser))
+        $principal = New-ScheduledTaskPrincipal -UserId $runUser -LogonType S4U -RunLevel Limited
+        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $triggers -Settings $settings `
+            -Principal $principal -Description "Print Far Home hub + agent" -ErrorAction Stop | Out-Null
+        Write-Host "==> Task '$taskName' chay luc khoi dong + dang nhap (S4U, user $runUser) - CHE DO KEM AN TOAN HON"
+    } catch {
+        Write-Warning "Khong dang ky duoc task S4U/AtStartup ($($_.Exception.Message)) - chuyen sang chay khi dang nhap."
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $runUser) `
+            -Settings $settings -Description "Print Far Home hub + agent" | Out-Null
+    }
 }
 
 # ---------- firewall ----------
