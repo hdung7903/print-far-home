@@ -1,0 +1,71 @@
+import asyncio
+import contextlib
+import logging
+import time
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, PlainTextResponse
+
+from . import agent_ws, config, db, routes
+
+log = logging.getLogger("pfh")
+
+
+def purge_old() -> None:
+    cutoff = time.time() - config.RETENTION_SECONDS
+    for r in db.q("SELECT id, file_path FROM jobs WHERE created_at < ?", (cutoff,)):
+        if r["file_path"]:
+            Path(r["file_path"]).unlink(missing_ok=True)
+    db.x("DELETE FROM jobs WHERE created_at < ?", (cutoff,))
+    # orphan files / stale temp
+    for d in (config.JOBS_DIR, config.TMP_DIR):
+        for p in d.glob("*"):
+            try:
+                if p.is_file() and p.stat().st_mtime < cutoff:
+                    p.unlink()
+            except OSError:
+                pass
+
+
+async def _purge_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(purge_old)
+        except Exception:
+            log.exception("purge failed")
+        await asyncio.sleep(3600)
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_: FastAPI):
+    db.init()
+    if config.LOCAL_AGENT_TOKEN:
+        db.upsert_agent("local", "Máy chủ (USB)", config.LOCAL_AGENT_TOKEN)
+    task = asyncio.create_task(_purge_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+
+
+app = FastAPI(title="Print Far Home", docs_url=None, redoc_url=None, lifespan=lifespan)
+app.include_router(agent_ws.router)
+app.include_router(routes.router)
+
+
+@app.get("/{path:path}", include_in_schema=False)
+def spa(path: str):
+    if path == "api" or path.startswith("api/") or path == "agent" or path.startswith("agent/"):
+        raise HTTPException(404, "Không tìm thấy")
+    root = config.WEB_DIST
+    if not root.is_dir():
+        return PlainTextResponse("Print Far Home: giao diện web chưa được build (thiếu WEB_DIST).")
+    if path:
+        cand = (root / path).resolve()
+        if cand.is_file() and root.resolve() in cand.parents:
+            return FileResponse(cand)
+    index = root / "index.html"
+    if index.is_file():
+        return FileResponse(index)
+    return PlainTextResponse("Print Far Home: thiếu index.html trong WEB_DIST.")

@@ -1,0 +1,266 @@
+"""Asyncio WebSocket client: talks to the hub, runs print jobs."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import platform
+import shutil
+import socket
+import tempfile
+import time
+from typing import Any, Dict, Optional
+
+import httpx
+import websockets
+
+from . import __version__
+from .backends.base import Backend, BackendError
+
+log = logging.getLogger("pfh_agent.client")
+
+PRINTER_POLL = 5.0
+PRINTER_RESEND = 60.0
+JOB_POLL = 3.0
+JOB_TIMEOUT = 30 * 60
+BACKOFF_MIN, BACKOFF_MAX = 1.0, 30.0
+BAD_TOKEN_DELAY = 60.0
+WS_MAJOR = int(websockets.__version__.split(".")[0])
+
+
+def os_name() -> str:
+    s = platform.system().lower()
+    return {"windows": "windows", "darwin": "darwin"}.get(s, "linux")
+
+
+def ws_url(server: str) -> str:
+    base = server.rstrip("/")
+    if base.startswith("https://"):
+        base = "wss://" + base[len("https://"):]
+    elif base.startswith("http://"):
+        base = "ws://" + base[len("http://"):]
+    return base + "/api/agent/ws"
+
+
+def close_code(exc: BaseException) -> Optional[int]:
+    rcvd = getattr(exc, "rcvd", None)
+    if rcvd is not None and getattr(rcvd, "code", None) is not None:
+        return rcvd.code
+    return getattr(exc, "code", None)
+
+
+class JobRun:
+    def __init__(self, job_id: str):
+        self.job_id = job_id
+        self.status = "queued"
+        self.message = ""
+        self.handle: Any = None
+        self.canceled = False
+        self.task: Optional[asyncio.Task] = None
+
+
+class Agent:
+    def __init__(self, cfg, backend: Backend):
+        self.cfg = cfg
+        self.backend = backend
+        self.ws = None
+        self.jobs: Dict[str, JobRun] = {}
+        self.tmpdir = tempfile.mkdtemp(prefix="pfh-agent-")
+        self._last_printers_json = ""
+        self._last_printers_sent = 0.0
+
+    # ------------------------------------------------------------ connection loop
+    async def run(self) -> None:
+        backoff = BACKOFF_MIN
+        while True:
+            delay = backoff
+            try:
+                started = time.time()
+                await self._session()
+                if time.time() - started > 20:
+                    backoff = BACKOFF_MIN
+                delay = backoff
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                code = close_code(e)
+                status = getattr(getattr(e, "response", None), "status_code", None) or getattr(e, "status_code", None)
+                if code == 4401 or status in (401, 403):
+                    log.error("Token sai (Invalid token) — kiểm tra lại token; thử lại sau %ds", int(BAD_TOKEN_DELAY))
+                    delay = BAD_TOKEN_DELAY
+                else:
+                    log.warning("Mất kết nối tới hub: %s: %s — thử lại sau %.0fs", type(e).__name__, e, delay)
+                    backoff = min(backoff * 2, BACKOFF_MAX)
+            finally:
+                self.ws = None
+            await asyncio.sleep(delay)
+
+    async def _session(self) -> None:
+        headers = {"Authorization": "Bearer " + self.cfg.token}
+        kw = {"additional_headers": headers} if WS_MAJOR >= 14 else {"extra_headers": headers}
+        url = ws_url(self.cfg.server)
+        log.info("Kết nối %s ...", url)
+        async with websockets.connect(url, max_size=None, **kw) as ws:
+            self.ws = ws
+            log.info("Đã kết nối hub")
+            await self._send({"type": "hello", "hostname": socket.gethostname(),
+                              "os": os_name(), "version": __version__})
+            self._last_printers_json = ""
+            poller = asyncio.ensure_future(self._printer_loop())
+            try:
+                async for raw in ws:
+                    try:
+                        msg = json.loads(raw)
+                    except ValueError:
+                        continue
+                    await self._handle(msg)
+            finally:
+                poller.cancel()
+        # normal close without exception: surface close code if any
+        code = getattr(ws, "close_code", None)
+        if code == 4401:
+            raise ConnectionError("closed 4401")
+
+    async def _send(self, msg: Dict[str, Any]) -> None:
+        ws = self.ws
+        if ws is None:
+            return
+        try:
+            await ws.send(json.dumps(msg, ensure_ascii=False))
+        except Exception as e:
+            log.debug("send failed: %s", e)
+
+    # ------------------------------------------------------------ printers
+    async def _printer_loop(self) -> None:
+        while True:
+            try:
+                printers = await asyncio.to_thread(self.backend.list_printers)
+                js = json.dumps(printers, sort_keys=True, ensure_ascii=False)
+                now = time.time()
+                if js != self._last_printers_json or now - self._last_printers_sent >= PRINTER_RESEND:
+                    await self._send({"type": "printers", "printers": printers})
+                    self._last_printers_json, self._last_printers_sent = js, now
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.error("Lỗi liệt kê máy in: %s", e)
+            await asyncio.sleep(PRINTER_POLL)
+
+    # ------------------------------------------------------------ messages
+    async def _handle(self, msg: Dict[str, Any]) -> None:
+        t = msg.get("type")
+        if t == "job":
+            await self._on_job(msg)
+        elif t == "cancel":
+            await self._on_cancel(str(msg.get("job_id", "")))
+        else:
+            log.debug("ignored message %s", t)
+
+    async def _status(self, run: JobRun, status: str, message: str = "") -> None:
+        run.status, run.message = status, message
+        await self._send({"type": "job_status", "job_id": run.job_id, "status": status, "message": message})
+
+    async def _on_job(self, msg: Dict[str, Any]) -> None:
+        job_id = str(msg.get("job_id", ""))
+        if not job_id:
+            return
+        existing = self.jobs.get(job_id)
+        if existing:  # duplicate delivery: just re-report where we are
+            if existing.status != "queued":
+                await self._status(existing, existing.status, existing.message)
+            return
+        if msg.get("resume"):
+            # Hub thinks we were printing this, but we have no record (agent restarted). Never reprint.
+            await self._send({"type": "job_status", "job_id": job_id, "status": "failed",
+                              "message": "Agent đã khởi động lại trong lúc in — hãy kiểm tra máy in xem đã in chưa"})
+            return
+        run = JobRun(job_id)
+        self.jobs[job_id] = run
+        if len(self.jobs) > 500:  # trim old finished entries
+            for k in [k for k, v in self.jobs.items() if v.status in ("completed", "failed", "canceled")][:250]:
+                self.jobs.pop(k, None)
+        run.task = asyncio.ensure_future(self._run_job(run, msg))
+
+    async def _on_cancel(self, job_id: str) -> None:
+        run = self.jobs.get(job_id)
+        if not run or run.status in ("completed", "failed", "canceled"):
+            if run:
+                await self._status(run, run.status, run.message)
+            return
+        run.canceled = True
+        if run.handle is not None:
+            try:
+                await asyncio.to_thread(self.backend.cancel, run.handle)
+            except Exception as e:
+                log.warning("cancel failed: %s", e)
+
+    # ------------------------------------------------------------ job execution
+    async def _download(self, url: str, dest: str) -> None:
+        full = url if url.startswith("http") else self.cfg.server.rstrip("/") + url
+        headers = {"Authorization": "Bearer " + self.cfg.token}
+        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0), follow_redirects=True) as c:
+            async with c.stream("GET", full, headers=headers) as r:
+                if r.status_code != 200:
+                    raise BackendError("Tải file lỗi: HTTP %d" % r.status_code)
+                with open(dest, "wb") as f:
+                    async for chunk in r.aiter_bytes(65536):
+                        f.write(chunk)
+
+    async def _run_job(self, run: JobRun, msg: Dict[str, Any]) -> None:
+        path = None
+        try:
+            printer_id = str(msg.get("printer_id", ""))
+            kind = msg.get("kind", "file")
+            title = msg.get("filename") or "upload.pdf"
+            log.info("Job %s (%s) -> %s", run.job_id, kind, printer_id)
+            if kind == "test":
+                await self._status(run, "printing", "Đang in trang in thử")
+                run.handle = await asyncio.to_thread(self.backend.print_test_page, printer_id)
+            else:
+                await self._status(run, "downloading", "Đang tải file")
+                url = msg.get("download_url")
+                if not url:
+                    raise BackendError("Thiếu download_url")
+                path = os.path.join(self.tmpdir, "%s.pdf" % "".join(c for c in run.job_id if c.isalnum() or c in "-_"))
+                await self._download(url, path)
+                if run.canceled:
+                    await self._status(run, "canceled", "Đã hủy")
+                    return
+                await self._status(run, "printing", "Đang gửi tới máy in")
+                run.handle = await asyncio.to_thread(
+                    self.backend.print_pdf, printer_id, path, msg.get("options") or {}, title)
+            if run.canceled:  # cancel arrived before handle existed
+                await asyncio.to_thread(self.backend.cancel, run.handle)
+            deadline = time.time() + JOB_TIMEOUT
+            while True:
+                await asyncio.sleep(JOB_POLL)
+                state = await asyncio.to_thread(self.backend.job_state, run.handle)
+                if run.canceled:
+                    await self._status(run, "canceled", "Đã hủy")
+                    return
+                if state == "completed":
+                    await self._status(run, "completed", "Đã in xong")
+                    return
+                if state == "failed":
+                    m = await asyncio.to_thread(self.backend.job_message, run.handle)
+                    try:
+                        await asyncio.to_thread(self.backend.cancel, run.handle)
+                    except Exception:
+                        pass
+                    await self._status(run, "failed", m or "In thất bại")
+                    return
+                if time.time() > deadline:
+                    await self._status(run, "failed", "Quá thời gian chờ in")
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.error("Job %s lỗi: %s", run.job_id, e)
+            await self._status(run, "canceled" if run.canceled else "failed", str(e))
+        finally:
+            if path:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass

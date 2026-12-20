@@ -1,0 +1,91 @@
+import type { Agent, CreateAgentResult, Job, Me, Printer, PrintOptions } from "./types";
+
+type UnauthHandler = () => void;
+let onUnauth: UnauthHandler = () => {};
+export function setUnauthHandler(fn: UnauthHandler) {
+  onUnauth = fn;
+}
+
+async function parseError(res: Response): Promise<string> {
+  try {
+    const data = await res.json();
+    if (data && typeof data.detail === "string") return data.detail;
+    if (data && Array.isArray(data.detail)) return data.detail.map((d: { msg?: string }) => d.msg).join("; ");
+  } catch {
+    /* ignore */
+  }
+  return `Lỗi ${res.status}`;
+}
+
+async function request<T>(path: string, init: RequestInit = {}, opts: { noUnauth?: boolean } = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body && typeof init.body === "string") headers.set("Content-Type", "application/json");
+  let res: Response;
+  try {
+    res = await fetch(path, { ...init, headers, credentials: "same-origin" });
+  } catch {
+    throw new Error("Không kết nối được tới máy chủ");
+  }
+  if (res.status === 401 && !opts.noUnauth) onUnauth();
+  if (!res.ok) throw new Error(await parseError(res));
+  return (await res.json()) as T;
+}
+
+const json = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body) });
+
+export const api = {
+  login: (password: string) => request<{ ok: boolean }>("/api/login", json({ password }), { noUnauth: true }),
+  logout: () => request<{ ok: boolean }>("/api/logout", { method: "POST" }, { noUnauth: true }),
+  me: () => request<Me>("/api/me"),
+  agents: () => request<Agent[]>("/api/agents"),
+  createAgent: (name: string) => request<CreateAgentResult>("/api/agents", json({ name })),
+  deleteAgent: (id: string) => request<{ ok: boolean }>(`/api/agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  printers: () => request<Printer[]>("/api/printers"),
+  testPrint: (agent_id: string, printer_id: string) =>
+    request<{ job: Job }>("/api/printers/test", json({ agent_id, printer_id })),
+  jobs: (limit = 50) => request<Job[]>(`/api/jobs?limit=${limit}`),
+  cancelJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
+};
+
+/** Upload one file with progress (XHR). */
+export function uploadJob(
+  file: File,
+  agent_id: string,
+  printer_id: string,
+  o: PrintOptions,
+  onProgress: (pct: number) => void,
+): Promise<Job> {
+  return new Promise((resolve, reject) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("agent_id", agent_id);
+    fd.append("printer_id", printer_id);
+    fd.append("copies", String(o.copies));
+    fd.append("duplex", o.duplex);
+    fd.append("color", o.color);
+    fd.append("page_ranges", o.page_ranges);
+    fd.append("media", o.media);
+    fd.append("orientation", o.orientation);
+    fd.append("fit_to_page", o.fit_to_page ? "true" : "false");
+    fd.append("pages_per_sheet", String(o.pages_per_sheet));
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/jobs");
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+    };
+    xhr.onerror = () => reject(new Error("Không kết nối được tới máy chủ"));
+    xhr.onload = () => {
+      let data: { job?: Job; detail?: unknown } = {};
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        /* ignore */
+      }
+      if (xhr.status === 401) onUnauth();
+      if (xhr.status >= 200 && xhr.status < 300 && data.job) resolve(data.job);
+      else reject(new Error(typeof data.detail === "string" ? data.detail : `Lỗi ${xhr.status}`));
+    };
+    xhr.send(fd);
+  });
+}
