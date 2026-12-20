@@ -469,12 +469,21 @@ def test_untrusted_proxy_detected(caplog):
         for i in range(20):
             peer = "172.18.0.2" if i % 2 else "172.18.0.3"
             proxycheck.observe({"headers": [(b"x-forwarded-for", b"203.0.113.9")], "client": (peer, 1)})
-    assert sum("untrusted peer" in r.getMessage() for r in caplog.records) == 2
+    # second new peer arrives within the rate-limit window -> suppressed
+    assert sum("untrusted peer" in r.getMessage() for r in caplog.records) == 1
     assert {r["peer"]: r["count"] for r in proxycheck.seen()} == {"172.18.0.2": 10, "172.18.0.3": 10}
     # bounded
     for i in range(proxycheck.MAX_PEERS + 10):
         proxycheck.observe({"headers": [(b"x-forwarded-for", b"1.2.3.4")], "client": (f"10.0.{i // 250}.{i % 250}", 1)})
     assert len(proxycheck.seen()) == proxycheck.MAX_PEERS
+    # many rotating peers still produce at most one line per window, with a suppressed count
+    caplog.clear()
+    proxycheck._last_warn -= proxycheck.WARN_INTERVAL
+    with caplog.at_level(logging.WARNING, logger="pfh"):
+        for i in range(140):
+            proxycheck.observe({"headers": [(b"x-forwarded-for", b"1.2.3.4")], "client": (f"10.9.{i // 250}.{i % 250}", 1)})
+    msgs = [r.getMessage() for r in caplog.records if "untrusted peer" in r.getMessage()]
+    assert len(msgs) == 1 and "more new peers suppressed" in msgs[0]
     c = {c["id"]: c for c in hubchecks.run()}["proxy_headers"]
     assert c["status"] == "warn" and "CHỈ khi" in c["fix"]
     proxycheck.reset()
