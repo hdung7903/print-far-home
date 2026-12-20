@@ -1,5 +1,13 @@
 export type PrinterState = "idle" | "printing" | "stopped" | "no_driver" | "offline" | "unknown";
 
+export type Capabilities = {
+  duplex: boolean | null;
+  color: boolean | null;
+  media: string[];
+  trays: { id: string; name: string }[];
+  quality: ("draft" | "normal" | "high")[];
+};
+
 export type Printer = {
   agent_id: string;
   agent_name: string;
@@ -13,6 +21,7 @@ export type Printer = {
   is_brother: boolean;
   connection: "usb" | "network" | "other";
   is_default: boolean;
+  capabilities: Capabilities;
 };
 
 export type Agent = {
@@ -27,15 +36,55 @@ export type Agent = {
   printers: Printer[];
 };
 
+export type Duplex = "one-sided" | "two-sided-long-edge" | "two-sided-short-edge";
+export type ColorMode = "auto" | "monochrome" | "color";
+export type Orientation = "auto" | "portrait" | "landscape";
+export type PageSet = "all" | "odd" | "even";
+export type Scaling = "fit" | "actual" | "fill" | "custom";
+export type Quality = "draft" | "normal" | "high";
+
 export type PrintOptions = {
   copies: number;
-  duplex: string;
-  color: string;
-  page_ranges: string;
+  collate: boolean;
+  duplex: Duplex;
+  color: ColorMode;
   media: string;
-  orientation: string;
-  fit_to_page: boolean;
-  pages_per_sheet: number;
+  orientation: Orientation;
+  page_ranges: string;
+  page_set: PageSet;
+  reverse: boolean;
+  pages_per_sheet: 1 | 2 | 4 | 6 | 9 | 16;
+  scaling: Scaling;
+  scale_percent: number;
+  quality: Quality;
+  tray: string;
+};
+
+export type Upload = {
+  id: string;
+  filename: string;
+  size: number;
+  source_type: "pdf" | "image" | "office" | "text";
+  pages: number;
+  first_page_orientation: "portrait" | "landscape";
+  created_at: number;
+  expires_at: number;
+};
+
+export type CheckStatus = "ok" | "warn" | "fail" | "info";
+export type Check = { id: string; title: string; status: CheckStatus; detail: string; fix?: string; printer_id?: string };
+export type UsbDevice = {
+  vendor_id: string; product_id: string; manufacturer: string; product: string; serial: string;
+  port: string; speed: string; is_printer_class: boolean;
+  queue: string | null; driver: string | null; driver_matches_model: boolean | null;
+};
+export type Report = {
+  generated_at: number;
+  agent_version: string;
+  os: { system: "linux" | "darwin" | "windows"; release: string; version: string; arch: string; distro?: string };
+  devices: UsbDevice[];
+  checks: Check[];
+  hub_checks?: Check[];
 };
 
 export type JobStatus = "queued" | "sent" | "downloading" | "printing" | "canceling" | "completed" | "failed" | "canceled";
@@ -48,7 +97,8 @@ export type Job = {
   agent_id: string;
   agent_name: string;
   printer_id: string;
-  options: PrintOptions;
+  options: Partial<PrintOptions> & Record<string, unknown>;
+  pages?: number;
   status: JobStatus;
   message: string;
   created_at: number;

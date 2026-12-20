@@ -101,3 +101,19 @@ def test_tagged_title_and_serialless_dedup():
     assert c.find_existing_queue(u2, q, 2) is None
     assert c.find_existing_queue(u2, {"A": u1}, 2) is None
     assert c.find_existing_queue(u1, {"A": u1}, 2) == "A"
+
+
+def test_store_prunes_old_entries_and_corrupt(tmp_path, caplog):
+    import time
+    p = tmp_path / "state.json"
+    now = time.time()
+    p.write_text(json.dumps({"jobs": {"old": "Q-1", "new": "Q-2", "legacy": "Q-3"},
+                             "ts": {"old": now - 10 * 3600, "new": now - 60}}))
+    os.utime(p, (now - 10 * 3600, now - 10 * 3600))
+    s = JobStore(str(p))
+    assert s.get("old") is None and s.get("new") == "Q-2" and s.get("legacy") is None  # legacy -> mtime
+    assert "old" not in json.loads(p.read_text())["jobs"]
+    p.write_text("{not json")
+    with caplog.at_level("WARNING"):
+        assert JobStore(str(p)).get("new") is None
+    assert "state rỗng" in caplog.text

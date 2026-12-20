@@ -1,0 +1,57 @@
+"""Hub-side diagnostics appended to the local agent's report."""
+import importlib
+import platform
+import shutil
+import subprocess
+import sys
+
+from . import config
+
+
+def _chk(id_, title, status, detail, fix=None) -> dict:
+    d = {"id": id_, "title": title, "status": status, "detail": detail}
+    if fix:
+        d["fix"] = fix
+    return d
+
+
+def run() -> list[dict]:
+    out = []
+    if config.SOFFICE:
+        try:
+            p = subprocess.run([config.SOFFICE, "--version"], capture_output=True, text=True, timeout=20)
+            ver = (p.stdout or p.stderr).strip().splitlines()
+            out.append(_chk("libreoffice", "LibreOffice", "ok" if p.returncode == 0 else "warn",
+                            f"{config.SOFFICE}: {ver[0] if ver else ''}"))
+        except subprocess.TimeoutExpired:
+            out.append(_chk("libreoffice", "LibreOffice", "warn", f"{config.SOFFICE}: `--version` quá 20 giây",
+                            "Thử mở LibreOffice thủ công một lần rồi chạy lại"))
+        except OSError as e:
+            out.append(_chk("libreoffice", "LibreOffice", "warn", f"Không chạy được {config.SOFFICE}: {e}"))
+    else:
+        out.append(_chk("libreoffice", "LibreOffice", "warn", "Không tìm thấy LibreOffice (chỉ in được PDF và ảnh)",
+                        "Cài LibreOffice hoặc đặt SOFFICE_PATH"))
+    for mod in ("pypdf", "pypdfium2"):
+        try:
+            m = importlib.import_module(mod)
+            out.append(_chk(mod, mod, "ok", f"{mod} {getattr(m, '__version__', '')}".strip()))
+        except Exception as e:
+            out.append(_chk(mod, mod, "fail", f"Không import được {mod}: {e}", f"pip install {mod}"))
+    try:
+        config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        t = config.DATA_DIR / ".pfh-write-test"
+        t.write_text("x")
+        t.unlink()
+        out.append(_chk("data_dir", "Thư mục dữ liệu", "ok", f"{config.DATA_DIR} ghi được"))
+    except OSError as e:
+        out.append(_chk("data_dir", "Thư mục dữ liệu", "fail", f"{config.DATA_DIR} không ghi được: {e}",
+                        "Đặt DATA_DIR sang thư mục có quyền ghi"))
+    try:
+        free = shutil.disk_usage(config.DATA_DIR).free
+        out.append(_chk("disk_space", "Dung lượng trống", "warn" if free < 1 << 30 else "ok",
+                        f"{free / (1 << 30):.1f} GB trống", "Giải phóng ổ đĩa" if free < 1 << 30 else None))
+    except OSError as e:
+        out.append(_chk("disk_space", "Dung lượng trống", "warn", str(e)))
+    out.append(_chk("hub_os", "Hệ điều hành của hub", "info",
+                    f"{platform.system()} {platform.release()} ({platform.machine()}), Python {sys.version.split()[0]}"))
+    return out

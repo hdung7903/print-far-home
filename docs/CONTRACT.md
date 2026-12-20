@@ -24,7 +24,7 @@ WEB_DIST (/srv/web/dist), LOCAL_AGENT_TOKEN (if set, hub ensures an agent row id
 PUBLIC_URL (optional, used in install commands shown in UI; else derived from request).
 
 ## Web API (cookie `pfh_session`, all JSON unless noted; errors -> `{"detail": "<Vietnamese message>"}`)
-- `POST /api/login {password}` -> `{ok}` (sets httponly samesite=strict cookie). Wrong -> 401 after ~1.5s delay. 10 failures / 10 min from one client IP -> that IP gets 429 for 10 min (doubling on repeats, max 1 h); a global cap of 300 failures / 10 min is a backstop. Existing sessions are unaffected.
+- `POST /api/login {password}` -> `{ok}` (sets httponly samesite=strict cookie). Wrong -> 401 after ~1.5s delay. 10 failures / 10 min from one public client IP -> that IP gets 429 for a flat 5 min (no escalation). Private/loopback/link-local peers (usually a shared proxy) are never locked, only delayed +2 s per failure beyond 10. A global cap of 300 failures / 10 min only adds +3 s to failed attempts; a correct password always succeeds. Existing sessions are unaffected.
 - `POST /api/logout` -> `{ok}`
 - `GET /api/me` -> `{ok, max_upload_mb, office_supported, extensions: [".pdf", ...]}` (401 if not logged in)
 - `GET /api/agents` -> `Agent[]`
@@ -74,7 +74,7 @@ Hub -> Agent:
 - `{"type":"cancel","job_id":"..."}`
 
 Hub delivery rules: jobs for an offline agent stay `queued`; on (re)connect after `hello`, hub sends all `queued` and `sent` jobs for that agent (agent must ignore duplicates of job_ids it already handles). Jobs in `downloading`/`printing` are re-sent with `"resume": true`: an agent still tracking them re-reports status; an agent with no in-memory record (it restarted) re-attaches to the job if its persisted spool handle (agent state file) still exists, otherwise replies `failed` and must NOT reprint. A `cancel` for a job unknown in memory: persisted handle still active -> cancel it and reply `canceled`; already finished -> reply the real final state; no handle at all -> `failed` ("cancel not confirmed, check the printer"). Status `sent` set when hub writes the job frame. Files deleted from disk when job reaches completed/failed/canceled; jobs/files older than 7 days purged.
-Status never regresses (queued<sent<downloading<printing<terminal; terminal is final). Hub sweeps every 5 min (sent/downloading/printing/canceling jobs of an agent that has not reconnected since the hub started are skipped until 2 h after hub start; a job that advanced since it was read is not touched): sent/downloading/printing idle >2h -> failed, queued >24h -> failed, canceling >2h -> canceled.
+Status never regresses (queued<sent<downloading<printing<terminal; terminal is final). Hub sweeps every 5 min (sent/downloading/printing/canceling jobs of an agent that has not reconnected since the hub started are skipped until min(15 min after hub start, 2 h after the agent's last_seen); a job that advanced since it was read is not touched): sent/downloading/printing idle >2h -> failed, queued >24h -> failed, canceling >2h -> canceled.
 Agent considers a job `completed` when CUPS reports it finished (poll `lpstat -W completed`), `failed` on error/abort.
 
 ## Agent config

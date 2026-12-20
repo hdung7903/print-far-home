@@ -12,7 +12,9 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlparse
 
-from .base import Backend, BackendError, make_test_pdf, normalize_options
+from ..capabilities import (capabilities_from_ppd, empty_capabilities, gray_choice, parse_lpoptions_l,
+                            ppd_option, resolution_for_quality)
+from .base import Backend, BackendError, make_test_pdf, normalize_options, preprocessed_set
 
 log = logging.getLogger("pfh_agent.cups")
 
@@ -26,6 +28,8 @@ QUEUE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9_.@][A-Za-z0-9_.@-]*-\d+$")
 NODRIVER_PREFIX = "nodriver:"
 DRIVER_CACHE_TTL = 30 * 60.0
+CAPS_TTL = 5 * 60.0
+CAPS_FAIL_TTL = 30.0
 FAIL_BACKOFF = 10 * 60.0
 NO_PRINTER_DRIVER_MSG = "Máy in chưa có driver"
 PAGE_RANGES_RE = re.compile(r"^\d+(-\d+)?(,\d+(-\d+)?)*$")
@@ -69,6 +73,45 @@ def parse_job_block(text: str, handle: str) -> Optional[Tuple[str, str]]:
         elif t.startswith("Alerts:"):
             alerts = t[len("Alerts:"):].strip()
     return (status, alerts) if found else None
+
+
+LPQ_HEAD_RE = re.compile(r"^\S+:\s+\S+\s+\[job (\d+) [^\]]*\]")
+
+
+def parse_lpq_jobs(text: str) -> Dict[int, str]:
+    """Parse `LC_ALL=C lpq -l -P QUEUE` -> {job number: text of the job's detail lines (file names)}.
+    Header lines look like 'root: active   [job 5 localhost]'; the indented lines that follow carry the
+    document name ('doc.pdf [pfh:abc]   1024 bytes')."""
+    jobs: Dict[int, str] = {}
+    cur: Optional[int] = None
+    for line in (text or "").splitlines():
+        m = LPQ_HEAD_RE.match(line)
+        if m:
+            cur = int(m.group(1))
+            jobs[cur] = ""
+        elif cur is not None and line[:1] in (" ", "\t") and line.strip():
+            jobs[cur] = (jobs[cur] + " " + line.strip()).strip()
+        elif line.strip():
+            cur = None
+    return jobs
+
+
+def verify_job_tag(handle: str, job_id: str) -> bool:
+    """True only if CUPS job `handle` (QUEUE-N) demonstrably carries our '[pfh:<job_id>]' tag: found in
+    lpq with the tag, or (not listed any more) present in the completed list. Mismatch -> False."""
+    if not job_id or not JOB_ID_RE.match(handle or ""):
+        return False
+    queue, num = handle.rsplit("-", 1)
+    try:
+        _, out, _ = run(["lpq", "-l", "-P", queue], check=False)
+        jobs = parse_lpq_jobs(out)
+        if int(num) in jobs:
+            return ("[pfh:%s]" % job_id) in jobs[int(num)]
+        _, out, _ = run(["lpstat", "-W", "completed", "-l", "-o", queue], check=False)
+        return parse_job_block(out, handle) is not None  # finished: final state only, never acted upon
+    except BackendError as e:
+        log.warning("Không xác minh được job %s: %s", handle, e)
+        return False
 
 
 def parse_job_details(text: str, handle: str) -> Tuple[str, str]:
@@ -346,28 +389,58 @@ def tagged_title(title: str, job_id: str = "") -> str:
     return title[:max(0, 200 - len(tag))] + tag
 
 
-def build_lp_args(printer: str, path: str, title: str, options: Dict[str, Any]) -> List[str]:
+QUALITY_LEVEL = {"draft": "3", "normal": "4", "high": "5"}
+
+
+def build_lp_args(printer: str, path: str, title: str, options: Dict[str, Any],
+                  preprocessed: Optional[List[str]] = None,
+                  ppd: Optional[Dict[str, Dict[str, Any]]] = None) -> List[str]:
+    """`lp` argv per CONTRACT-v2 section 3. Options listed in `preprocessed` were applied by the hub.
+    `ppd` = parse_lpoptions_l() of the queue (None = unknown: PPD-dependent options are skipped)."""
     o = normalize_options(options)
+    skip = preprocessed_set(preprocessed)
     check_printer_id(printer)
     args = ["lp", "-d", printer, "-t", (title or "upload")[:200], "-n", str(o["copies"])]
-    if o["duplex"] in ("one-sided", "two-sided-long-edge", "two-sided-short-edge"):
-        args += ["-o", "sides=" + o["duplex"]]
+    if o["copies"] > 1:
+        args += ["-o", "collate=" + ("true" if o["collate"] else "false")]
+    args += ["-o", "sides=" + o["duplex"]]
     if o["color"] in ("monochrome", "color"):
         args += ["-o", "print-color-mode=" + o["color"]]
-    if o["page_ranges"]:
+        gray = gray_choice(ppd)
+        if o["color"] == "monochrome" and gray:
+            args += ["-o", "ColorModel=" + gray]
+    if o["page_ranges"] and "page_ranges" not in skip:
         if not PAGE_RANGES_RE.match(o["page_ranges"]):
             raise BackendError("Khoảng trang không hợp lệ: %s" % o["page_ranges"])
         args += ["-o", "page-ranges=" + o["page_ranges"]]
-    if o["media"] in ("A4", "A5", "B5", "Letter", "Legal"):
-        args += ["-o", "media=" + o["media"]]
-    if o["orientation"] == "portrait":
-        args += ["-o", "orientation-requested=3"]
-    elif o["orientation"] == "landscape":
-        args += ["-o", "orientation-requested=4"]
-    if o["fit_to_page"]:
-        args += ["-o", "fit-to-page"]
-    if o["pages_per_sheet"] in (2, 4, 6, 9, 16):
+    if o["page_set"] in ("odd", "even") and "page_set" not in skip:
+        args += ["-o", "page-set=" + o["page_set"]]
+    if o["reverse"] and "reverse" not in skip:
+        args += ["-o", "outputorder=reverse"]
+    args += ["-o", "media=" + o["media"]]
+    if o["orientation"] in ("portrait", "landscape") and "orientation" not in skip:
+        args += ["-o", "orientation-requested=%d" % (3 if o["orientation"] == "portrait" else 4)]
+    if o["pages_per_sheet"] > 1 and "pages_per_sheet" not in skip:
         args += ["-o", "number-up=%d" % o["pages_per_sheet"]]
+    if "scaling" not in skip:
+        if o["scaling"] == "fit":
+            args += ["-o", "fit-to-page", "-o", "print-scaling=fit"]
+        elif o["scaling"] == "actual":
+            args += ["-o", "print-scaling=none"]
+        elif o["scaling"] == "fill":
+            args += ["-o", "print-scaling=fill"]
+        elif o["scaling"] == "custom":
+            args += ["-o", "natural-scaling=%d" % o["scale_percent"]]
+    args += ["-o", "print-quality=" + QUALITY_LEVEL[o["quality"]]]
+    res = resolution_for_quality(ppd, o["quality"])
+    if res:
+        args += ["-o", "%s=%s" % res]
+    if o["tray"]:
+        slot = ppd_option(ppd, "InputSlot")
+        if slot and o["tray"] in slot["choices"]:
+            args += ["-o", "InputSlot=" + o["tray"]]
+        else:
+            log.warning("Khay %r không có trong PPD — bỏ qua", o["tray"])
     return args + ["--", path]
 
 
@@ -389,7 +462,9 @@ class CupsBackend(Backend):
         self._model_cache: Dict[str, str] = {}
         self._warned_perm = False
         self._lsusb_missing: List[Dict[str, str]] = []
+        self._meta: Dict[str, Dict[str, Any]] = {}  # job handle -> {job_id, queue, submitted_at}
         self._msgs: Dict[str, str] = {}           # job handle -> last failure message
+        self._ppd_cache: Dict[str, Tuple[float, Optional[Dict[str, Dict[str, Any]]], Dict[str, Any]]] = {}
         # auto-setup cost control
         self._drivers: List[Tuple[str, str]] = []
         self._drivers_at = 0.0
@@ -542,6 +617,31 @@ class CupsBackend(Backend):
                 self._model_cache[name] = cached
         return cached
 
+    def queue_options(self, name: str) -> Tuple[Optional[Dict[str, Dict[str, Any]]], Dict[str, Any]]:
+        """(parsed `lpoptions -p Q -l` or None, Capabilities) cached per queue for 5 minutes."""
+        now = time.time()
+        with self._lock:
+            hit = self._ppd_cache.get(name)
+        if hit and hit[0] > now:
+            return hit[1], hit[2]
+        ppd: Optional[Dict[str, Dict[str, Any]]] = None
+        ttl = CAPS_FAIL_TTL
+        try:
+            if PRINTER_NAME_RE.match(name or ""):
+                rc, out, _ = run(["lpoptions", "-p", name, "-l"], timeout=15, check=False)
+                parsed = parse_lpoptions_l(out) if rc == 0 else {}
+                if parsed:
+                    ppd, ttl = parsed, CAPS_TTL
+        except BackendError as e:
+            log.debug("lpoptions -l %s: %s", name, e)
+        caps = capabilities_from_ppd(ppd)
+        with self._lock:
+            self._ppd_cache[name] = (now + ttl, ppd, caps)
+            if len(self._ppd_cache) > 64:
+                for k in [k for k, v in self._ppd_cache.items() if v[0] <= now]:
+                    self._ppd_cache.pop(k, None)
+        return ppd, caps
+
     def list_printers(self) -> List[Dict[str, Any]]:
         self._maybe_scan()
         with self._lock:
@@ -572,11 +672,13 @@ class CupsBackend(Backend):
             result.append({
                 "id": name, "name": name, "model": normalize_model(model) or model or name,
                 "uri": uri, "state": p["state"], "message": msg, "is_brother": brother,
-                "connection": connection_of(uri), "is_default": name == default})
+                "connection": connection_of(uri), "is_default": name == default,
+                "capabilities": self.queue_options(name)[1]})
         for key, pr in problems.items():
             result.append({"id": key, "name": pr["model"] or "Brother", "model": pr["model"],
                            "uri": pr["uri"], "state": "no_driver", "message": pr["message"],
-                           "is_brother": True, "connection": "usb", "is_default": False})
+                           "is_brother": True, "connection": "usb", "is_default": False,
+                           "capabilities": empty_capabilities()})
         for u in lsusb_missing:
             result.append({
                 "id": "%susb:%s:%s" % (NODRIVER_PREFIX, u["bus"], u["device"]), "name": u["desc"] or "Brother USB",
@@ -585,7 +687,8 @@ class CupsBackend(Backend):
                 "message": ("Phát hiện máy in Brother (%s:%s) nhưng CUPS chưa thấy — agent cần chạy "
                             "bằng root, cài cups + printer-driver-brlaser, hoặc cắm lại cáp USB."
                             % (u["vid"], u["pid"])),
-                "is_brother": True, "connection": "usb", "is_default": False})
+                "is_brother": True, "connection": "usb", "is_default": False,
+                "capabilities": empty_capabilities()})
         return result
 
     # ---- printing
@@ -597,11 +700,36 @@ class CupsBackend(Backend):
         return m.group(1)
 
     def print_pdf(self, printer_id: str, path: str, options: Dict[str, Any], title: str,
-                  job_id: str = "") -> str:
-        return self._submit(build_lp_args(printer_id, path, tagged_title(title, job_id), options))
+                  job_id: str = "", preprocessed: Optional[List[str]] = None) -> str:
+        check_printer_id(printer_id)
+        ppd = self.queue_options(printer_id)[0]
+        handle = self._submit(build_lp_args(printer_id, path, tagged_title(title, job_id), options,
+                                            preprocessed, ppd))
+        with self._lock:
+            self._meta[handle] = {"job_id": job_id, "queue": printer_id, "submitted_at": time.time()}
+        return handle
+
+    def export_handle(self, handle: Any) -> Any:
+        with self._lock:
+            meta = dict(self._meta.get(handle) or {})
+        return {"handle": handle, "job_id": meta.get("job_id", ""),
+                "queue": meta.get("queue") or str(handle).rsplit("-", 1)[0],
+                "submitted_at": meta.get("submitted_at") or time.time()}
 
     def import_handle(self, record: Any) -> Any:
-        return record if isinstance(record, str) and JOB_ID_RE.match(record) else None
+        """Only returns a handle whose CUPS job still carries our [pfh:<job_id>] tag."""
+        if not isinstance(record, dict):
+            return None  # legacy bare-id record: cannot be verified
+        handle, job_id = record.get("handle"), record.get("job_id")
+        if not isinstance(handle, str) or not isinstance(job_id, str) or not JOB_ID_RE.match(handle):
+            return None
+        if not verify_job_tag(handle, job_id):
+            log.warning("Job CUPS %s không mang tag của job %s - bỏ qua", handle, job_id)
+            return None
+        with self._lock:
+            self._meta[handle] = {"job_id": job_id, "queue": record.get("queue") or "",
+                                  "submitted_at": record.get("submitted_at") or time.time()}
+        return handle
 
     def print_test_page(self, printer_id: str) -> str:
         check_printer_id(printer_id)

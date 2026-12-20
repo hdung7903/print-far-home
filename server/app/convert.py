@@ -4,7 +4,7 @@ import os
 import re
 import shutil
 import subprocess
-import threading
+import weakref
 import tempfile
 from pathlib import Path
 
@@ -18,7 +18,16 @@ log = logging.getLogger("pfh.convert")
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
 OFFICE_EXT = {".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf", ".txt", ".csv"}
 MAX_FRAMES = 20  # each frame -> A4@200dpi RGB page (~11.6 MB in memory)
-_CONVERT_SLOTS = threading.Semaphore(2)  # bound concurrent Pillow/soffice conversions (memory)
+_SLOTS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
+
+
+def _slots() -> asyncio.Semaphore:
+    """Per-event-loop asyncio.Semaphore(2): waiters queue on the loop, not in executor threads."""
+    loop = asyncio.get_running_loop()
+    sem = _SLOTS.get(loop)
+    if sem is None:
+        sem = _SLOTS[loop] = asyncio.Semaphore(2)  # bound concurrent Pillow/soffice/pdf jobs (memory)
+    return sem
 
 
 def allowed_extensions() -> list[str]:
@@ -86,19 +95,37 @@ def _image_to_pdf(src: Path, out: Path) -> None:
     pages[0].save(out, "PDF", resolution=200.0, save_all=True, append_images=pages[1:])
 
 
-def _office_to_pdf(src: Path, out: Path) -> None:
+SINGLE_PAGE_FILTER = 'pdf:calc_pdf_Export:{"SinglePageSheets":{"type":"boolean","value":"true"}}'
+CALC_EXT = {".xls", ".xlsx", ".ods", ".csv"}
+
+
+def _soffice(src: Path, work: Path, fmt: str) -> subprocess.CompletedProcess:
+    env = {**os.environ, "HOME": str(work)}
+    profile = (work / "profile").as_uri()
+    return subprocess.run(
+        [config.SOFFICE, "--headless", "--norestore", f"-env:UserInstallation={profile}", "--convert-to", fmt,
+         "--outdir", str(work), str(src)],
+        capture_output=True, text=True, timeout=180, env=env)
+
+
+def _office_to_pdf(src: Path, out: Path, single_page_sheets: bool = False) -> None:
     if not config.SOFFICE:
         raise HTTPException(400, "Server chưa cài LibreOffice nên không in được file Office. Hãy xuất PDF trước.")
     work = Path(tempfile.mkdtemp(prefix="pfh-so-", dir=config.TMP_DIR))
     try:
-        env = {**os.environ, "HOME": str(work)}
+        res = work / (src.stem + ".pdf")
         try:
-            proc = subprocess.run(
-                [config.SOFFICE, "--headless", "--norestore", "--convert-to", "pdf", "--outdir", str(work), str(src)],
-                capture_output=True, text=True, timeout=180, env=env)
+            proc = None
+            if single_page_sheets and src.suffix.lower() in CALC_EXT:
+                proc = _soffice(src, work, SINGLE_PAGE_FILTER)
+                if proc.returncode != 0 or not res.exists():
+                    log.warning("soffice SinglePageSheets failed, falling back: %s %s", proc.stdout, proc.stderr)
+                    res.unlink(missing_ok=True)
+                    proc = None
+            if proc is None:
+                proc = _soffice(src, work, "pdf")
         except subprocess.TimeoutExpired:
             raise HTTPException(400, "Chuyển đổi sang PDF quá lâu")
-        res = work / (src.stem + ".pdf")
         if proc.returncode != 0 or not res.exists():
             log.error("soffice failed: %s %s", proc.stdout, proc.stderr)
             raise HTTPException(400, "Không chuyển được file sang PDF")
@@ -114,18 +141,19 @@ def _check_pdf(p: Path) -> None:
         raise HTTPException(400, "File PDF không hợp lệ")
 
 
-def _limited(fn, src: Path, out: Path) -> None:
-    with _CONVERT_SLOTS:
-        fn(src, out)
+async def run_limited(fn, *args):
+    """Run a blocking CPU/memory heavy function in a thread, at most 2 at a time."""
+    async with _slots():
+        return await asyncio.to_thread(fn, *args)
 
 
-async def to_pdf(src: Path, ext: str, out: Path) -> None:
+async def to_pdf(src: Path, ext: str, out: Path, single_page_sheets: bool = False) -> None:
     if ext == ".pdf":
         _check_pdf(src)
         shutil.move(str(src), out)
     elif ext in IMAGE_EXT:
-        await asyncio.to_thread(_limited, _image_to_pdf, src, out)
+        await run_limited(_image_to_pdf, src, out)
     elif ext in OFFICE_EXT:
-        await asyncio.to_thread(_limited, _office_to_pdf, src, out)
+        await run_limited(_office_to_pdf, src, out, single_page_sheets)
     else:
         raise HTTPException(400, f"Không hỗ trợ định dạng {ext or '(không có đuôi)'}")

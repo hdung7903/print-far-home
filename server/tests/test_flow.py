@@ -6,7 +6,7 @@ from pathlib import Path
 
 _tmp = tempfile.mkdtemp(prefix="pfh-test-")
 os.environ.update(APP_PASSWORD="secret-pass-123", PUBLIC_URL="https://print.example.com", DATA_DIR=_tmp, WEB_DIST=_tmp + "/nodist",
-                  AGENT_DIST=_tmp + "/agentdist", LOCAL_AGENT_TOKEN="localtok")
+                  AGENT_DIST=_tmp + "/agentdist", LOCAL_AGENT_TOKEN="localtok", LOCAL_AGENT_MODE="external")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient  # noqa: E402
@@ -21,9 +21,14 @@ def make_pdf() -> bytes:
     return b.getvalue()
 
 
-def upload(c, agent_id, name="a.pdf", data=None, **extra):
-    form = {"agent_id": agent_id, "printer_id": "p1", "copies": "2", **extra}
-    return c.post("/api/jobs", data=form, files={"file": (name, data or make_pdf(), "application/pdf")})
+def upload(c, agent_id, name="a.pdf", data=None, printer_id="p1", **opts):
+    """Two-step flow helper: upload then create job. Returns the (failing) upload response or the job response."""
+    r = c.post("/api/uploads", files={"file": (name, data or make_pdf(), "application/pdf")})
+    if r.status_code != 200:
+        return r
+    opts = {"copies": 2, **{k: (int(v) if k in ("copies", "pages_per_sheet") else v) for k, v in opts.items()}}
+    return c.post("/api/jobs", json={"upload_id": r.json()["upload"]["id"], "agent_id": agent_id,
+                                     "printer_id": printer_id, "options": opts})
 
 
 def test_flow():
@@ -172,13 +177,13 @@ def test_upload_guard():
         config.MAX_UPLOAD_MB = 1
         try:
             t = time.time()
-            r = c.post("/api/jobs", data={"agent_id": "a", "printer_id": "p"}, files={"file": ("a.pdf", big)})
+            r = c.post("/api/uploads", files={"file": ("a.pdf", big)})
             assert r.status_code == 401 and r.json() == {"detail": "Chưa đăng nhập"} and time.time() - t < 2
             _login(c)
-            r = c.post("/api/jobs", data={"agent_id": "a", "printer_id": "p"}, files={"file": ("a.pdf", big)})
+            r = c.post("/api/uploads", files={"file": ("a.pdf", big)})
             assert r.status_code == 413
             # chunked / no content-length is counted too
-            r = c.post("/api/jobs", content=(big[i:i + 65536] for i in range(0, len(big), 65536)),
+            r = c.post("/api/uploads", content=(big[i:i + 65536] for i in range(0, len(big), 65536)),
                        headers={"content-type": "multipart/form-data; boundary=x"})
             assert r.status_code == 413
         finally:
@@ -322,7 +327,7 @@ def test_sweep_race_and_startup_grace():
             assert _status(c, jid) == "printing"
             # (b) grace: hub just started, agent has not reconnected -> not swept
             hub.STARTED_AT = time.time() - 600
-            db.x("UPDATE agents SET last_seen=? WHERE id=?", (time.time() - 5000, aid))
+            db.x("UPDATE agents SET last_seen=? WHERE id=?", (time.time() - 1000, aid))
             assert hub.sweep_timeouts() == 0 and _status(c, jid) == "printing"
             # agent reconnected since start -> swept
             db.x("UPDATE agents SET last_seen=? WHERE id=?", (time.time(), aid))
@@ -333,6 +338,17 @@ def test_sweep_race_and_startup_grace():
             db.x("UPDATE agents SET last_seen=? WHERE id=?", (time.time() - 99999, aid))
             hub.STARTED_AT = time.time() - 3 * 3600
             assert hub.sweep_timeouts() == 1 and _status(c, j2) == "failed"
+            # grace is capped at 15 min after hub start; and an agent offline > 2h before is not shielded
+            j3 = upload(c, aid).json()["job"]["id"]
+            db.x("UPDATE jobs SET status='sent', updated_at=? WHERE id=?", (old, j3))
+            hub.STARTED_AT = time.time() - 1000  # > 15 min ago
+            db.x("UPDATE agents SET last_seen=? WHERE id=?", (hub.STARTED_AT - 10, aid))
+            assert hub.sweep_timeouts() == 1 and _status(c, j3) == "failed"
+            j4 = upload(c, aid).json()["job"]["id"]
+            db.x("UPDATE jobs SET status='sent', updated_at=? WHERE id=?", (old, j4))
+            hub.STARTED_AT = time.time() - 60
+            db.x("UPDATE agents SET last_seen=? WHERE id=?", (time.time() - 3 * 3600, aid))
+            assert hub.sweep_timeouts() == 1 and _status(c, j4) == "failed"
     finally:
         hub.STARTED_AT = old_start
 
@@ -342,7 +358,7 @@ def test_login_limiter_per_ip():
     auth.reset_limiter()
     orig = auth.fail_delay
 
-    async def nodelay():
+    async def nodelay(extra=0.0):
         pass
     auth.fail_delay = nodelay
     try:
@@ -355,13 +371,13 @@ def test_login_limiter_per_ip():
             # other IP unaffected, and existing sessions keep working
             assert b.get("/api/me").status_code == 200
             _login(b)
-            # lockout grows on repeat, capped
+            # flat lock, no escalation
             rec = auth._ips["1.1.1.1"]
             first = rec.locked_until
             rec.locked_until = 0
             for _ in range(config.LOGIN_MAX_FAILURES):
                 a.post("/api/login", json={"password": "bad"})
-            assert rec.locked_until - first > 500 and rec.strikes == 2
+            assert 250 < rec.locked_until - __import__("time").monotonic() <= auth.LOCK_SECONDS + 1
             # memory bound
             auth.MAX_TRACKED_IPS, old_max = 50, auth.MAX_TRACKED_IPS
             try:
@@ -370,10 +386,10 @@ def test_login_limiter_per_ip():
                 assert len(auth._ips) <= 50
             finally:
                 auth.MAX_TRACKED_IPS = old_max
-            # global backstop
+            # global backstop never hard-blocks: correct password still works
             auth.reset_limiter()
             auth._global.extend([__import__("time").monotonic()] * config.LOGIN_GLOBAL_MAX_FAILURES)
-            assert b.post("/api/login", json={"password": "secret-pass-123"}).status_code == 429
+            assert b.post("/api/login", json={"password": "secret-pass-123"}).status_code == 200
     finally:
         auth.fail_delay = orig
         auth.reset_limiter()
@@ -443,7 +459,7 @@ def test_real_server_chunked_unauth_upload():
             import pytest
             pytest.skip("uvicorn did not start")
         h = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-        h.putrequest("POST", "/api/jobs")
+        h.putrequest("POST", "/api/uploads")
         h.putheader("Content-Type", "multipart/form-data; boundary=zz")
         h.putheader("Transfer-Encoding", "chunked")
         h.endheaders()
@@ -459,3 +475,46 @@ def test_real_server_chunked_unauth_upload():
     finally:
         proc.terminate()
         proc.wait(5)
+
+
+def test_login_limiter_shared_peer_and_global_delay():
+    import time
+    from app import auth, config
+    auth.reset_limiter()
+    orig = auth.fail_delay
+    delays = []
+
+    async def rec(extra=0.0):
+        delays.append(extra)
+    auth.fail_delay = rec
+    try:
+        with TestClient(app, base_url="https://testserver", client=("10.0.0.5", 5000)) as p, \
+                TestClient(app, base_url="https://testserver", client=("8.8.8.8", 5000)) as pub:
+            n = config.LOGIN_MAX_FAILURES
+            for _ in range(n + 5):  # private/proxy peer: never 429, slowed instead
+                assert p.post("/api/login", json={"password": "bad"}).status_code == 401
+            assert delays[n - 1] == 0 and delays[n] == auth.SHARED_DELAY and delays[n + 4] == 5 * auth.SHARED_DELAY
+            assert p.post("/api/login", json={"password": "secret-pass-123"}).status_code == 200
+            # global over cap: failures get +3s, correct password OK; public IP lock still applies
+            auth.reset_limiter()
+            delays.clear()
+            auth._global.extend([time.monotonic()] * config.LOGIN_GLOBAL_MAX_FAILURES)
+            assert pub.post("/api/login", json={"password": "bad"}).status_code == 401
+            assert delays[-1] >= auth.GLOBAL_DELAY
+            auth.reset_limiter()
+            for _ in range(n):
+                pub.post("/api/login", json={"password": "bad"})
+            r = pub.post("/api/login", json={"password": "secret-pass-123"})
+            assert r.status_code == 429 and "FORWARDED_ALLOW_IPS" in r.json()["detail"] and "5 phút" in r.json()["detail"]
+            # pruning at MAX_TRACKED_IPS (private keys too)
+            auth.reset_limiter()
+            old, auth.MAX_TRACKED_IPS = auth.MAX_TRACKED_IPS, 40
+            try:
+                for i in range(300):
+                    auth.record_failure(f"10.1.{i // 250}.{i % 250}")
+                assert len(auth._ips) <= 40
+            finally:
+                auth.MAX_TRACKED_IPS = old
+    finally:
+        auth.fail_delay = orig
+        auth.reset_limiter()

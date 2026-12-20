@@ -1,0 +1,66 @@
+# Cài Print Far Home trực tiếp (không Docker)
+
+Trình cài đặt "tất cả trong một" chạy **hub + agent tích hợp** ngay trên máy đang cắm máy in Brother. Chạy script từ một bản checkout của repo (`git clone ...`).
+
+| Hệ điều hành | Script | Chạy bằng |
+|---|---|---|
+| Ubuntu / Debian (Fedora: best-effort) | `packaging/linux/install.sh` | `sudo sh packaging/linux/install.sh` |
+| macOS | `packaging/macos/install.sh` | `sudo sh packaging/macos/install.sh` (từ tài khoản admin) |
+| Windows 10/11 | `packaging\windows\install.ps1` | PowerShell **Run as administrator**: `powershell -ExecutionPolicy Bypass -File packaging\windows\install.ps1` |
+
+Cần Python >= 3.10. Nếu thiếu `web/dist` thì script sẽ cài Node.js (>= 18) và build web; có thể build trước bằng `scripts/build-dist.sh` (hoặc `scripts\build-dist.ps1`), script này cũng tạo `dist/agent/` (gói agent cho máy từ xa).
+
+## Tham số
+
+| Việc | Linux / macOS | Windows |
+|---|---|---|
+| Địa chỉ nghe (mặc định `127.0.0.1`) | `--listen 127.0.0.1\|0.0.0.0` | `-Listen 127.0.0.1\|0.0.0.0` |
+| Cổng (mặc định `8080`) | `--port 8080` | `-Port 8080` |
+| URL công khai (https) | `--public-url https://print.example.com` | `-PublicUrl https://...` |
+| Bỏ LibreOffice | `--no-office` (Linux) | `-NoOffice` |
+| Cài LibreOffice qua Homebrew | `--with-office` (macOS) | (mặc định cài qua winget) |
+| Mở firewall (chỉ khi `-Listen 0.0.0.0`) | - | `-OpenFirewall` (profile Private/Domain) |
+| Gỡ cài đặt | `--uninstall` | `-Uninstall` |
+| Gỡ + xoá cấu hình & dữ liệu | `--uninstall --purge` | `-Uninstall -Purge` |
+
+Cuối quá trình cài, script đợi `/healthz`, liệt kê thiết bị USB Brother (`04f9`), hàng đợi máy in, và in **URL + mật khẩu** (mật khẩu chỉ hiện đúng một lần khi tạo; sau này xem `APP_PASSWORD` trong file cấu hình).
+
+## Truy cập từ xa an toàn
+
+Mặc định hub chỉ nghe `127.0.0.1` (không ai ngoài máy truy cập được). Khuyến nghị:
+
+1. **Cloudflare Tunnel**: trỏ tunnel về `http://127.0.0.1:8080`, rồi chạy lại installer với `--public-url https://print.example.com`.
+2. **Tailscale**: cài Tailscale trên máy này và thiết bị của bạn, truy cập qua IP/tên Tailscale (dùng `tailscale serve` để có HTTPS).
+3. Chỉ trong **LAN tin cậy**: `--listen 0.0.0.0` (Windows thêm `-OpenFirewall`). Đây là HTTP thuần: không dùng trên mạng công cộng và không port-forward ra Internet.
+
+## Vị trí file, log, cấu hình
+
+| | Linux | macOS | Windows |
+|---|---|---|---|
+| Ứng dụng | `/opt/pfh` | `/usr/local/pfh` | `C:\ProgramData\pfh\app` |
+| Cấu hình | `/etc/pfh/pfh.env` (0640 root:pfh) | `/usr/local/etc/pfh/pfh.env` (0600) | `C:\ProgramData\pfh\pfh.env` (chỉ Administrators + user chạy) |
+| Dữ liệu | `/var/lib/pfh` | `/usr/local/var/pfh` | `C:\ProgramData\pfh\data` |
+| Dịch vụ | systemd `pfh` | LaunchDaemon `vn.printfarhome.hub` | Scheduled Task `PrintFarHome` (khi khởi động + khi đăng nhập) |
+| Log | `journalctl -u pfh -f` | `/usr/local/var/log/pfh.log` | `C:\ProgramData\pfh\logs\pfh.log` |
+| Chạy bằng user | `pfh` (nhóm CUPS `lpadmin`/`lp`/`sys`, không phải root/wheel) | user admin đã chạy `sudo` | user đang chạy installer |
+
+Sửa file cấu hình rồi khởi động lại: `sudo systemctl restart pfh` / `sudo launchctl kickstart -k system/vn.printfarhome.hub` / `Stop-ScheduledTask PrintFarHome; Start-ScheduledTask PrintFarHome`.
+
+## Cập nhật
+
+```
+git pull
+# chạy lại đúng lệnh cài ban đầu
+```
+
+Chạy lại là an toàn (idempotent): mật khẩu, `SECRET_KEY`, host/port và dữ liệu được giữ nguyên; chỉ code và thư viện được cập nhật. Chỉ truyền lại `--listen/--port/--public-url` khi muốn đổi.
+
+## Gỡ cài đặt
+
+Dùng cờ gỡ ở bảng trên. Không có `--purge`/`-Purge` thì cấu hình và dữ liệu (lịch sử in, uploads) được giữ lại. Các gói hệ thống (CUPS, LibreOffice, Python, ...) không bị gỡ.
+
+## Ghi chú theo hệ điều hành
+
+- **Linux**: dịch vụ chạy bằng user không đặc quyền với `NoNewPrivileges`, `ProtectSystem=full`, `ProtectHome`, `PrivateTmp`. Nếu bật SELinux (Fedora) và dịch vụ không khởi động, xem `journalctl -u pfh` và `ausearch -m avc`.
+- **macOS**: macOS thường tự thêm máy Brother cắm USB (AirPrint/IPP-USB) và agent sẽ thấy nó. Nếu model không hỗ trợ driverless, hãy cài driver macOS của Brother (support.brother.com) rồi thêm máy in trong System Settings > Printers & Scanners. Daemon chạy như user admin nên không cần quyền root cho CUPS.
+- **Windows**: dùng driver Brother chính thức của Windows (Windows Update thường tự cài khi cắm USB). Task chạy bằng S4U nên không thấy máy in kiểu "per-user/network" - máy in USB cục bộ thì bình thường. Nếu không tạo được S4U thì task chỉ chạy sau khi đăng nhập.

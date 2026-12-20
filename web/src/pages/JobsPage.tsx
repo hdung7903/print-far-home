@@ -4,6 +4,7 @@ import { FileText, Printer, XCircle, Loader2, Inbox } from "lucide-react";
 import { api } from "../api";
 import { JobBadge, NO_CANCEL } from "../components/Badges";
 import { formatSize, relTime } from "../util";
+import { optionChips } from "../printopts";
 
 export default function JobsPage() {
   const qc = useQueryClient();
@@ -35,11 +36,18 @@ export default function JobsPage() {
                 <JobBadge status={j.status} />
               </div>
               <div className="text-xs text-slate-500 dark:text-slate-400">
-                {j.agent_name} · {j.printer_id} · {j.kind === "file" && `${formatSize(j.size)} · ${j.options.copies} bản · `}
+                {j.agent_name} · {j.printer_id} · {j.kind === "file" && `${formatSize(j.size)} · ${j.pages ? `${j.pages} trang × ` : ""}${j.options.copies ?? 1} bản · `}
                 <time dateTime={new Date(j.created_at * 1000).toISOString()} title={new Date(j.created_at * 1000).toLocaleString("vi-VN")}>
                   {relTime(j.created_at)}
                 </time>
               </div>
+              {j.kind === "file" && optionChips(j.options).length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {optionChips(j.options).map((c) => (
+                    <span key={c} className="badge bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">{c}</span>
+                  ))}
+                </div>
+              )}
               {j.message && (
                 <p className={j.status === "failed" ? "text-sm text-red-600 dark:text-red-400" : "text-sm text-slate-600 dark:text-slate-300"}>
                   {j.message}

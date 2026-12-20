@@ -1,12 +1,14 @@
 """In-memory agent connection registry + job lifecycle helpers."""
+import asyncio
 import json
 import logging
 import os
 import time
+import uuid
 
 from fastapi import WebSocket
 
-from . import db
+from . import db, pdfprep
 
 log = logging.getLogger("pfh.hub")
 
@@ -14,6 +16,36 @@ conns: dict[str, WebSocket] = {}
 
 ACTIVE_TIMEOUT = 2 * 3600
 QUEUED_TIMEOUT = 24 * 3600
+
+
+DIAGNOSE_TIMEOUT = 60.0
+_diag: dict[str, tuple[str, asyncio.Future]] = {}
+
+
+def resolve_diagnostics(agent_id: str, msg: dict) -> None:
+    ent = _diag.get(str(msg.get("request_id", "")))
+    if ent and ent[0] == agent_id and not ent[1].done() and isinstance(msg.get("report"), dict):
+        ent[1].set_result(msg["report"])
+
+
+async def diagnose(agent_id: str) -> dict:
+    """Ask a connected agent for a diagnostics report. KeyError: offline, TimeoutError: no answer."""
+    ws = conns.get(agent_id)
+    if ws is None:
+        raise KeyError(agent_id)
+    rid = uuid.uuid4().hex
+    fut = asyncio.get_running_loop().create_future()
+    _diag[rid] = (agent_id, fut)
+    try:
+        try:
+            await ws.send_json({"type": "diagnose", "request_id": rid})
+        except Exception:
+            raise KeyError(agent_id)
+        return await asyncio.wait_for(fut, DIAGNOSE_TIMEOUT)
+    except asyncio.TimeoutError:
+        raise TimeoutError(agent_id)
+    finally:
+        _diag.pop(rid, None)
 
 
 def is_online(agent_id: str) -> bool:
@@ -59,7 +91,8 @@ def _sources(status: str) -> tuple[str, ...]:
 
 
 STARTED_AT = time.time()
-STARTUP_GRACE = 2 * 3600  # after a hub restart, give agents time to reconnect before sweeping their jobs
+AGENT_GRACE = 2 * 3600  # an agent last seen longer ago than this is not shielded by the restart grace
+STARTUP_GRACE = 15 * 60  # after a hub restart, give agents up to this long to reconnect before sweeping their jobs
 
 
 def set_status(job_id: str, status: str, message: str = "", expected_updated_at: float | None = None) -> bool:
@@ -94,7 +127,8 @@ def job_frame(r) -> dict:
     return {"type": "job", "job_id": r["id"], "kind": r["kind"], "printer_id": r["printer_id"],
             "filename": r["filename"],
             "download_url": f"/api/agent/jobs/{r['id']}/file" if r["kind"] == "file" else None,
-            "options": json.loads(r["options_json"])}
+            "options": json.loads(r["options_json"]),
+            "preprocessed": pdfprep.preprocessed_for(json.loads(r["options_json"])) if r["kind"] == "file" else []}
 
 
 async def dispatch(job_id: str) -> None:
@@ -155,14 +189,17 @@ async def cancel_job(job_id: str) -> None:
 def sweep_timeouts(now: float | None = None) -> int:
     """Fail jobs stuck in a non-terminal state. Returns number of jobs changed."""
     now = now or time.time()
-    in_grace = now - STARTED_AT < STARTUP_GRACE
     seen = {r["id"]: r["last_seen"] or 0 for r in db.q("SELECT id, last_seen FROM agents")}
     n = 0
     for r in db.q("SELECT id, agent_id, status, updated_at FROM jobs "
                   "WHERE status IN ('queued','sent','downloading','printing','canceling')"):
         age = now - r["updated_at"]
-        if r["status"] != "queued" and in_grace and seen.get(r["agent_id"], 0) < STARTED_AT:
-            continue  # agent hasn't reconnected since this hub started: it may just have been down with us
+        ls = seen.get(r["agent_id"], 0)
+        # Grace for an agent that hasn't reconnected since this hub started (it may just have been down with us):
+        # based on the agent's last_seen (offline longer than AGENT_GRACE is genuinely gone) and hard-capped at
+        # STARTUP_GRACE after hub start, after which every agent is swept normally.
+        if r["status"] != "queued" and ls < STARTED_AT and now < min(STARTED_AT + STARTUP_GRACE, ls + AGENT_GRACE):
+            continue
         if r["status"] == "queued" and age > QUEUED_TIMEOUT:
             ok = set_status(r["id"], "failed", "Máy tính chưa bật lại trong 24 giờ", r["updated_at"])
         elif r["status"] == "canceling" and age > ACTIVE_TIMEOUT:

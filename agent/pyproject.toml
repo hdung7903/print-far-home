@@ -20,7 +20,7 @@ test = ["pytest"]
 pfh-agent = "pfh_agent.__main__:main"
 
 [tool.setuptools]
-packages = ["pfh_agent", "pfh_agent.backends"]
+packages = ["pfh_agent", "pfh_agent.backends", "pfh_agent.diagnostics"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

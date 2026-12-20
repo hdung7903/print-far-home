@@ -45,7 +45,7 @@ class UploadGuard:
         headers = scope["headers"]
         if _needs_auth(method, path) and not auth.token_valid(_cookie(headers)):
             return await _reply(send, 401, "Chưa đăng nhập")
-        if method == "POST" and path == "/api/jobs":
+        if method == "POST" and path == "/api/uploads":
             limit = config.MAX_UPLOAD_MB * 1024 * 1024 + MARGIN
             too_big = "File quá lớn (tối đa %d MB)" % config.MAX_UPLOAD_MB
         else:

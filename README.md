@@ -13,7 +13,48 @@ Web tự host để **upload file và in thẳng ra máy in Brother**, dù máy 
 - **Web** (`web/`, React + Vite + TypeScript + Tailwind): dùng tốt trên điện thoại, có dark mode, kéo thả hoặc dán file.
 - Đặc tả API và giao thức agent nằm trong [`docs/CONTRACT.md`](docs/CONTRACT.md).
 
-## 1. Chạy hub trên VPS
+## 0. Cài trực tiếp trên máy đang cắm máy in (khuyên dùng)
+
+Máy cắm máy Brother (VPS/máy chủ/PC) có thể chạy **Ubuntu/Debian, macOS hoặc Windows**. Docker không chuyển USB vào container trên macOS/Windows, nên cách chính là cài trực tiếp. Hub tự chạy agent nội bộ, mỗi máy chỉ cần một service.
+
+| Hệ điều hành | Lệnh (chạy từ thư mục repo đã clone) |
+|---|---|
+| Ubuntu / Debian | `sudo sh packaging/linux/install.sh` |
+| macOS | `sudo sh packaging/macos/install.sh` |
+| Windows 10/11 | PowerShell (Admin): `powershell -ExecutionPolicy Bypass -File packaging\windows\install.ps1` |
+
+Script cài sẽ:
+- cài CUPS, driver Brother (brlaser/ptouch/gutenprint), LibreOffice; trên Windows thêm SumatraPDF;
+- sinh mật khẩu đăng nhập và in ra ở cuối;
+- chạy hub dưới dạng service tự khởi động cùng máy.
+
+Chi tiết tham số (`--listen`, `--port`, `--public-url`, gỡ cài đặt…) xem [`packaging/README.md`](packaging/README.md).
+
+Sau khi cài, mở tab **Máy in & thiết bị** và bấm **Chẩn đoán**. Báo cáo kiểm tra từng bước, mỗi mục có ok / cảnh báo / lỗi kèm cách khắc phục:
+- **USB:** máy Brother có cắm không, ở cổng nào, model và serial, có xung đột thiết bị không;
+- **Hệ thống in:** CUPS hoặc Windows Spooler có đang chạy không;
+- **Hàng đợi:** có đúng cổng và đúng serial của máy đang cắm không;
+- **Driver:** có khớp model không, là driver chính hãng hay driver chung;
+- **Trạng thái máy in:** hết giấy, kẹt giấy, mở nắp, sắp hết mực;
+- **Khả năng của máy:** in 2 mặt, màu, khổ giấy, khay giấy.
+
+## Tính năng in
+- File: PDF, Word (doc/docx/odt/rtf), Excel (xls/xlsx/ods/csv, có tuỳ chọn mỗi sheet vừa 1 trang), PowerPoint (ppt/pptx/odp), ảnh (png/jpg/gif/bmp/tiff/webp), txt.
+- **Xem trước** từng trang sau khi chuyển đổi; bấm vào ảnh trang để chọn trang cần in; hiện số tờ giấy sẽ dùng.
+- **Tuỳ chọn in:**
+  - Số bản, gom bộ
+  - In 2 mặt (lật cạnh dài / ngắn), tự ẩn nếu máy không hỗ trợ
+  - Màu / đen trắng
+  - Khổ giấy (A4, A5, A6, B5, Letter, Legal, Executive)
+  - Hướng **dọc / ngang**
+  - Khoảng trang, chỉ trang lẻ / chẵn, in ngược
+  - 1–16 trang trên một tờ
+  - Tỉ lệ: vừa trang, kích thước thật, phủ kín, % tuỳ chỉnh
+  - Chất lượng nháp / thường / cao
+  - Khay giấy
+- Có sẵn các preset: Tiết kiệm giấy, Ảnh chất lượng cao, Bản nháp.
+
+## 1. Chạy hub bằng Docker (chỉ Linux)
 
 ```bash
 cp .env.example .env

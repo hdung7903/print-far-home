@@ -10,16 +10,31 @@ function Refresh-Path {
     if (Test-Path $links) { $env:Path += ";$links" }
 }
 
+function Test-Python($exe) {
+    try {
+        & $exe -c "import venv, ensurepip, sys; assert sys.version_info >= (3,9)" 2>$null
+        return ($LASTEXITCODE -eq 0)
+    } catch { return $false }
+}
+
+# Only well-known locations, never a recursive search; every candidate must pass Test-Python.
 function Find-Python {
-    foreach ($c in @("py", "python")) {
-        $cmd = Get-Command $c -ErrorAction SilentlyContinue
-        if ($cmd -and $cmd.Source -notmatch "WindowsApps") { return $cmd.Source }
+    $py = Get-Command py -ErrorAction SilentlyContinue
+    if ($py -and $py.Source -notmatch "WindowsApps") {
+        try {
+            $exe = (& $py.Source -3 -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1)
+            if ($LASTEXITCODE -eq 0 -and $exe -and (Test-Path $exe) -and (Test-Python $exe)) { return $exe }
+        } catch { }
     }
-    $roots = @("$env:LOCALAPPDATA\Programs\Python", $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ -and (Test-Path $_) }
-    foreach ($r in $roots) {
-        $hit = Get-ChildItem -Path $r -Filter "python.exe" -Recurse -Depth 2 -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -notmatch "WindowsApps" } | Select-Object -First 1
-        if ($hit) { return $hit.FullName }
+    $cmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -notmatch "WindowsApps" -and (Test-Python $cmd.Source)) { return $cmd.Source }
+    $globs = @()
+    if ($env:LOCALAPPDATA) { $globs += (Join-Path $env:LOCALAPPDATA "Programs\Python\Python3*\python.exe") }
+    if ($env:ProgramFiles) { $globs += (Join-Path $env:ProgramFiles "Python3*\python.exe") }
+    foreach ($g in $globs) {
+        foreach ($h in (Get-ChildItem -Path $g -ErrorAction SilentlyContinue | Sort-Object FullName -Descending)) {
+            if (Test-Python $h.FullName) { return $h.FullName }
+        }
     }
     return $null
 }

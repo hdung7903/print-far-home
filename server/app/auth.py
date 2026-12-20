@@ -1,6 +1,8 @@
 import asyncio
 import hashlib
 import hmac
+import ipaddress
+import math
 import secrets
 import time
 from collections import deque
@@ -50,27 +52,42 @@ def check_password(pw: str) -> bool:
     return hmac.compare_digest(pw.encode(), config.APP_PASSWORD.encode())
 
 
-# Failed-login limiter. Per client IP (request.client.host; trustworthy because uvicorn's
-# forwarded-allow-ips is restricted) plus a high global backstop. Existing sessions never hit /api/login.
+# Failed-login limiter. Per client IP (request.client.host; trustworthy only when uvicorn's
+# forwarded-allow-ips covers the proxy) plus a global backstop that never hard-blocks.
+# - public IP: LOGIN_MAX_FAILURES per LOGIN_WINDOW -> flat LOCK_SECONDS lock (no escalation).
+# - private/loopback/link-local key (usually a shared proxy/gateway): never locked, only slowed
+#   by SHARED_DELAY per failure beyond LOGIN_MAX_FAILURES, so one attacker cannot lock out everyone.
+# - global over cap: failed attempts get GLOBAL_DELAY extra; a correct password always succeeds.
 class _Rec:
-    __slots__ = ("fails", "locked_until", "strikes", "last")
+    __slots__ = ("fails", "locked_until", "last")
 
     def __init__(self):
         self.fails: deque[float] = deque()
         self.locked_until = 0.0
-        self.strikes = 0
         self.last = 0.0
 
 
 _ips: dict[str, _Rec] = {}
 _global: deque[float] = deque()
 MAX_TRACKED_IPS = 10_000
-LOCK_BASE = 600.0
-LOCK_CAP = 3600.0
+LOCK_SECONDS = 300.0
+SHARED_DELAY = 2.0
+SHARED_DELAY_CAP = 30.0
+GLOBAL_DELAY = 3.0
+LOCK_MESSAGE = ("Đăng nhập sai quá nhiều lần từ địa chỉ này, thử lại sau {m} phút. "
+                "(Nếu chạy sau reverse proxy, hãy đặt FORWARDED_ALLOW_IPS)")
+
+
+def is_shared_ip(ip: str) -> bool:
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return a.is_private or a.is_loopback or a.is_link_local
 
 
 def _prune(now: float) -> None:
-    stale = [k for k, r in _ips.items() if r.locked_until < now and now - r.last > LOCK_CAP]
+    stale = [k for k, r in _ips.items() if r.locked_until < now and now - r.last > config.LOGIN_WINDOW]
     for k in stale:
         del _ips[k]
     if len(_ips) >= MAX_TRACKED_IPS:
@@ -78,32 +95,57 @@ def _prune(now: float) -> None:
             del _ips[k]
 
 
-def login_locked(ip: str = "") -> bool:
-    now = time.monotonic()
+def _trim_global(now: float) -> None:
     while _global and now - _global[0] > config.LOGIN_WINDOW:
         _global.popleft()
-    if len(_global) >= config.LOGIN_GLOBAL_MAX_FAILURES:
-        return True
+
+
+def lock_remaining(ip: str = "") -> float:
+    """Seconds left of a hard lock (public IPs only; shared keys are never hard-locked)."""
+    if is_shared_ip(ip):
+        return 0.0
     r = _ips.get(ip)
-    return bool(r) and r.locked_until > now
+    return max(0.0, r.locked_until - time.monotonic()) if r else 0.0
+
+
+def lock_minutes(ip: str = "") -> int:
+    return max(1, math.ceil(lock_remaining(ip) / 60))
+
+
+def global_over_cap() -> bool:
+    _trim_global(time.monotonic())
+    return len(_global) >= config.LOGIN_GLOBAL_MAX_FAILURES
+
+
+def login_locked(ip: str = "") -> bool:
+    return lock_remaining(ip) > 0
+
+
+def extra_delay(ip: str = "") -> float:
+    """Additional seconds to stall a failed attempt (call after record_failure)."""
+    d = GLOBAL_DELAY if global_over_cap() else 0.0
+    if is_shared_ip(ip):
+        r = _ips.get(ip)
+        over = len(r.fails) - config.LOGIN_MAX_FAILURES if r else 0
+        if over > 0:
+            d += min(SHARED_DELAY * over, SHARED_DELAY_CAP)
+    return d
 
 
 def record_failure(ip: str = "") -> None:
     now = time.monotonic()
+    _trim_global(now)
     _global.append(now)
     r = _ips.get(ip)
     if r is None:
         _prune(now)
         r = _ips[ip] = _Rec()
-    if now - r.last > LOCK_CAP and r.locked_until < now:
-        r.strikes = 0  # well-behaved for a while: forget earlier lockouts
     r.last = now
     while r.fails and now - r.fails[0] > config.LOGIN_WINDOW:
         r.fails.popleft()
     r.fails.append(now)
-    if len(r.fails) >= config.LOGIN_MAX_FAILURES:
-        r.locked_until = now + min(LOCK_BASE * (2 ** r.strikes), LOCK_CAP)
-        r.strikes += 1
+    if len(r.fails) >= config.LOGIN_MAX_FAILURES and not is_shared_ip(ip):
+        r.locked_until = now + LOCK_SECONDS
         r.fails.clear()
 
 
@@ -112,8 +154,8 @@ def reset_limiter() -> None:
     _global.clear()
 
 
-async def fail_delay() -> None:
-    await asyncio.sleep(1.5)
+async def fail_delay(extra: float = 0.0) -> None:
+    await asyncio.sleep(1.5 + extra)
 
 
 def bearer(headers) -> str | None:

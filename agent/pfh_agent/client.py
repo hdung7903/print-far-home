@@ -25,6 +25,7 @@ PRINTER_POLL = 5.0
 PRINTER_RESEND = 60.0
 JOB_POLL = 3.0
 JOB_TIMEOUT = 30 * 60
+DIAG_TIMEOUT = 50.0
 BACKOFF_MIN, BACKOFF_MAX = 1.0, 30.0
 BAD_TOKEN_DELAY = 60.0
 TERMINAL = ("completed", "failed", "canceled")
@@ -74,6 +75,7 @@ class Agent:
         self.tmpdir = tempfile.mkdtemp(prefix="pfh-agent-")
         self._last_printers_json = ""
         self._last_printers_sent = 0.0
+        self._bg: set = set()
 
     # ------------------------------------------------------------ connection loop
     async def run(self) -> None:
@@ -159,8 +161,24 @@ class Agent:
             await self._on_job(msg)
         elif t == "cancel":
             await self._on_cancel(str(msg.get("job_id", "")))
+        elif t == "diagnose":
+            task = asyncio.ensure_future(self._on_diagnose(str(msg.get("request_id", ""))))
+            self._bg.add(task)
+            task.add_done_callback(self._bg.discard)
         else:
             log.debug("ignored message %s", t)
+
+    async def _on_diagnose(self, request_id: str) -> None:
+        """Run the read-only diagnostics in a thread (hard cap DIAG_TIMEOUT) and send the report."""
+        from . import diagnostics
+        try:
+            report = await asyncio.wait_for(asyncio.to_thread(diagnostics.run_diagnostics), DIAG_TIMEOUT + 8)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.error("Chẩn đoán lỗi: %s: %s", type(e).__name__, e)
+            report = diagnostics.error_report("Chẩn đoán gặp lỗi: %s: %s" % (type(e).__name__, e))
+        await self._send({"type": "diagnostics", "request_id": request_id, "report": report})
 
     async def _status(self, run: JobRun, status: str, message: str = "") -> None:
         run.status, run.message = status, message
@@ -282,7 +300,8 @@ class Agent:
                     return
                 await self._status(run, "printing", "Đang gửi tới máy in")
                 run.handle = await asyncio.to_thread(
-                    self.backend.print_pdf, printer_id, path, msg.get("options") or {}, title, run.job_id)
+                    self.backend.print_pdf, printer_id, path, msg.get("options") or {}, title, run.job_id,
+                    preprocessed=[str(x) for x in (msg.get("preprocessed") or []) if isinstance(x, str)])
                 self._persist(run)
             await self._monitor(run)
         except asyncio.CancelledError:

@@ -7,6 +7,7 @@ import logging
 import os
 import tempfile
 import threading
+import time
 from typing import Any, Dict, Optional
 
 log = logging.getLogger("pfh_agent.state")
@@ -44,20 +45,49 @@ def default_state_path(environ: Optional[Dict[str, str]] = None, system: Optiona
     return os.path.join(d, "state.json")
 
 
+# Agent job timeout (30 min, see client.JOB_TIMEOUT) + 1 h of slack: older entries are dropped on load.
+MAX_AGE = 30 * 60 + 3600
+
+
 class JobStore:
-    def __init__(self, path: str):
+    def __init__(self, path: str, max_age: float = MAX_AGE):
         self.path = path
+        self.max_age = max_age
         self._lock = threading.Lock()
+        self._ts: Dict[str, float] = {}   # job_id -> first-persisted epoch (age-based pruning)
         self._jobs: Dict[str, Any] = self._load()
 
     def _load(self) -> Dict[str, Any]:
         try:
             with open(self.path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            jobs = data.get("jobs") if isinstance(data, dict) else None
-            return jobs if isinstance(jobs, dict) else {}
-        except (OSError, ValueError):
+            mtime = os.path.getmtime(self.path)
+        except FileNotFoundError:
             return {}
+        except (OSError, ValueError) as e:
+            log.warning("State %s không đọc được/hỏng (%s) - bắt đầu với state rỗng", self.path, e)
+            return {}
+        jobs = data.get("jobs") if isinstance(data, dict) else None
+        if not isinstance(jobs, dict):
+            log.warning("State %s sai định dạng - bắt đầu với state rỗng", self.path)
+            return {}
+        ts = data.get("ts") if isinstance(data.get("ts"), dict) else {}
+        now = time.time()
+        kept: Dict[str, Any] = {}
+        for k, v in jobs.items():
+            try:
+                t = float(ts.get(k, mtime))
+            except (TypeError, ValueError):
+                t = mtime
+            if now - t > self.max_age:
+                log.info("Bỏ job %s quá cũ khỏi state", k)
+                continue
+            kept[k] = v
+            self._ts[k] = t
+        if len(kept) != len(jobs):
+            self._jobs = kept
+            self._write()
+        return kept
 
     def _write(self) -> None:
         d = os.path.dirname(self.path) or "."
@@ -66,7 +96,7 @@ class JobStore:
             fd, tmp = tempfile.mkstemp(prefix=".state-", suffix=".tmp", dir=d)
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump({"jobs": self._jobs}, f)
+                    json.dump({"jobs": self._jobs, "ts": self._ts}, f)
                     f.flush()
                     os.fsync(f.fileno())
                 os.replace(tmp, self.path)
@@ -88,9 +118,11 @@ class JobStore:
             if self._jobs.get(job_id) == record:
                 return
             self._jobs[job_id] = record
+            self._ts.setdefault(job_id, time.time())
             self._write()
 
     def remove(self, job_id: str) -> None:
         with self._lock:
+            self._ts.pop(job_id, None)
             if self._jobs.pop(job_id, None) is not None:
                 self._write()

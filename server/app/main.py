@@ -1,27 +1,36 @@
 import asyncio
 import contextlib
 import logging
+import secrets
 import time
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
 
-from . import agent_ws, auth, config, db, hub, routes
+from . import agent_ws, auth, config, db, hub, local_agent, routes, uploads as uploads_mod
 from .upload_guard import UploadGuard
 
 log = logging.getLogger("pfh")
 
 
+def expire_uploads(now: float | None = None) -> None:
+    now = now or time.time()
+    for r in db.q("SELECT id FROM uploads WHERE expires_at < ?", (now,)):
+        uploads_mod.remove_upload_files(r["id"])
+    db.x("DELETE FROM uploads WHERE expires_at < ?", (now,))
+
+
 def purge_old() -> None:
     auth.purge_sessions()
+    expire_uploads()
     cutoff = time.time() - config.RETENTION_SECONDS
     for r in db.q("SELECT id, file_path FROM jobs WHERE created_at < ?", (cutoff,)):
         if r["file_path"]:
             Path(r["file_path"]).unlink(missing_ok=True)
     db.x("DELETE FROM jobs WHERE created_at < ?", (cutoff,))
     # orphan files / stale temp
-    for d in (config.JOBS_DIR, config.TMP_DIR):
+    for d in (config.JOBS_DIR, config.TMP_DIR, config.UPLOADS_DIR):
         for p in d.glob("*"):
             try:
                 if p.is_file() and p.stat().st_mtime < cutoff:
@@ -43,13 +52,20 @@ async def _purge_loop() -> None:
 @contextlib.asynccontextmanager
 async def lifespan(_: FastAPI):
     db.init()
-    if config.LOCAL_AGENT_TOKEN:
+    spawn = config.ENABLE_LOCAL_AGENT and config.LOCAL_AGENT_MODE == "spawn"
+    if spawn and not config.LOCAL_AGENT_TOKEN:
+        config.LOCAL_AGENT_TOKEN = secrets.token_urlsafe(32)
+    if config.ENABLE_LOCAL_AGENT and config.LOCAL_AGENT_TOKEN:
         db.upsert_agent("local", "Máy chủ (USB)", config.LOCAL_AGENT_TOKEN)
+    if spawn:
+        local_agent.start()
     task = asyncio.create_task(_purge_loop())
     try:
         yield
     finally:
         task.cancel()
+        if spawn:
+            await asyncio.to_thread(local_agent.stop)
 
 
 app = FastAPI(title="Print Far Home", docs_url=None, redoc_url=None, lifespan=lifespan)

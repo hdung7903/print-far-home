@@ -9,6 +9,25 @@ from . import auth, db, hub
 log = logging.getLogger("pfh.ws")
 router = APIRouter()
 
+def clean_caps(c) -> dict:
+    """Normalize Capabilities from an agent payload (always returns a full object)."""
+    c = c if isinstance(c, dict) else {}
+
+    def tri(v):
+        return v if isinstance(v, bool) else None
+
+    def strs(v, n=40):
+        return [str(x)[:60] for x in v[:n] if isinstance(x, (str, int))] if isinstance(v, list) else []
+
+    trays = []
+    for t in c.get("trays", [])[:40] if isinstance(c.get("trays"), list) else []:
+        if isinstance(t, dict) and t.get("id") not in (None, ""):
+            trays.append({"id": str(t["id"])[:100], "name": str(t.get("name", t["id"]))[:100]})
+    q = [x for x in strs(c.get("quality")) if x in ("draft", "normal", "high")]
+    return {"duplex": tri(c.get("duplex")), "color": tri(c.get("color")), "media": strs(c.get("media")),
+            "trays": trays, "quality": q}
+
+
 STATUSES = ("downloading", "printing", "completed", "failed", "canceled")
 
 
@@ -44,10 +63,14 @@ async def agent_ws(ws: WebSocket):
             elif t == "printers":
                 plist = msg.get("printers")
                 if isinstance(plist, list):
-                    plist = [{k: (v if isinstance(v, (bool, int, float)) else str(v)[:300])
-                              for k, v in p.items()} for p in plist[:100] if isinstance(p, dict)]
+                    plist = [{**{k: (v if isinstance(v, (bool, int, float)) else str(v)[:300])
+                                 for k, v in p.items() if k != "capabilities"},
+                              "capabilities": clean_caps(p.get("capabilities"))}
+                             for p in plist[:100] if isinstance(p, dict)]
                     db.x("UPDATE agents SET printers_json=?, last_seen=? WHERE id=?",
                          (json.dumps(plist, ensure_ascii=False), now, aid))
+            elif t == "diagnostics":
+                hub.resolve_diagnostics(aid, msg)
             elif t == "job_status":
                 st = msg.get("status")
                 r = db.q1("SELECT * FROM jobs WHERE id=? AND agent_id=?", (msg.get("job_id"), aid))

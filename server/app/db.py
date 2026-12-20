@@ -21,6 +21,10 @@ CREATE TABLE IF NOT EXISTS jobs (
   created_at REAL NOT NULL, updated_at REAL NOT NULL, file_path TEXT);
 CREATE INDEX IF NOT EXISTS jobs_agent ON jobs(agent_id, status);
 CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created_at);
+CREATE TABLE IF NOT EXISTS uploads (
+  id TEXT PRIMARY KEY, filename TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0, source_type TEXT NOT NULL,
+  pages INTEGER NOT NULL, orientation TEXT NOT NULL, created_at REAL NOT NULL, expires_at REAL NOT NULL,
+  file_path TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
   token_sha256 TEXT PRIMARY KEY, pw_fp TEXT NOT NULL, expires REAL NOT NULL);
 """
@@ -40,10 +44,14 @@ def init() -> None:
         config.DATA_DIR.mkdir(parents=True, exist_ok=True)
         config.JOBS_DIR.mkdir(parents=True, exist_ok=True)
         config.TMP_DIR.mkdir(parents=True, exist_ok=True)
+        config.UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
         _conn = sqlite3.connect(config.DATA_DIR / "pfh.db", check_same_thread=False, isolation_level=None)
         _conn.row_factory = sqlite3.Row
         _conn.execute("PRAGMA journal_mode=WAL")
         _conn.executescript(SCHEMA)
+        cols = {r["name"] for r in _conn.execute("PRAGMA table_info(jobs)")}
+        if "pages" not in cols:
+            _conn.execute("ALTER TABLE jobs ADD COLUMN pages INTEGER NOT NULL DEFAULT 1")
 
 
 def q(sql: str, args: tuple = ()) -> list[sqlite3.Row]:
@@ -83,4 +91,11 @@ def job_dict(r) -> dict:
     return {"id": r["id"], "kind": r["kind"], "filename": r["filename"], "size": r["size"],
             "agent_id": r["agent_id"], "agent_name": r["agent_name"], "printer_id": r["printer_id"],
             "options": json.loads(r["options_json"]), "status": r["status"], "message": r["message"],
-            "created_at": r["created_at"], "updated_at": r["updated_at"]}
+            "created_at": r["created_at"], "updated_at": r["updated_at"],
+            "pages": r["pages"]}
+
+
+def upload_dict(r) -> dict:
+    return {"id": r["id"], "filename": r["filename"], "size": r["size"], "source_type": r["source_type"],
+            "pages": r["pages"], "first_page_orientation": r["orientation"], "created_at": r["created_at"],
+            "expires_at": r["expires_at"]}

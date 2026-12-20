@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Plus, Trash2, Monitor, Server, Apple, Terminal, AlertTriangle, Loader2, Copy, Check, X, Info, Printer as PrinterIcon } from "lucide-react";
+import { Stethoscope, Plus, Trash2, Monitor, Server, Apple, Terminal, AlertTriangle, Loader2, Copy, Check, X, Info, Printer as PrinterIcon } from "lucide-react";
 import { api } from "../api";
-import type { Agent, CreateAgentResult } from "../types";
+import type { Agent, CreateAgentResult, Report } from "../types";
+import DiagnosticsView from "../components/DiagnosticsView";
+import { CapsSummary } from "../components/CapsSummary";
 import { ConnIcon, OnlineDot, PrinterBadge } from "../components/Badges";
 import { cn, copyText, relTime } from "../util";
 
@@ -24,6 +26,12 @@ export default function DevicesPage() {
   const del = useMutation({
     mutationFn: (id: string) => api.deleteAgent(id),
     onSuccess: () => { toast.success("Đã xóa máy tính"); setDeleting(null); qc.invalidateQueries({ queryKey: ["agents"] }); qc.invalidateQueries({ queryKey: ["printers"] }); },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const [reports, setReports] = useState<Record<string, Report>>({});
+  const diag = useMutation({
+    mutationFn: (id: string) => api.diagnose(id),
+    onSuccess: (r, id) => setReports((p) => ({ ...p, [id]: r })),
     onError: (e: Error) => toast.error(e.message),
   });
   const test = useMutation({
@@ -64,6 +72,10 @@ export default function DevicesPage() {
                   {a.hostname || "chưa kết nối"}{a.version && ` · v${a.version}`} · {a.online ? "đang kết nối" : `thấy lần cuối ${relTime(a.last_seen)}`}
                 </p>
               </div>
+              <button className="btn-ghost !min-h-[36px] !px-3" disabled={!a.online || (diag.isPending && diag.variables === a.id)} onClick={() => diag.mutate(a.id)}
+                title={a.online ? undefined : "Máy tính đang offline"}>
+                {diag.isPending && diag.variables === a.id ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Stethoscope className="h-4 w-4" aria-hidden />} Chẩn đoán
+              </button>
               {a.id !== "local" && (
                 <button className="btn-danger !min-h-[36px] !px-3" onClick={() => setDeleting(a)} aria-label={`Xóa ${a.name}`}>
                   <Trash2 className="h-4 w-4" aria-hidden />
@@ -93,6 +105,7 @@ export default function DevicesPage() {
                     </button>
                   </div>
                   <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">{p.model}</div>
+                  <div className="mt-1"><CapsSummary caps={p.capabilities} /></div>
                   {p.state === "no_driver" && (
                     <p className="mt-2 flex items-start gap-2 text-sm text-amber-700 dark:text-amber-300">
                       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
@@ -103,6 +116,14 @@ export default function DevicesPage() {
                 </li>
               ))}
             </ul>
+            {diag.isPending && diag.variables === a.id && (
+              <p role="status" className="mt-3 text-sm text-slate-500">Đang chẩn đoán, có thể mất tới 60 giây…</p>
+            )}
+            {reports[a.id] && (
+              <div className="mt-3">
+                <DiagnosticsView report={reports[a.id]} />
+              </div>
+            )}
           </li>
         ))}
       </ul>

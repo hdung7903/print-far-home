@@ -1,4 +1,4 @@
-import type { Agent, CreateAgentResult, Job, Me, Printer, PrintOptions } from "./types";
+import type { Agent, CreateAgentResult, Job, Me, Printer, PrintOptions, Report, Upload } from "./types";
 
 type UnauthHandler = () => void;
 let onUnauth: UnauthHandler = () => {};
@@ -44,46 +44,46 @@ export const api = {
   testPrint: (agent_id: string, printer_id: string) =>
     request<{ job: Job }>("/api/printers/test", json({ agent_id, printer_id })),
   jobs: (limit = 50) => request<Job[]>(`/api/jobs?limit=${limit}`),
+  getUpload: (id: string) => request<{ upload: Upload }>(`/api/uploads/${encodeURIComponent(id)}`).then((r) => r.upload),
+  deleteUpload: (id: string) => request<{ ok: boolean }>(`/api/uploads/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  createJob: (v: { upload_id: string; agent_id: string; printer_id: string; options: PrintOptions }) =>
+    request<{ job: Job }>("/api/jobs", json(v)).then((r) => r.job),
+  diagnose: (agentId: string) =>
+    request<{ report: Report }>(`/api/agents/${encodeURIComponent(agentId)}/diagnose`, { method: "POST" }).then((r) => r.report),
   cancelJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
-/** Upload one file with progress (XHR). */
-export function uploadJob(
+export const pageImageUrl = (uploadId: string, n: number, w = 240) =>
+  `/api/uploads/${encodeURIComponent(uploadId)}/pages/${n}.png?w=${w}`;
+export const pdfUrl = (uploadId: string) => `/api/uploads/${encodeURIComponent(uploadId)}/pdf`;
+
+/** Upload one file (multipart, XHR for progress). Server converts to PDF before responding. */
+export function uploadFile(
   file: File,
-  agent_id: string,
-  printer_id: string,
-  o: PrintOptions,
-  onProgress: (pct: number) => void,
-): Promise<Job> {
+  opts: { singlePageSheets?: boolean; onProgress?: (pct: number) => void; signal?: AbortSignal } = {},
+): Promise<Upload> {
   return new Promise((resolve, reject) => {
     const fd = new FormData();
     fd.append("file", file);
-    fd.append("agent_id", agent_id);
-    fd.append("printer_id", printer_id);
-    fd.append("copies", String(o.copies));
-    fd.append("duplex", o.duplex);
-    fd.append("color", o.color);
-    fd.append("page_ranges", o.page_ranges);
-    fd.append("media", o.media);
-    fd.append("orientation", o.orientation);
-    fd.append("fit_to_page", o.fit_to_page ? "true" : "false");
-    fd.append("pages_per_sheet", String(o.pages_per_sheet));
+    fd.append("single_page_sheets", opts.singlePageSheets ? "true" : "false");
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/jobs");
+    xhr.open("POST", "/api/uploads");
     xhr.withCredentials = true;
     xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+      if (e.lengthComputable) opts.onProgress?.(Math.round((e.loaded / e.total) * 100));
     };
     xhr.onerror = () => reject(new Error("Không kết nối được tới máy chủ"));
+    xhr.onabort = () => reject(new Error("Đã hủy"));
+    opts.signal?.addEventListener("abort", () => xhr.abort());
     xhr.onload = () => {
-      let data: { job?: Job; detail?: unknown } = {};
+      let data: { upload?: Upload; detail?: unknown } = {};
       try {
         data = JSON.parse(xhr.responseText);
       } catch {
         /* ignore */
       }
       if (xhr.status === 401) onUnauth();
-      if (xhr.status >= 200 && xhr.status < 300 && data.job) resolve(data.job);
+      if (xhr.status >= 200 && xhr.status < 300 && data.upload) resolve(data.upload);
       else reject(new Error(typeof data.detail === "string" ? data.detail : `Lỗi ${xhr.status}`));
     };
     xhr.send(fd);
