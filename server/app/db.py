@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   created_at REAL NOT NULL, updated_at REAL NOT NULL, file_path TEXT);
 CREATE INDEX IF NOT EXISTS jobs_agent ON jobs(agent_id, status);
 CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created_at);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_sha256 TEXT PRIMARY KEY, pw_fp TEXT NOT NULL, expires REAL NOT NULL);
 """
 
 TERMINAL = ("completed", "failed", "canceled")

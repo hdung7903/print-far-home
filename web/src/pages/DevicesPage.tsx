@@ -146,7 +146,7 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
 type Tab = "linux" | "windows" | "docker";
 const TABS: { id: Tab; label: string }[] = [
   { id: "linux", label: "Linux / macOS" },
-  { id: "windows", label: "Windows" },
+  { id: "windows", label: "Windows (PowerShell)" },
   { id: "docker", label: "Docker" },
 ];
 
@@ -197,6 +197,14 @@ function AddDialog({ onClose }: { onClose: () => void }) {
               ))}
             </div>
             <div role="tabpanel"><CopyBlock text={res.install[tab]} /></div>
+            {tab === "windows" && (
+              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                Mở PowerShell (Run as administrator không bắt buộc) rồi dán lệnh
+              </p>
+            )}
+            <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">
+              Token nằm ngay trong lệnh cài đặt, vì vậy đừng chia sẻ lệnh này cho người khác.
+            </p>
           </div>
           <div className="flex justify-end"><button className="btn-primary" onClick={onClose}>Xong</button></div>
         </div>

@@ -16,7 +16,7 @@ log = logging.getLogger("pfh.convert")
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
 OFFICE_EXT = {".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf", ".txt", ".csv"}
-MAX_FRAMES = 100
+MAX_FRAMES = 20  # each frame -> A4@300dpi RGB page (~26 MB in memory)
 
 
 def allowed_extensions() -> list[str]:

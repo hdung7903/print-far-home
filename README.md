@@ -16,11 +16,19 @@ Web tự host để **upload file và in thẳng ra máy in Brother**, dù máy 
 ## 1. Chạy hub trên VPS
 
 ```bash
-cp .env.example .env      # đổi APP_PASSWORD, đặt SECRET_KEY=$(openssl rand -hex 32)
+cp .env.example .env
+# Bắt buộc: APP_PASSWORD (>= 12 ký tự), nên đặt SECRET_KEY và PUBLIC_URL=https://print.example.com
+#   APP_PASSWORD=$(openssl rand -base64 18)   SECRET_KEY=$(openssl rand -hex 32)
 docker compose up -d --build
 ```
 
-Mở `http://<vps>:8080`. Nên đặt sau HTTPS (Coolify, Caddy, Nginx hoặc Cloudflare Tunnel), rồi đặt `COOKIE_SECURE=true` và `PUBLIC_URL=https://print.example.com`.
+Mặc định hub chỉ lắng nghe ở `127.0.0.1:8080`, để chạy sau một reverse proxy HTTPS:
+- **Coolify:** xoá block `ports` trong compose rồi gắn domain cho service trong Coolify.
+- **Caddy:** `print.example.com { reverse_proxy 127.0.0.1:8080 }`
+- **Cloudflare Tunnel:** trỏ tunnel về `http://127.0.0.1:8080`.
+- Chỉ thử trong mạng LAN: đổi port thành `"8080:8000"` và để trống `PUBLIC_URL`.
+
+Nếu proxy không chạy trên cùng máy với container, đặt `FORWARDED_ALLOW_IPS` thành IP của proxy.
 
 > Image nhỏ hơn nhiều nếu bỏ hỗ trợ file Office: `docker compose build --build-arg INSTALL_LIBREOFFICE=false`
 
@@ -67,6 +75,12 @@ cd server && pytest -q tests ; cd agent && pytest -q tests
 ```
 
 ## Bảo mật
-- Toàn bộ web cần mật khẩu (cookie ký HMAC, httponly, samesite=strict). Đăng nhập sai bị trễ 1,5 giây để chống dò mật khẩu.
-- Token agent chỉ lưu dạng hash SHA-256, xoá agent là token mất hiệu lực ngay.
-- File in được xoá ngay khi job kết thúc. Lịch sử và file sót lại bị dọn sau 7 ngày.
+- Hub **không khởi động** nếu `APP_PASSWORD` để trống, còn để giá trị mẫu, hoặc ngắn hơn 12 ký tự.
+- Đăng nhập sai bị trễ 1,5 giây. Sai quá 10 lần trong 1 phút (tính chung mọi IP) thì khoá đăng nhập 1 phút.
+- Session lưu ở server: đăng xuất là thu hồi ngay, đổi `APP_PASSWORD` thì mọi phiên cũ mất hiệu lực. Mặc định session dài 7 ngày.
+- Cookie `HttpOnly`, `SameSite=Strict`, và tự bật `Secure` khi `PUBLIC_URL` là https.
+- Upload chưa đăng nhập, hoặc vượt `MAX_UPLOAD_MB`, bị chặn trước khi đọc body.
+- Lệnh cài agent chỉ được tạo khi có `PUBLIC_URL` https và kèm SHA-256 của gói agent; installer kiểm tra hash trước khi cài. Trên Linux, agent chạy bằng user `pfh-agent` thuộc nhóm `lpadmin`, không dùng root.
+- Token agent chỉ lưu dạng hash SHA-256, xoá agent là token mất hiệu lực ngay. Token nằm trong lệnh cài, đừng chia sẻ lệnh đó.
+- Trong container chỉ `cupsd` chạy root; hub (xử lý upload, LibreOffice) và agent nội bộ chạy bằng user `pfh`.
+- File in bị xoá ngay khi job kết thúc. Job không có phản hồi bị đánh lỗi sau 2 giờ (đang chờ máy bật lại thì sau 24 giờ). Dữ liệu cũ bị dọn sau 7 ngày.

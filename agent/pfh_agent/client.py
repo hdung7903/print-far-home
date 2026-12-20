@@ -184,9 +184,13 @@ class Agent:
 
     async def _on_cancel(self, job_id: str) -> None:
         run = self.jobs.get(job_id)
-        if not run or run.status in ("completed", "failed", "canceled"):
-            if run:
-                await self._status(run, run.status, run.message)
+        if run is None:
+            # Unknown (e.g. agent restarted): nothing to cancel, but always answer the hub.
+            await self._send({"type": "job_status", "job_id": job_id, "status": "canceled",
+                              "message": "Đã hủy"})
+            return
+        if run.status in ("completed", "failed", "canceled"):
+            await self._status(run, run.status, run.message)
             return
         run.canceled = True
         if run.handle is not None:
@@ -251,6 +255,10 @@ class Agent:
                     await self._status(run, "failed", m or "In thất bại")
                     return
                 if time.time() > deadline:
+                    try:  # stop it for real, otherwise it could print later and be duplicated
+                        await asyncio.to_thread(self.backend.cancel, run.handle)
+                    except Exception as e:
+                        log.warning("cancel sau timeout lỗi: %s", e)
                     await self._status(run, "failed", "Quá thời gian chờ in")
                     return
         except asyncio.CancelledError:

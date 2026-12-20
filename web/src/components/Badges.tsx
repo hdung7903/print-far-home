@@ -7,12 +7,15 @@ const JOB: Record<JobStatus, { label: string; cls: string }> = {
   sent: { label: "Đã gửi", cls: "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300" },
   downloading: { label: "Đang tải", cls: "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300" },
   printing: { label: "Đang in", cls: "bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300" },
+  canceling: { label: "Đang hủy", cls: "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300" },
   completed: { label: "Hoàn tất", cls: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" },
   failed: { label: "Lỗi", cls: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300" },
   canceled: { label: "Đã hủy", cls: "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300" },
 };
 
 export const TERMINAL: JobStatus[] = ["completed", "failed", "canceled"];
+/** Statuses with no cancel button (finished, or cancel already requested). */
+export const NO_CANCEL: JobStatus[] = [...TERMINAL, "canceling"];
 
 export function JobBadge({ status }: { status: JobStatus }) {
   const s = JOB[status] ?? JOB.queued;

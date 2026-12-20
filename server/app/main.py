@@ -7,12 +7,14 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
 
-from . import agent_ws, config, db, routes
+from . import agent_ws, auth, config, db, hub, routes
+from .upload_guard import UploadGuard
 
 log = logging.getLogger("pfh")
 
 
 def purge_old() -> None:
+    auth.purge_sessions()
     cutoff = time.time() - config.RETENTION_SECONDS
     for r in db.q("SELECT id, file_path FROM jobs WHERE created_at < ?", (cutoff,)):
         if r["file_path"]:
@@ -31,10 +33,11 @@ def purge_old() -> None:
 async def _purge_loop() -> None:
     while True:
         try:
+            await asyncio.to_thread(hub.sweep_timeouts)
             await asyncio.to_thread(purge_old)
         except Exception:
             log.exception("purge failed")
-        await asyncio.sleep(3600)
+        await asyncio.sleep(300)
 
 
 @contextlib.asynccontextmanager
@@ -50,6 +53,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Print Far Home", docs_url=None, redoc_url=None, lifespan=lifespan)
+app.add_middleware(UploadGuard)
 app.include_router(agent_ws.router)
 app.include_router(routes.router)
 

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Print Far Home agent installer (Linux as root / macOS as user).
-# Usage: PFH_SERVER=https://print.example.com PFH_TOKEN=xxxx sh install.sh
+# Usage: PFH_SERVER=https://print.example.com PFH_TOKEN=xxxx PFH_SHA256=<hash> sh install.sh
 set -eu
 
 : "${PFH_SERVER:?Thiếu PFH_SERVER}"
@@ -11,13 +11,34 @@ PKG_URL="$PFH_SERVER/agent/pfh_agent.tar.gz"
 log() { printf '==> %s\n' "$*"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
+case "$PFH_SERVER" in
+  https://*) ;;
+  *) [ "${PFH_ALLOW_HTTP:-}" = "1" ] || { echo "PFH_SERVER phải là https:// (đặt PFH_ALLOW_HTTP=1 nếu chỉ dùng trong LAN tin cậy)"; exit 1; } ;;
+esac
+
+# Download the agent package once and verify its sha256 before installing anything.
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+PKG="$WORK/pfh_agent.tar.gz"
+fetch_pkg() {
+  if have curl; then curl -fsSL -o "$PKG" "$PKG_URL"; else wget -qO "$PKG" "$PKG_URL"; fi
+  if [ -n "${PFH_SHA256:-}" ]; then
+    if have sha256sum; then got=$(sha256sum "$PKG" | cut -d' ' -f1); else got=$(shasum -a 256 "$PKG" | cut -d' ' -f1); fi
+    [ "$got" = "$PFH_SHA256" ] || { echo "SHA-256 của gói agent không khớp (có thể bị giả mạo): $got"; exit 1; }
+    log "Đã kiểm tra SHA-256 gói agent"
+  elif [ "${PFH_ALLOW_UNVERIFIED:-}" != "1" ]; then
+    echo "Thiếu PFH_SHA256 — hãy copy lại lệnh cài từ giao diện web (hoặc đặt PFH_ALLOW_UNVERIFIED=1)."; exit 1
+  fi
+}
+fetch_pkg
+
 if [ "$(uname -s)" = "Darwin" ]; then
   have python3 || { echo "Cần python3 (xcode-select --install hoặc brew install python)"; exit 1; }
   DIR="$HOME/.pfh-agent"
   log "Tạo venv tại $DIR"
   python3 -m venv "$DIR/venv"
   "$DIR/venv/bin/pip" install --quiet --upgrade pip
-  "$DIR/venv/bin/pip" install --quiet --upgrade "$PKG_URL"
+  "$DIR/venv/bin/pip" install --quiet --upgrade "$PKG"
   PLIST="$HOME/Library/LaunchAgents/vn.printfarhome.agent.plist"
   mkdir -p "$HOME/Library/LaunchAgents"
   cat > "$PLIST" <<PLISTEOF
@@ -70,21 +91,50 @@ fi
 log "Tạo venv /opt/pfh-agent"
 python3 -m venv /opt/pfh-agent
 /opt/pfh-agent/bin/pip install --quiet --upgrade pip
-/opt/pfh-agent/bin/pip install --quiet --upgrade "$PKG_URL"
+/opt/pfh-agent/bin/pip install --quiet --upgrade "$PKG"
+
+# Run the agent as an unprivileged user that belongs to CUPS's admin group (SystemGroup in
+# cups-files.conf, e.g. lpadmin on Debian/Ubuntu, sys/wheel elsewhere): enough for lpinfo/lpadmin.
+RUN_USER=root
+ADMIN_GROUP=""
+for g in $(sed -n 's/^[[:space:]]*SystemGroup[[:space:]]\{1,\}//p' /etc/cups/cups-files.conf 2>/dev/null) lpadmin; do
+  [ "$g" = "root" ] && continue
+  if getent group "$g" >/dev/null 2>&1; then ADMIN_GROUP=$g; break; fi
+done
+if [ -n "$ADMIN_GROUP" ]; then
+  getent passwd pfh-agent >/dev/null 2>&1 || \
+    useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin pfh-agent 2>/dev/null || \
+    useradd -r -M -d /nonexistent -s /sbin/nologin pfh-agent
+  usermod -a -G "$ADMIN_GROUP" pfh-agent
+  RUN_USER=pfh-agent
+  log "Agent chạy bằng user pfh-agent (nhóm $ADMIN_GROUP)"
+else
+  log "CẢNH BÁO: không tìm thấy nhóm quản trị CUPS, agent sẽ chạy bằng root"
+fi
+
+# On rerun keep the operator's earlier choices for these two settings.
+ONLY_BROTHER=true
+AUTO_SETUP=true
+if [ -r /etc/pfh-agent.env ]; then
+  v=$(sed -n 's/^PFH_ONLY_BROTHER=//p' /etc/pfh-agent.env | tail -n 1)
+  [ -n "$v" ] && ONLY_BROTHER=$v
+  v=$(sed -n 's/^PFH_AUTO_SETUP=//p' /etc/pfh-agent.env | tail -n 1)
+  [ -n "$v" ] && AUTO_SETUP=$v
+fi
 
 log "Ghi /etc/pfh-agent.env"
 umask 077
 cat > /etc/pfh-agent.env <<ENVEOF
 PFH_SERVER=$PFH_SERVER
 PFH_TOKEN=$PFH_TOKEN
-PFH_ONLY_BROTHER=true
-PFH_AUTO_SETUP=true
+PFH_ONLY_BROTHER=$ONLY_BROTHER
+PFH_AUTO_SETUP=$AUTO_SETUP
 ENVEOF
 chmod 600 /etc/pfh-agent.env
 umask 022
 
 log "Tạo dịch vụ systemd pfh-agent"
-cat > /etc/systemd/system/pfh-agent.service <<'UNITEOF'
+cat > /etc/systemd/system/pfh-agent.service <<UNITEOF
 [Unit]
 Description=Print Far Home agent
 After=network-online.target cups.service
@@ -93,14 +143,28 @@ Wants=network-online.target
 [Service]
 EnvironmentFile=/etc/pfh-agent.env
 ExecStart=/opt/pfh-agent/bin/pfh-agent
-User=root
+User=$RUN_USER
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
 Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
 UNITEOF
-systemctl daemon-reload
-systemctl enable --now pfh-agent
-systemctl restart pfh-agent
-log "Xong. Xem log: journalctl -u pfh-agent -f"
+if have systemctl; then
+  systemctl daemon-reload
+  systemctl enable --now pfh-agent
+  systemctl restart pfh-agent
+  log "Xong. Xem log: journalctl -u pfh-agent -f"
+else
+  log "Không có systemd — đã cài xong nhưng dịch vụ chưa chạy. Chạy thủ công:"
+  echo "    set -a; . /etc/pfh-agent.env; set +a"
+  if [ "$RUN_USER" = "root" ]; then
+    echo "    /opt/pfh-agent/bin/pfh-agent"
+  else
+    echo "    su -s /bin/sh $RUN_USER -c /opt/pfh-agent/bin/pfh-agent   # (hoặc dùng runit/supervisord/init của bạn)"
+  fi
+fi

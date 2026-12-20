@@ -48,7 +48,11 @@ RUN pip install --no-cache-dir /tmp/agent-src \
 COPY server/ /srv/server/
 COPY --from=web /web/dist /srv/web/dist
 COPY docker/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh && mkdir -p /data
+# Unprivileged user for the hub (parses untrusted uploads, runs LibreOffice) and the built-in agent.
+# Membership in CUPS's SystemGroup (lpadmin) is enough for lpinfo/lpadmin/lp; only cupsd runs as root.
+RUN useradd --system --create-home --home-dir /home/pfh --shell /usr/sbin/nologin pfh \
+    && usermod -aG lpadmin pfh \
+    && chmod +x /entrypoint.sh && mkdir -p /data && chown pfh:pfh /data
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/healthz')" || exit 1

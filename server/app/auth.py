@@ -1,7 +1,9 @@
 import asyncio
 import hashlib
 import hmac
+import secrets
 import time
+from collections import deque
 
 from fastapi import HTTPException, Request
 
@@ -10,22 +12,33 @@ from . import config, db
 COOKIE = "pfh_session"
 
 
-def _sign(value: str) -> str:
-    return hmac.new(config.SECRET_KEY.encode(), value.encode(), hashlib.sha256).hexdigest()
+def _pw_fp() -> str:
+    """Fingerprint of the current password: changing APP_PASSWORD invalidates every session."""
+    return hmac.new(config.SECRET_KEY.encode(), b"pw:" + config.APP_PASSWORD.encode(), hashlib.sha256).hexdigest()
 
 
 def make_token() -> str:
-    exp = str(int(time.time()) + config.SESSION_HOURS * 3600)
-    return f"{exp}.{_sign(exp)}"
+    """Opaque random session id; only its sha256 is stored server-side (revocable on logout)."""
+    token = secrets.token_urlsafe(32)
+    db.x("INSERT INTO sessions(token_sha256, pw_fp, expires) VALUES(?,?,?)",
+         (db.sha(token), _pw_fp(), time.time() + config.SESSION_HOURS * 3600))
+    return token
 
 
 def token_valid(token: str | None) -> bool:
-    if not token or "." not in token:
+    if not token or len(token) > 200:
         return False
-    exp, sig = token.split(".", 1)
-    if not hmac.compare_digest(sig, _sign(exp)):
-        return False
-    return exp.isdigit() and int(exp) > time.time()
+    row = db.q1("SELECT pw_fp, expires FROM sessions WHERE token_sha256=?", (db.sha(token),))
+    return bool(row) and row["expires"] > time.time() and hmac.compare_digest(row["pw_fp"], _pw_fp())
+
+
+def revoke(token: str | None) -> None:
+    if token:
+        db.x("DELETE FROM sessions WHERE token_sha256=?", (db.sha(token),))
+
+
+def purge_sessions() -> None:
+    db.x("DELETE FROM sessions WHERE expires < ? OR pw_fp != ?", (time.time(), _pw_fp()))
 
 
 def require_auth(request: Request) -> None:
@@ -35,6 +48,21 @@ def require_auth(request: Request) -> None:
 
 def check_password(pw: str) -> bool:
     return hmac.compare_digest(pw.encode(), config.APP_PASSWORD.encode())
+
+
+# Global (not per-IP: client IPs are spoofable behind misconfigured proxies) failed-login limiter.
+_failures: deque[float] = deque()
+
+
+def login_locked() -> bool:
+    now = time.monotonic()
+    while _failures and now - _failures[0] > config.LOGIN_WINDOW:
+        _failures.popleft()
+    return len(_failures) >= config.LOGIN_MAX_FAILURES
+
+
+def record_failure() -> None:
+    _failures.append(time.monotonic())
 
 
 async def fail_delay() -> None:

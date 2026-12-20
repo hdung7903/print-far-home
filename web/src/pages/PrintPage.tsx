@@ -42,16 +42,17 @@ export default function PrintPage({ me, goDevices, goJobs }: { me: Me; goDevices
   // Default selection
   useEffect(() => {
     if (!list.length) return;
-    if (list.some((p) => pkey(p) === sel)) return;
+    const usable = list.filter((p) => p.state !== "no_driver");
+    if (usable.some((p) => pkey(p) === sel)) return;
     const pick =
-      list.find((p) => p.is_default && p.online) ??
-      list.find((p) => p.online && p.is_brother) ??
-      list.find((p) => p.online) ??
-      list[0];
-    setSel(pkey(pick));
+      usable.find((p) => p.is_default && p.online) ??
+      usable.find((p) => p.online && p.is_brother) ??
+      usable.find((p) => p.online) ??
+      usable[0];
+    setSel(pick ? pkey(pick) : "");
   }, [list, sel]);
 
-  const selected = list.find((p) => pkey(p) === sel);
+  const selected = list.find((p) => pkey(p) === sel && p.state !== "no_driver");
   const exts = useMemo(() => me.extensions.map((e) => e.toLowerCase()), [me.extensions]);
   const maxBytes = me.max_upload_mb * 1024 * 1024;
 
@@ -210,17 +211,21 @@ export default function PrintPage({ me, goDevices, goJobs }: { me: Me; goDevices
         )}
         <div className="grid gap-3 sm:grid-cols-2" role="radiogroup" aria-labelledby="h-printers">
           {list.map((p) => {
-            const active = pkey(p) === sel;
+            const noDriver = p.state === "no_driver";
+            const active = !noDriver && pkey(p) === sel;
             return (
               <button
                 key={pkey(p)}
                 role="radio"
                 aria-checked={active}
+                aria-disabled={noDriver}
+                disabled={noDriver}
                 onClick={() => choose(p)}
                 className={cn(
                   "card flex flex-col gap-2 p-4 text-left transition",
                   active ? "border-indigo-500 ring-2 ring-indigo-500" : "hover:border-slate-400",
-                  !p.online && "opacity-60",
+                  (!p.online || noDriver) && "opacity-60",
+                  noDriver && "cursor-not-allowed",
                 )}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -235,6 +240,11 @@ export default function PrintPage({ me, goDevices, goJobs }: { me: Me; goDevices
                   <span className={cn("h-2 w-2 rounded-full", p.online ? "bg-emerald-500" : "bg-slate-400")} aria-hidden />
                   {p.agent_name}
                 </div>
+                {noDriver && (
+                  <div className="text-xs text-amber-700 dark:text-amber-300">
+                    Chưa có driver nên không thể in{p.message ? `: ${p.message}` : ""}
+                  </div>
+                )}
               </button>
             );
           })}
@@ -243,12 +253,6 @@ export default function PrintPage({ me, goDevices, goJobs }: { me: Me; goDevices
           <p role="status" className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-300">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
             Máy tính đang offline, lệnh in sẽ chờ đến khi máy bật lại
-          </p>
-        )}
-        {selected?.state === "no_driver" && selected.online && (
-          <p role="status" className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-            Đã phát hiện máy Brother nhưng chưa có driver{selected.message ? `: ${selected.message}` : ""}
           </p>
         )}
       </section>

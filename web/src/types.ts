@@ -38,7 +38,7 @@ export type PrintOptions = {
   pages_per_sheet: number;
 };
 
-export type JobStatus = "queued" | "sent" | "downloading" | "printing" | "completed" | "failed" | "canceled";
+export type JobStatus = "queued" | "sent" | "downloading" | "printing" | "canceling" | "completed" | "failed" | "canceled";
 
 export type Job = {
   id: string;

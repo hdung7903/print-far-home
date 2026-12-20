@@ -18,6 +18,13 @@ Cấu hình: cờ CLI > biến môi trường (`PFH_SERVER`, `PFH_TOKEN`, `PFH_O
 
 ## Ghi chú
 - Linux: cần root để `lpinfo` dò USB và `lpadmin` tạo hàng đợi. Không có root thì chỉ dùng hàng đợi CUPS có sẵn.
-- Máy in không có driver riêng sẽ dùng driver chung brlaser; nếu in lỗi hãy cài driver chính hãng Brother.
+- Máy in laser (HL-/DCP-/MFC- dòng laser) không có driver riêng sẽ dùng driver chung brlaser; nếu in lỗi hãy cài driver chính hãng Brother.
+- Windows: task chạy bằng user hiện tại (S4U, RunLevel Limited) lúc khởi động và lúc đăng nhập, không cần đăng nhập
+  để agent chạy. Giới hạn: phiên S4U không thấy máy in theo từng-user (máy in mạng/kết nối riêng của user);
+  máy in USB/local dùng bình thường. Nếu không đăng ký được S4U/AtStartup (không có quyền Administrator) installer
+  quay về chạy khi đăng nhập. Khổ B5 và "nhiều trang/tờ" chưa hỗ trợ trên Windows (bị bỏ qua, có ghi log).
+- Máy in không có driver phù hợp (vd. dòng phun mực DCP-T/J, MFC-J/T, máy in nhãn không có driver ptouch) hiện trạng
+  thái `no_driver` và agent không tạo hàng đợi; cài driver chính hãng Brother rồi agent sẽ tự nhận queue.
+- Auto-setup: danh sách driver (`lpinfo -m`) được cache 30 phút; thiết bị lỗi được thử lại sau 10 phút.
 - Windows cần SumatraPDF để in PDF im lặng.
 - Test: `python -m venv /tmp/v && /tmp/v/bin/pip install -e './agent[test]' && /tmp/v/bin/pytest agent/tests`

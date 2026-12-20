@@ -19,8 +19,15 @@ log = logging.getLogger("pfh_agent.cups")
 ENV = {**os.environ, "LC_ALL": "C", "LANG": "C"}
 BROTHER_VID = "04f9"
 SCAN_INTERVAL = 10.0
-PRINTER_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]+-\d+$")
+# Names accepted for printing (existing CUPS queues may contain '.' and '@').
+PRINTER_NAME_RE = re.compile(r"^[A-Za-z0-9_.@][A-Za-z0-9_.@-]{0,126}$")
+# Strict names for queues we create ourselves.
+QUEUE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+JOB_ID_RE = re.compile(r"^[A-Za-z0-9_.@][A-Za-z0-9_.@-]*-\d+$")
+NODRIVER_PREFIX = "nodriver:"
+DRIVER_CACHE_TTL = 30 * 60.0
+FAIL_BACKOFF = 10 * 60.0
+NO_PRINTER_DRIVER_MSG = "Máy in chưa có driver"
 PAGE_RANGES_RE = re.compile(r"^\d+(-\d+)?(,\d+(-\d+)?)*$")
 GENERIC_NOTE = "Driver chung brlaser — nếu in lỗi hãy cài driver chính hãng Brother"
 
@@ -44,13 +51,15 @@ def run(args: List[str], timeout: int = 30, check: bool = True) -> Tuple[int, st
 
 # ------------------------------------------------------------------ pure parsers
 
-def parse_job_details(text: str, handle: str) -> Tuple[str, str]:
-    """Parse `lpstat -l -o QUEUE` output -> (status message, alerts) of job `handle`."""
+def parse_job_block(text: str, handle: str) -> Optional[Tuple[str, str]]:
+    """Parse `lpstat -l -o QUEUE` output -> (status message, alerts) of job `handle`,
+    or None if the job does not appear in the output."""
     status = alerts = ""
-    inside = False
+    inside = found = False
     for line in text.splitlines():
         if line and not line[0].isspace():
             inside = line.split()[0] == handle
+            found = found or inside
             continue
         if not inside:
             continue
@@ -59,7 +68,26 @@ def parse_job_details(text: str, handle: str) -> Tuple[str, str]:
             status = t[len("Status:"):].strip()
         elif t.startswith("Alerts:"):
             alerts = t[len("Alerts:"):].strip()
-    return status, alerts
+    return (status, alerts) if found else None
+
+
+def parse_job_details(text: str, handle: str) -> Tuple[str, str]:
+    return parse_job_block(text, handle) or ("", "")
+
+
+CANCELED_MSG = "Lệnh in bị hủy/hủy bỏ trên máy in"
+
+
+def classify_job(status: str, alerts: str, active: bool) -> Tuple[str, str]:
+    """Map a job's lpstat Status/Alerts to (state, message). active = still in not-completed."""
+    a = (alerts or "").lower()
+    if any(k in a for k in ("cancel", "abort", "completed-with-errors")):
+        return "failed", status or CANCELED_MSG
+    if active and "hold" in a:
+        return "failed", status or "Lệnh in đang bị giữ (held) trên máy in"
+    if active:
+        return "printing", ""
+    return "completed", ""
 
 
 def job_details(handle: str) -> Tuple[str, str]:
@@ -69,6 +97,14 @@ def job_details(handle: str) -> Tuple[str, str]:
     queue = handle.rsplit("-", 1)[0]
     _, out, _ = run(["lpstat", "-l", "-o", queue], check=False)
     return parse_job_details(out, handle)
+
+
+def completed_job_details(handle: str) -> Optional[Tuple[str, str]]:
+    if not JOB_ID_RE.match(handle or ""):
+        return None
+    queue = handle.rsplit("-", 1)[0]
+    _, out, _ = run(["lpstat", "-W", "completed", "-l", "-o", queue], check=False)
+    return parse_job_block(out, handle)
 
 
 def parse_lpstat_p(text: str) -> List[Dict[str, str]]:
@@ -169,6 +205,22 @@ def is_ptouch_model(model: str) -> bool:
     return bool(re.match(r"^(QL|PT|TD|RJ)\s*-?\s*\d", normalize_model(model).upper()))
 
 
+def is_laser_model(model: str) -> bool:
+    """Brother mono/colour laser (HL-L2321D, DCP-L2520D, MFC-L2700DW, HL-2240, DCP-7030, MFC-7360).
+    Not inkjets (DCP-T/J, MFC-J/T, classic DCP-145C) nor label/mobile (QL/PT/TD/RJ)."""
+    m = normalize_model(model).upper()
+    if not re.match(r"^(HL|DCP|MFC)\s*-?\s*(L\d|\d)", m):
+        return False
+    if re.match(r"^(DCP|MFC)\s*-?\s*\d{3}CW?\b", m):  # classic inkjets: DCP-145C, MFC-290C
+        return False
+    return True
+
+
+def no_driver_message(model: str) -> str:
+    return ("Chưa có driver cho %s. Hãy cài driver chính hãng Brother (Linux: support.brother.com) "
+            "rồi agent sẽ tự nhận queue." % (normalize_model(model) or model or "máy in này"))
+
+
 def choose_driver(model: str, drivers: List[Tuple[str, str]],
                   everywhere_ok: bool = False) -> Tuple[Optional[str], str]:
     """Pick a PPD/driver id. Returns (driver_id_or_None, note)."""
@@ -192,11 +244,13 @@ def choose_driver(model: str, drivers: List[Tuple[str, str]],
     ids = [d for d, _ in drivers]
     if everywhere_ok and "everywhere" in ids:
         return "everywhere", "Driverless (IPP Everywhere)"
+    if not is_laser_model(model):
+        return None, no_driver_message(model)
     br = [d for d in ids if "brlaser" in d.lower()]
     if br:
         pref = "drv:///brlaser.drv/br7030.ppd"
         return (pref if pref in br else br[0]), GENERIC_NOTE
-    return None, "Chưa có driver cho máy in này — cài printer-driver-brlaser hoặc driver Brother"
+    return None, no_driver_message(model)
 
 
 def sanitize_queue_name(model: str, existing: set) -> str:
@@ -212,6 +266,50 @@ def sanitize_queue_name(model: str, existing: set) -> str:
 
 def uri_key(uri: str) -> str:
     return unquote(uri or "").strip().lower()
+
+
+def usb_identity(uri: str) -> Optional[Tuple[str, str]]:
+    """usb://Brother/HL-L2321D%20series?serial=ABC -> ('brother/hl-l2321d series', 'abc')."""
+    u = unquote(uri or "").strip().lower()
+    if not u.startswith("usb://"):
+        return None
+    rest = u[len("usb://"):]
+    path, _, query = rest.partition("?")
+    path = re.sub(r"\s+", " ", path.strip("/"))
+    serial = ""
+    for part in query.split("&"):
+        k, _, v = part.partition("=")
+        if k == "serial":
+            serial = v.strip()
+    return path, serial
+
+
+def same_usb_device(a: str, b: str) -> bool:
+    ia, ib = usb_identity(a), usb_identity(b)
+    if ia is None or ib is None or ia[0] != ib[0]:
+        return False
+    if ia[1] and ib[1]:
+        return ia[1] == ib[1]
+    return True  # one side has no serial: same model -> treat as the same device
+
+
+def find_existing_queue(uri: str, queues: Dict[str, str]) -> Optional[str]:
+    """Name of an existing CUPS queue that already serves device `uri`."""
+    key = uri_key(uri)
+    for name, quri in queues.items():
+        if uri_key(quri) == key:
+            return name
+    for name, quri in queues.items():
+        if same_usb_device(uri, quri):
+            return name
+    return None
+
+
+def check_printer_id(printer: str) -> None:
+    if (printer or "").startswith(NODRIVER_PREFIX):
+        raise BackendError(NO_PRINTER_DRIVER_MSG)
+    if not PRINTER_NAME_RE.match(printer or ""):
+        raise BackendError("Tên máy in không hợp lệ")
 
 
 def model_from_device(dev: Dict[str, str]) -> str:
@@ -239,8 +337,7 @@ def connection_of(uri: str) -> str:
 
 def build_lp_args(printer: str, path: str, title: str, options: Dict[str, Any]) -> List[str]:
     o = normalize_options(options)
-    if not PRINTER_NAME_RE.match(printer or ""):
-        raise BackendError("Tên máy in không hợp lệ")
+    check_printer_id(printer)
     args = ["lp", "-d", printer, "-t", (title or "upload")[:200], "-n", str(o["copies"])]
     if o["duplex"] in ("one-sided", "two-sided-long-edge", "two-sided-short-edge"):
         args += ["-o", "sides=" + o["duplex"]]
@@ -265,17 +362,28 @@ def build_lp_args(printer: str, path: str, title: str, options: Dict[str, Any]) 
 
 # ------------------------------------------------------------------ backend
 
+class NoDriverError(BackendError):
+    """No suitable driver: surfaced to the user as a no_driver pseudo printer."""
+
+
 class CupsBackend(Backend):
     def __init__(self, only_brother: bool = True, auto_setup: bool = True):
         self.only_brother = only_brother
         self.auto_setup = auto_setup
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()              # guards the shared state below (held briefly only)
         self._last_scan = 0.0
+        self._scan_running = False
         self._notes: Dict[str, str] = {}          # queue -> note (generic driver etc.)
-        self._problems: Dict[str, Dict[str, str]] = {}  # key -> pseudo printer (no_driver)
+        self._problems: Dict[str, Dict[str, str]] = {}  # id -> pseudo printer (no_driver)
         self._model_cache: Dict[str, str] = {}
         self._warned_perm = False
         self._lsusb_missing: List[Dict[str, str]] = []
+        self._msgs: Dict[str, str] = {}           # job handle -> last failure message
+        # auto-setup cost control
+        self._drivers: List[Tuple[str, str]] = []
+        self._drivers_at = 0.0
+        self._driver_uris: set = set()            # URIs the driver cache has been refreshed for
+        self._fail: Dict[str, Tuple[float, Dict[str, str]]] = {}  # uri_key -> (retry_at, problem)
 
     # ---- detection / setup
     def _detect_usb(self) -> Optional[List[Dict[str, str]]]:
@@ -292,16 +400,30 @@ class CupsBackend(Backend):
         return uri.lower().startswith(("ipp:", "ipps:")) or shutil.which("driverless") is not None and \
             uri.lower().startswith(("ipp", "dnssd"))
 
+    def _get_drivers(self, uri: str) -> List[Tuple[str, str]]:
+        """Cached `lpinfo -m`: refreshed every 30 min or when a new device URI shows up."""
+        key = uri_key(uri)
+        with self._lock:
+            fresh = (self._drivers and time.time() - self._drivers_at < DRIVER_CACHE_TTL
+                     and key in self._driver_uris)
+            if fresh:
+                return list(self._drivers)
+        try:
+            _, out, _ = run(["lpinfo", "-m"], timeout=90)  # slow: no lock held
+        except BackendError as e:
+            raise BackendError("Không liệt kê được driver: %s" % e)
+        drivers = parse_lpinfo_m(out)
+        with self._lock:
+            self._drivers, self._drivers_at = drivers, time.time()
+            self._driver_uris.add(key)
+        return drivers
+
     def _create_queue(self, dev: Dict[str, str], existing_names: set) -> None:
         uri = dev["uri"]
         model = model_from_device(dev)
-        try:
-            _, out, _ = run(["lpinfo", "-m"], timeout=90)
-        except BackendError as e:
-            raise BackendError("Không liệt kê được driver: %s" % e)
-        driver, note = choose_driver(model, parse_lpinfo_m(out), self._everywhere_ok(uri))
+        driver, note = choose_driver(model, self._get_drivers(uri), self._everywhere_ok(uri))
         if not driver:
-            raise BackendError(note)
+            raise NoDriverError(note)
         name = sanitize_queue_name(model, existing_names)
         log.info("Tạo hàng đợi CUPS %s: uri=%s driver=%s", name, uri, driver)
         run(["lpadmin", "-p", name, "-E", "-v", uri, "-m", driver,
@@ -314,106 +436,140 @@ class CupsBackend(Backend):
             run(["lpadmin", "-d", name], check=False)
         if note:
             log.warning("%s: %s", name, note)
-            self._notes[name] = note
+            with self._lock:
+                self._notes[name] = note
 
     def _scan(self) -> None:
-        self._problems = {}
+        problems: Dict[str, Dict[str, str]] = {}
         devices = self._detect_usb()
         _, vout, _ = run(["lpstat", "-v"], check=False)
         queues = parse_lpstat_v(vout)
-        queue_uris = {uri_key(u) for u in queues.values()}
         brother_devs = [d for d in (devices or []) if is_brother_device(d)]
-        if devices is not None and self.auto_setup:
-            for dev in brother_devs:
-                if uri_key(dev["uri"]) in queue_uris:
-                    continue
-                try:
-                    self._create_queue(dev, set(queues))
-                    queues = parse_lpstat_v(run(["lpstat", "-v"], check=False)[1])
-                    queue_uris = {uri_key(u) for u in queues.values()}
-                except BackendError as e:
-                    log.error("Không tạo được hàng đợi cho %s: %s", dev["uri"], e)
-                    self._problems["dev:" + dev["uri"]] = {
-                        "model": normalize_model(model_from_device(dev)), "uri": dev["uri"],
-                        "message": "Không tự cài được máy in: %s" % e}
-        elif devices is not None:
-            for dev in brother_devs:
-                if uri_key(dev["uri"]) not in queue_uris:
-                    self._problems["dev:" + dev["uri"]] = {
-                        "model": normalize_model(model_from_device(dev)), "uri": dev["uri"],
-                        "message": "Phát hiện máy in USB nhưng chưa có hàng đợi CUPS (auto-setup đang tắt)"}
+        now = time.time()
+        if devices is not None:
+            current = {uri_key(d["uri"]) for d in devices}
+            with self._lock:  # forget state of devices that went away (so a replug retries at once)
+                for k in [k for k in self._fail if k not in current]:
+                    self._fail.pop(k, None)
+                self._driver_uris &= current
+        for dev in brother_devs:
+            key = uri_key(dev["uri"])
+            if find_existing_queue(dev["uri"], queues):
+                continue
+            pid = NODRIVER_PREFIX + dev["uri"]
+            model = normalize_model(model_from_device(dev))
+            if not self.auto_setup:
+                problems[pid] = {"model": model, "uri": dev["uri"], "message":
+                                 "Phát hiện máy in USB nhưng chưa có hàng đợi CUPS (auto-setup đang tắt)"}
+                continue
+            with self._lock:
+                failed = self._fail.get(key)
+            if failed and now < failed[0]:
+                problems[pid] = failed[1]
+                continue
+            try:
+                self._create_queue(dev, set(queues))
+                with self._lock:
+                    self._fail.pop(key, None)
+                queues = parse_lpstat_v(run(["lpstat", "-v"], check=False)[1])
+            except BackendError as e:
+                log.error("Không tạo được hàng đợi cho %s: %s", dev["uri"], e)
+                msg = str(e) if isinstance(e, NoDriverError) else "Không tự cài được máy in: %s" % e
+                prob = {"model": model, "uri": dev["uri"], "message": msg}
+                problems[pid] = prob
+                with self._lock:
+                    self._fail[key] = (time.time() + FAIL_BACKOFF, prob)
         # lsusb: Brother plugged in but CUPS knows nothing about it
-        self._lsusb_missing = []
+        missing: List[Dict[str, str]] = []
         if shutil.which("lsusb"):
             rc, lout, _ = run(["lsusb", "-d", BROTHER_VID + ":"], check=False)
             usb = parse_lsusb(lout) if rc == 0 else []
             known = len([u for u in queues.values() if u.lower().startswith("usb://")
                          and "brother" in u.lower()])
             known = max(known, len(brother_devs))
-            for u in usb[known:]:
-                self._lsusb_missing.append(u)
+            missing = usb[known:]
+        with self._lock:
+            self._problems, self._lsusb_missing = problems, missing
 
-    def _maybe_scan(self) -> None:
-        now = time.time()
-        if now - self._last_scan < SCAN_INTERVAL:
-            return
-        self._last_scan = now
+    def _scan_thread(self) -> None:
         try:
             self._scan()
         except Exception as e:  # never let detection kill the agent loop
             log.error("Dò máy in lỗi: %s", e)
+        finally:
+            with self._lock:
+                self._scan_running = False
+                self._last_scan = time.time()
+
+    def _maybe_scan(self) -> None:
+        """Run the (potentially slow) scan in a background thread so list_printers stays responsive."""
+        with self._lock:
+            if self._scan_running or time.time() - self._last_scan < SCAN_INTERVAL:
+                return
+            first = self._last_scan == 0
+            self._scan_running = True
+            self._model_cache.clear()
+        t = threading.Thread(target=self._scan_thread, name="pfh-cups-scan", daemon=True)
+        t.start()
+        if first:
+            t.join(15)
 
     # ---- listing
     def _model_of(self, name: str) -> str:
-        if name not in self._model_cache:
+        with self._lock:
+            cached = self._model_cache.get(name)
+        if cached is None:
             rc, out, _ = run(["lpoptions", "-p", name], check=False)
-            self._model_cache[name] = parse_printer_make_model(out) if rc == 0 else ""
-        return self._model_cache[name]
+            cached = parse_printer_make_model(out) if rc == 0 else ""
+            with self._lock:
+                self._model_cache[name] = cached
+        return cached
 
     def list_printers(self) -> List[Dict[str, Any]]:
+        self._maybe_scan()
         with self._lock:
-            if self._last_scan == 0 or time.time() - self._last_scan >= SCAN_INTERVAL:
-                self._model_cache.clear()
-            self._maybe_scan()
-            result: List[Dict[str, Any]] = []
-            try:
-                _, pout, _ = run(["lpstat", "-p"])
-                _, vout, _ = run(["lpstat", "-v"], check=False)
-                _, dout, _ = run(["lpstat", "-d"], check=False)
-            except BackendError as e:
-                log.error("lpstat lỗi: %s", e)
-                pout = vout = dout = ""
-            uris = parse_lpstat_v(vout)
-            default = parse_lpstat_d(dout)
-            for p in parse_lpstat_p(pout):
-                name = p["name"]
-                uri = uris.get(name, "")
-                model = self._model_of(name)
-                brother = ("brother" in uri.lower() or "brother" in model.lower()
-                           or "brother" in name.lower())
-                if self.only_brother and not brother:
-                    continue
-                msg = p["message"]
-                if not msg and self._notes.get(name) and p["state"] != "stopped":
-                    msg = self._notes[name]
-                result.append({
-                    "id": name, "name": name, "model": normalize_model(model) or model or name,
-                    "uri": uri, "state": p["state"], "message": msg, "is_brother": brother,
-                    "connection": connection_of(uri), "is_default": name == default})
-            for key, pr in self._problems.items():
-                result.append({"id": key, "name": pr["model"] or "Brother", "model": pr["model"],
-                               "uri": pr["uri"], "state": "no_driver", "message": pr["message"],
-                               "is_brother": True, "connection": "usb", "is_default": False})
-            for u in self._lsusb_missing:
-                result.append({
-                    "id": "usb:%s:%s" % (u["bus"], u["device"]), "name": u["desc"] or "Brother USB",
-                    "model": u["desc"], "uri": "usb:%s:%s" % (u["vid"], u["pid"]),
-                    "state": "no_driver",
-                    "message": ("Phát hiện máy in Brother (%s:%s) nhưng CUPS chưa thấy — agent cần chạy "
-                                "bằng root, cài cups + printer-driver-brlaser, hoặc cắm lại cáp USB."
-                                % (u["vid"], u["pid"])),
-                    "is_brother": True, "connection": "usb", "is_default": False})
-            return result
+            problems = dict(self._problems)
+            lsusb_missing = list(self._lsusb_missing)
+            notes = dict(self._notes)
+        result: List[Dict[str, Any]] = []
+        try:
+            _, pout, _ = run(["lpstat", "-p"])
+            _, vout, _ = run(["lpstat", "-v"], check=False)
+            _, dout, _ = run(["lpstat", "-d"], check=False)
+        except BackendError as e:
+            log.error("lpstat lỗi: %s", e)
+            pout = vout = dout = ""
+        uris = parse_lpstat_v(vout)
+        default = parse_lpstat_d(dout)
+        for p in parse_lpstat_p(pout):
+            name = p["name"]
+            uri = uris.get(name, "")
+            model = self._model_of(name)
+            brother = ("brother" in uri.lower() or "brother" in model.lower()
+                       or "brother" in name.lower())
+            if self.only_brother and not brother:
+                continue
+            msg = p["message"]
+            if not msg and notes.get(name) and p["state"] != "stopped":
+                msg = notes[name]
+            result.append({
+                "id": name, "name": name, "model": normalize_model(model) or model or name,
+                "uri": uri, "state": p["state"], "message": msg, "is_brother": brother,
+                "connection": connection_of(uri), "is_default": name == default})
+        for key, pr in problems.items():
+            result.append({"id": key, "name": pr["model"] or "Brother", "model": pr["model"],
+                           "uri": pr["uri"], "state": "no_driver", "message": pr["message"],
+                           "is_brother": True, "connection": "usb", "is_default": False})
+        for u in lsusb_missing:
+            result.append({
+                "id": "%susb:%s:%s" % (NODRIVER_PREFIX, u["bus"], u["device"]), "name": u["desc"] or "Brother USB",
+                "model": u["desc"], "uri": "usb:%s:%s" % (u["vid"], u["pid"]),
+                "state": "no_driver",
+                "message": ("Phát hiện máy in Brother (%s:%s) nhưng CUPS chưa thấy — agent cần chạy "
+                            "bằng root, cài cups + printer-driver-brlaser, hoặc cắm lại cáp USB."
+                            % (u["vid"], u["pid"])),
+                "is_brother": True, "connection": "usb", "is_default": False})
+        return result
 
     # ---- printing
     def _submit(self, args: List[str]) -> str:
@@ -427,8 +583,7 @@ class CupsBackend(Backend):
         return self._submit(build_lp_args(printer_id, path, title, options))
 
     def print_test_page(self, printer_id: str) -> str:
-        if not PRINTER_NAME_RE.match(printer_id or ""):
-            raise BackendError("Tên máy in không hợp lệ")
+        check_printer_id(printer_id)
         for c in ("/usr/share/cups/data/testprint", "/usr/share/cups/data/default-testpage.pdf"):
             if os.path.exists(c):
                 return self._submit(["lp", "-d", printer_id, "-t", "Trang in thử", "--", c])
@@ -444,33 +599,55 @@ class CupsBackend(Backend):
                 pass
 
     @staticmethod
-    def _job_ids(which: str) -> set:
-        _, out, _ = run(["lpstat", "-W", which, "-o"])
+    def _job_ids(which: str, queue: str = "") -> set:
+        args = ["lpstat", "-W", which, "-o"] + ([queue] if queue else [])
+        _, out, _ = run(args)
         return {ln.split()[0] for ln in out.splitlines() if ln.strip()}
 
+    def _set_msg(self, handle: str, msg: str) -> None:
+        with self._lock:
+            if msg:
+                self._msgs[handle] = msg
+            else:
+                self._msgs.pop(handle, None)
+
     def job_state(self, handle: str) -> str:
-        self._last_msg = ""
-        if handle in self._job_ids("not-completed"):
-            queue = handle.rsplit("-", 1)[0]
+        self._set_msg(handle, "")
+        if not JOB_ID_RE.match(handle or ""):
+            self._set_msg(handle, "Job id không hợp lệ")
+            return "failed"
+        queue = handle.rsplit("-", 1)[0]
+        try:
+            active = handle in self._job_ids("not-completed", queue)
+        except BackendError as e:  # cupsd hiccup: do not guess, keep waiting
+            log.warning("lpstat lỗi khi theo dõi %s: %s", handle, e)
+            return "printing"
+        if active:
             _, pout, _ = run(["lpstat", "-p", queue], check=False)
             for p in parse_lpstat_p(pout):
                 if p["name"] == queue and p["state"] == "stopped":
-                    self._last_msg = p["message"] or "Máy in đang bị dừng / lỗi"
+                    self._set_msg(handle, p["message"] or "Máy in đang bị dừng / lỗi")
                     return "failed"
             # A job can stay pending after a filter error while the queue keeps running
             # (e.g. "brlaser: No pages were found" + job-completed-with-errors).
             status, alerts = job_details(handle)
-            if any(a in alerts for a in ("job-completed-with-errors", "job-canceled", "aborted", "job-hold-until-specified")):
-                self._last_msg = status or "Máy in báo lỗi khi xử lý lệnh in"
-                return "failed"
-            return "printing"
-        # finished (or purged from history)
-        return "completed"
+            state, msg = classify_job(status, alerts, True)
+        else:
+            # Gone from not-completed: finished, canceled/aborted at the device, or purged.
+            details = completed_job_details(handle)
+            if details is None:
+                return "completed"  # purged from history
+            state, msg = classify_job(details[0], details[1], False)
+        self._set_msg(handle, msg)
+        return state
 
     def job_message(self, handle: str) -> str:
-        return getattr(self, "_last_msg", "")
+        with self._lock:
+            return self._msgs.get(handle, "")
 
     def cancel(self, handle: str) -> None:
         if not JOB_ID_RE.match(handle or ""):
             raise BackendError("Job id không hợp lệ")
         run(["cancel", handle], check=False)
+        with self._lock:
+            self._msgs.pop(handle, None)

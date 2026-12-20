@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { FileText, Printer, XCircle, Loader2, Inbox } from "lucide-react";
 import { api } from "../api";
-import { JobBadge, TERMINAL } from "../components/Badges";
+import { JobBadge, NO_CANCEL } from "../components/Badges";
 import { formatSize, relTime } from "../util";
 
 export default function JobsPage() {
@@ -46,7 +46,7 @@ export default function JobsPage() {
                 </p>
               )}
             </div>
-            {!TERMINAL.includes(j.status) && (
+            {!NO_CANCEL.includes(j.status) && (
               <button className="btn-danger !min-h-[36px] !px-3" onClick={() => cancel.mutate(j.id)} disabled={cancel.isPending && cancel.variables === j.id}>
                 <XCircle className="h-4 w-4" aria-hidden /> Hủy
               </button>

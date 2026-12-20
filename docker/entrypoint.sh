@@ -2,6 +2,9 @@
 set -e
 
 mkdir -p /run/cups /var/spool/cups /var/log/cups /data
+chown -R pfh:pfh /data
+# Drop root for everything except cupsd
+AS_PFH="setpriv --reuid=pfh --regid=pfh --init-groups --inh-caps=-all env HOME=/home/pfh"
 
 # --- CUPS (inside the container; USB passed through from the host) ---
 /usr/sbin/cupsd -f &
@@ -17,7 +20,9 @@ fi
 export LOCAL_AGENT_TOKEN
 
 cd /srv/server
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*' &
+# Only trust X-Forwarded-* from the reverse proxy (set FORWARDED_ALLOW_IPS to its address)
+$AS_PFH uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers \
+    --forwarded-allow-ips="${FORWARDED_ALLOW_IPS:-127.0.0.1}" &
 APP_PID=$!
 PIDS="$CUPS_PID $APP_PID"
 
@@ -27,7 +32,7 @@ if [ "${ENABLE_LOCAL_AGENT:-true}" = "true" ]; then
         python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/healthz')" 2>/dev/null && break
         sleep 0.5
     done
-    PFH_SERVER=http://127.0.0.1:8000 PFH_TOKEN="$LOCAL_AGENT_TOKEN" python -m pfh_agent &
+    PFH_SERVER=http://127.0.0.1:8000 PFH_TOKEN="$LOCAL_AGENT_TOKEN" $AS_PFH python -m pfh_agent &
     PIDS="$PIDS $!"
 fi
 

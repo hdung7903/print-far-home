@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 import secrets
@@ -29,7 +30,10 @@ class LoginBody(BaseModel):
 
 @router.post("/api/login")
 async def login(body: LoginBody, response: Response):
+    if auth.login_locked():
+        raise HTTPException(429, "Đăng nhập sai quá nhiều lần, hãy thử lại sau 1 phút")
     if not auth.check_password(body.password):
+        auth.record_failure()
         await auth.fail_delay()
         raise HTTPException(401, "Sai mật khẩu")
     response.set_cookie(auth.COOKIE, auth.make_token(), max_age=config.SESSION_HOURS * 3600,
@@ -38,7 +42,8 @@ async def login(body: LoginBody, response: Response):
 
 
 @router.post("/api/logout")
-def logout(response: Response):
+def logout(request: Request, response: Response):
+    auth.revoke(request.cookies.get(auth.COOKIE))
     response.delete_cookie(auth.COOKIE)
     return {"ok": True}
 
@@ -63,7 +68,9 @@ def _printers(row) -> list[dict]:
     except ValueError:
         plist = []
     out = []
-    for p in plist:
+    for p in plist if isinstance(plist, list) else []:
+        if not isinstance(p, dict):
+            continue
         out.append({"agent_id": row["id"], "agent_name": row["name"], "online": online,
                     "id": str(p.get("id", "")), "name": p.get("name", ""), "model": p.get("model", ""),
                     "uri": p.get("uri", ""), "state": p.get("state", "unknown"),
@@ -78,12 +85,30 @@ def agent_dict(row) -> dict:
             "created_at": row["created_at"], "printers": _printers(row)}
 
 
-def base_url(request: Request) -> str:
-    if config.PUBLIC_URL:
-        return config.PUBLIC_URL
-    proto = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
-    return f"{proto}://{host.split(',')[0].strip()}"
+def install_base_url() -> str:
+    """URL baked into agent install commands. Never derived from request headers (spoofable)."""
+    u = config.PUBLIC_URL
+    if not u:
+        raise HTTPException(400, "Cần đặt PUBLIC_URL (vd: https://print.example.com) trong .env để tạo lệnh cài agent")
+    if not u.startswith("https://") and not config.ALLOW_HTTP_INSTALL:
+        raise HTTPException(400, "Lệnh cài agent chạy với quyền root nên chỉ được phát qua HTTPS. "
+                                 "Hãy dùng PUBLIC_URL=https://..., hoặc đặt ALLOW_HTTP_INSTALL=true nếu chỉ dùng trong mạng LAN tin cậy")
+    return u
+
+
+_tar_hash: tuple[float, str] | None = None
+
+
+def agent_tarball_sha256() -> str:
+    global _tar_hash
+    p = config.AGENT_DIST / "pfh_agent.tar.gz"
+    try:
+        mtime = p.stat().st_mtime
+    except OSError:
+        return ""
+    if not _tar_hash or _tar_hash[0] != mtime:
+        _tar_hash = (mtime, hashlib.sha256(p.read_bytes()).hexdigest())
+    return _tar_hash[1]
 
 
 class AgentBody(BaseModel):
@@ -96,21 +121,22 @@ def list_agents():
 
 
 @protected.post("/api/agents")
-def create_agent(body: AgentBody, request: Request):
+def create_agent(body: AgentBody):
     name = body.name.strip()[:60]
     if not name:
         raise HTTPException(400, "Tên máy không được để trống")
+    u = install_base_url()
+    h = agent_tarball_sha256()
     token = secrets.token_urlsafe(32)
     agent_id = uuid.uuid4().hex[:12]
     db.x("INSERT INTO agents(id,name,token_sha256,created_at) VALUES(?,?,?,?)",
          (agent_id, name, db.sha(token), time.time()))
-    u = base_url(request)
     install = {
-        "linux": f"curl -fsSL {u}/agent/install.sh | sudo PFH_SERVER={u} PFH_TOKEN={token} sh",
+        "linux": f"curl -fsSL {u}/agent/install.sh | sudo PFH_SERVER={u} PFH_TOKEN={token} PFH_SHA256={h} sh",
         "docker": (f"docker run -d --name pfh-agent --restart unless-stopped -v /dev/bus/usb:/dev/bus/usb "
                    f"--device-cgroup-rule='c 189:* rmw' -e PFH_SERVER={u} -e PFH_TOKEN={token} pfh-agent"),
-        "windows": (f"powershell -ExecutionPolicy Bypass -Command \"$env:PFH_SERVER='{u}'; "
-                    f"$env:PFH_TOKEN='{token}'; iwr {u}/agent/install.ps1 -UseBasicParsing | iex\""),
+        "windows": (f"$env:PFH_SERVER='{u}'; $env:PFH_TOKEN='{token}'; $env:PFH_SHA256='{h}'; "
+                    f"irm {u}/agent/install.ps1 | iex"),
     }
     return {"agent": agent_dict(db.agent_by_id(agent_id)), "token": token, "install": install}
 

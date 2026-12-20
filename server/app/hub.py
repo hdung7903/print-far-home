@@ -12,6 +12,9 @@ log = logging.getLogger("pfh.hub")
 
 conns: dict[str, WebSocket] = {}
 
+ACTIVE_TIMEOUT = 2 * 3600
+QUEUED_TIMEOUT = 24 * 3600
+
 
 def is_online(agent_id: str) -> bool:
     return agent_id in conns
@@ -41,11 +44,31 @@ async def kick(agent_id: str) -> None:
             pass
 
 
-def set_status(job_id: str, status: str, message: str = "") -> None:
-    now = time.time()
-    db.x("UPDATE jobs SET status=?, message=?, updated_at=? WHERE id=?", (status, message, now, job_id))
+RANK = {"queued": 0, "sent": 1, "downloading": 2, "printing": 3}
+
+
+def _sources(status: str) -> tuple[str, ...]:
+    """Statuses a job may legally move FROM to reach `status` (never out of a terminal state)."""
+    if status in db.TERMINAL:
+        return ("queued", "sent", "downloading", "printing", "canceling")
+    if status == "canceling":
+        return ("sent", "downloading", "printing")
+    if status in RANK:
+        return tuple(k for k, v in RANK.items() if v < RANK[status])
+    return ()
+
+
+def set_status(job_id: str, status: str, message: str = "") -> bool:
+    """Conditional transition; returns False (and changes nothing) if it would regress or leave a terminal state."""
+    src = _sources(status)
+    if not src:
+        return False
+    ph = ",".join("?" * len(src))
+    n = db.x(f"UPDATE jobs SET status=?, message=?, updated_at=? WHERE id=? AND status IN ({ph})",
+             (status, message, time.time(), job_id, *src))
     if status in db.TERMINAL:
         remove_file(job_id)
+    return n > 0
 
 
 def remove_file(job_id: str) -> None:
@@ -86,11 +109,25 @@ async def dispatch(job_id: str) -> None:
     except Exception:
         log.info("send to agent %s failed", r["agent_id"])
         return
-    if r["status"] == "queued":
-        set_status(job_id, "sent", "")
+    if r["status"] == "queued" and not set_status(job_id, "sent", ""):
+        # status changed while sending (e.g. canceled): make sure the agent drops it
+        cur = db.q1("SELECT status FROM jobs WHERE id=?", (job_id,))
+        if cur and cur["status"] in ("canceled", "canceling"):
+            await _send_cancel(r["agent_id"], job_id)
+
+
+async def _send_cancel(agent_id: str, job_id: str) -> None:
+    ws = conns.get(agent_id)
+    if ws:
+        try:
+            await ws.send_json({"type": "cancel", "job_id": job_id})
+        except Exception:
+            pass
 
 
 async def deliver_pending(agent_id: str) -> None:
+    for r in db.q("SELECT id FROM jobs WHERE agent_id=? AND status='canceling' ORDER BY created_at", (agent_id,)):
+        await _send_cancel(agent_id, r["id"])
     for r in db.q("SELECT id FROM jobs WHERE agent_id=? AND status IN ('queued','sent','downloading','printing') ORDER BY created_at",
                   (agent_id,)):
         await dispatch(r["id"])
@@ -100,11 +137,26 @@ async def cancel_job(job_id: str) -> None:
     r = db.q1("SELECT * FROM jobs WHERE id=?", (job_id,))
     if not r or r["status"] in db.TERMINAL:
         return
-    if r["status"] != "queued":
-        ws = conns.get(r["agent_id"])
-        if ws:
-            try:
-                await ws.send_json({"type": "cancel", "job_id": job_id})
-            except Exception:
-                pass
-    set_status(job_id, "canceled", "Đã hủy")
+    if r["status"] == "queued" and set_status(job_id, "canceled", "Đã hủy"):
+        return
+    # already handed to the agent (or raced into that state): ask the agent to stop, finish on its reply
+    set_status(job_id, "canceling", "Đang hủy")
+    await _send_cancel(r["agent_id"], job_id)
+
+
+def sweep_timeouts(now: float | None = None) -> int:
+    """Fail jobs stuck in a non-terminal state. Returns number of jobs changed."""
+    now = now or time.time()
+    n = 0
+    for r in db.q("SELECT id, status, updated_at FROM jobs WHERE status IN ('queued','sent','downloading','printing','canceling')"):
+        age = now - r["updated_at"]
+        if r["status"] == "queued" and age > QUEUED_TIMEOUT:
+            ok = set_status(r["id"], "failed", "Máy tính chưa bật lại trong 24 giờ")
+        elif r["status"] == "canceling" and age > ACTIVE_TIMEOUT:
+            ok = set_status(r["id"], "canceled", "Đã hủy (agent không phản hồi)")
+        elif r["status"] in ("sent", "downloading", "printing") and age > ACTIVE_TIMEOUT:
+            ok = set_status(r["id"], "failed", "Quá thời gian chờ agent phản hồi")
+        else:
+            continue
+        n += int(ok)
+    return n

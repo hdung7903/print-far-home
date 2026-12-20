@@ -34,7 +34,7 @@ PUBLIC_URL (optional, used in install commands shown in UI; else derived from re
 - `POST /api/printers/test {agent_id, printer_id}` -> `{job: Job}`
 - `POST /api/jobs` multipart: `file`, `agent_id`, `printer_id`, `copies`(int 1-99), `duplex`(one-sided|two-sided-long-edge|two-sided-short-edge), `color`(auto|monochrome|color), `page_ranges`(""|"1-3,5"), `media`(A4|A5|B5|Letter|Legal), `orientation`(auto|portrait|landscape), `fit_to_page`("true"/"false"), `pages_per_sheet`(1|2|4|6|9) -> `{job: Job}`
 - `GET /api/jobs?limit=50` -> `Job[]` newest first
-- `DELETE /api/jobs/{job_id}` -> `{ok}` (cancel; if sent to agent, hub sends `cancel` message)
+- `DELETE /api/jobs/{job_id}` -> `{ok}` (cancel; `queued` -> `canceled` at once; if already sent to agent -> `canceling` + hub sends `cancel`, agent's `canceled`/`failed`/`completed` status makes it terminal; hub re-sends `cancel` for `canceling` jobs when the agent reconnects after `hello`)
 - `GET /healthz` -> `{ok}` (no auth)
 
 ### Types
@@ -50,7 +50,7 @@ type PrintOptions = { copies: number; duplex: string; color: string; page_ranges
                       orientation: string; fit_to_page: boolean; pages_per_sheet: number };
 type Job = { id: string; kind: "file" | "test"; filename: string; size: number;
              agent_id: string; agent_name: string; printer_id: string; options: PrintOptions;
-             status: "queued" | "sent" | "downloading" | "printing" | "completed" | "failed" | "canceled";
+             status: "queued" | "sent" | "downloading" | "printing" | "canceling" | "completed" | "failed" | "canceled";
              message: string; created_at: number; updated_at: number };   // timestamps = unix seconds
 ```
 
@@ -73,6 +73,7 @@ Hub -> Agent:
 - `{"type":"cancel","job_id":"..."}`
 
 Hub delivery rules: jobs for an offline agent stay `queued`; on (re)connect after `hello`, hub sends all `queued` and `sent` jobs for that agent (agent must ignore duplicates of job_ids it already handles). Jobs in `downloading`/`printing` are re-sent with `"resume": true`: an agent still tracking them re-reports status; an agent with no record (it restarted) replies `failed` and must NOT reprint. Status `sent` set when hub writes the job frame. Files deleted from disk when job reaches completed/failed/canceled; jobs/files older than 7 days purged.
+Status never regresses (queued<sent<downloading<printing<terminal; terminal is final). Hub sweeps every 5 min: sent/downloading/printing idle >2h -> failed, queued >24h -> failed, canceling >2h -> canceled.
 Agent considers a job `completed` when CUPS reports it finished (poll `lpstat -W completed`), `failed` on error/abort.
 
 ## Agent config

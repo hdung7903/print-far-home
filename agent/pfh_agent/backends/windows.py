@@ -39,8 +39,12 @@ def build_sumatra_settings(options: Dict[str, Any]) -> str:
         parts.append(o["color"])
     if o["page_ranges"]:
         parts.append(o["page_ranges"])
-    if o["media"] in ("A4", "A5", "B5", "Letter", "Legal"):
+    if o["media"] == "B5":
+        log.warning("SumatraPDF không hỗ trợ khổ B5 — bỏ qua, dùng khổ mặc định của máy in")
+    elif o["media"] in ("A4", "A5", "Letter", "Legal"):
         parts.append("paper=" + o["media"])
+    if o["pages_per_sheet"] > 1:
+        log.warning("Windows chưa hỗ trợ in %d trang/tờ — bỏ qua tùy chọn này", o["pages_per_sheet"])
     if o["orientation"] in ("portrait", "landscape"):
         parts.append(o["orientation"])
     parts.append("fit" if o["fit_to_page"] else "noscale")
@@ -75,14 +79,17 @@ def state_of(status: int):
 
 
 class WinJob:
-    def __init__(self, printer: str, title: str, proc, before_ids: set, cleanup: Optional[str] = None):
+    def __init__(self, printer: str, title: str, proc, before_ids: set, cleanup: Optional[str] = None,
+                 errfile=None):
         self.printer, self.title, self.proc = printer, title, proc
+        self.errfile = errfile
         self.before_ids = before_ids
         self.cleanup = cleanup
         self.started = time.time()
         self.exited_at: Optional[float] = None
         self.spool_ids: set = set()
         self.state = "printing"
+        self.warned = False
         self.message = ""
 
 
@@ -155,11 +162,13 @@ class WindowsBackend(Backend):
         log.info("Sumatra: %s", args)
         before = self._spool_ids(printer_id)
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        errfile = tempfile.TemporaryFile()  # a file (not a pipe) can never fill up and block Sumatra
         try:
-            proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=flags)
+            proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=errfile, creationflags=flags)
         except OSError as e:
+            errfile.close()
             raise BackendError("Không chạy được SumatraPDF: %s" % e)
-        return WinJob(printer_id, title, proc, before)
+        return WinJob(printer_id, title, proc, before, errfile=errfile)
 
     def print_test_page(self, printer_id: str) -> WinJob:
         fd, tmp = tempfile.mkstemp(suffix=".pdf", prefix="pfh-test-")
@@ -175,6 +184,12 @@ class WindowsBackend(Backend):
 
     def _finish(self, job: WinJob, state: str, msg: str = "") -> str:
         job.state, job.message = state, msg
+        if job.errfile is not None:
+            try:
+                job.errfile.close()
+            except OSError:
+                pass
+            job.errfile = None
         if job.cleanup:
             try:
                 os.unlink(job.cleanup)
@@ -195,7 +210,8 @@ class WindowsBackend(Backend):
         if rc != 0:
             err = ""
             try:
-                err = (job.proc.stderr.read() or b"").decode("utf-8", "replace").strip()
+                job.errfile.seek(0)
+                err = job.errfile.read(2000).decode("utf-8", "replace").strip()
             except Exception:
                 pass
             return self._finish(job, "failed", "SumatraPDF lỗi (mã %s) %s" % (rc, err))
@@ -204,7 +220,12 @@ class WindowsBackend(Backend):
         current = self._spool_ids(job.printer)
         job.spool_ids |= (current - job.before_ids)
         ours_left = job.spool_ids & current
-        if ours_left and time.time() - job.exited_at < TRACK_TIMEOUT:
+        if ours_left:
+            # Still in the spooler: keep "printing" (no premature "completed"). The client's
+            # job timeout cancels the job (SetJob delete) if it never drains.
+            if time.time() - job.exited_at > TRACK_TIMEOUT and not job.warned:
+                job.warned = True
+                log.warning("Job %s vẫn còn trong hàng đợi in sau %.0fs — tiếp tục chờ", job.title, TRACK_TIMEOUT)
             return "printing"
         if not job.spool_ids and time.time() - job.exited_at < 5:
             return "printing"  # give the spooler a moment to register the job
