@@ -55,13 +55,17 @@ def run() -> list[dict]:
                         f"{free / (1 << 30):.1f} GB trống", "Giải phóng ổ đĩa" if free < 1 << 30 else None))
     except OSError as e:
         out.append(_chk("disk_space", "Dung lượng trống", "warn", str(e)))
-    p = proxycheck.untrusted_proxy
-    if p:
+    peers = proxycheck.seen()
+    if peers:
+        listed = ", ".join(f"{r['peer']} ({r['count']} lần)" for r in peers[:5])
+        more = f" và {len(peers) - 5} địa chỉ khác" if len(peers) > 5 else ""
         out.append(_chk("proxy_headers", "Reverse proxy", "warn",
-                        f"Nhận header X-Forwarded-For từ {p['peer']} nhưng địa chỉ này không có trong FORWARDED_ALLOW_IPS "
-                        f"({os.environ.get('FORWARDED_ALLOW_IPS', '127.0.0.1')}): mọi người dùng bị tính chung một địa chỉ, "
-                        "kẻ dò mật khẩu có thể làm chậm việc đăng nhập của bạn.",
-                        f"Nếu {p['peer']} là reverse proxy của bạn, đặt FORWARDED_ALLOW_IPS={p['peer']} rồi khởi động lại."))
+                        f"Nhận header X-Forwarded-For từ địa chỉ không có trong FORWARDED_ALLOW_IPS "
+                        f"({os.environ.get('FORWARDED_ALLOW_IPS', '127.0.0.1')}): {listed}{more}. "
+                        "Nếu bạn chạy sau reverse proxy, mọi người dùng đang bị tính chung địa chỉ của proxy.",
+                        "CHỈ khi một trong các địa chỉ trên đúng là reverse proxy của bạn (vd container Traefik/Caddy, "
+                        "cloudflared), đặt FORWARDED_ALLOW_IPS=<địa chỉ đó> rồi khởi động lại. Nếu không dùng proxy, "
+                        "bỏ qua cảnh báo này — đừng thêm địa chỉ lạ vào FORWARDED_ALLOW_IPS."))
     out.append(_chk("hub_os", "Hệ điều hành của hub", "info",
                     f"{platform.system()} {platform.release()} ({platform.machine()}), Python {sys.version.split()[0]}"))
     return out
