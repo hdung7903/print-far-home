@@ -140,11 +140,8 @@ def test_security_rules():
         finally:
             config.PUBLIC_URL = old
 
-        # global login lockout
-        auth._failures.clear()
-        auth._failures.extend([__import__("time").monotonic()] * config.LOGIN_MAX_FAILURES)
-        assert c.post("/api/login", json={"password": "secret-pass-123"}).status_code == 429
-        auth._failures.clear()
+        # (login lockout: see test_login_limiter_per_ip)
+        auth.reset_limiter()
 
 
 # ---------------------------------------------------------------- hardening tests
@@ -284,6 +281,7 @@ def test_canceling_flow_and_resend_on_reconnect():
 def test_timeout_sweep():
     import time
     from app import db, hub
+    hub.STARTED_AT = time.time() - 3 * 3600  # past the post-restart grace period
     with TestClient(app, base_url="https://testserver") as c:
         _login(c)
         aid, _, _ = _mk_agent(c)
@@ -305,3 +303,159 @@ def test_timeout_sweep():
         hub.sweep_timeouts()
         assert _status(c, ids["queued"]) == "failed"
         assert "24" in db.q1("SELECT message FROM jobs WHERE id=?", (ids["queued"],))["message"]
+
+
+def test_sweep_race_and_startup_grace():
+    import time
+    from app import db, hub
+    old_start = hub.STARTED_AT
+    try:
+        with TestClient(app, base_url="https://testserver") as c:
+            _login(c)
+            aid, _, _ = _mk_agent(c)
+            jid = upload(c, aid).json()["job"]["id"]
+            db.x("UPDATE jobs SET status='printing' WHERE id=?", (jid,))
+            old = time.time() - 3 * 3600
+            db.x("UPDATE jobs SET updated_at=? WHERE id=?", (old, jid))
+            # (a) expected_updated_at mismatch (job advanced meanwhile) -> untouched
+            assert hub.set_status(jid, "failed", "x", expected_updated_at=old + 5) is False
+            assert _status(c, jid) == "printing"
+            # (b) grace: hub just started, agent has not reconnected -> not swept
+            hub.STARTED_AT = time.time() - 600
+            db.x("UPDATE agents SET last_seen=? WHERE id=?", (time.time() - 5000, aid))
+            assert hub.sweep_timeouts() == 0 and _status(c, jid) == "printing"
+            # agent reconnected since start -> swept
+            db.x("UPDATE agents SET last_seen=? WHERE id=?", (time.time(), aid))
+            assert hub.sweep_timeouts() == 1 and _status(c, jid) == "failed"
+            # after grace window, never-reconnected agents are swept too
+            j2 = upload(c, aid).json()["job"]["id"]
+            db.x("UPDATE jobs SET status='sent', updated_at=? WHERE id=?", (old, j2))
+            db.x("UPDATE agents SET last_seen=? WHERE id=?", (time.time() - 99999, aid))
+            hub.STARTED_AT = time.time() - 3 * 3600
+            assert hub.sweep_timeouts() == 1 and _status(c, j2) == "failed"
+    finally:
+        hub.STARTED_AT = old_start
+
+
+def test_login_limiter_per_ip():
+    from app import auth, config
+    auth.reset_limiter()
+    orig = auth.fail_delay
+
+    async def nodelay():
+        pass
+    auth.fail_delay = nodelay
+    try:
+        with TestClient(app, base_url="https://testserver", client=("1.1.1.1", 5000)) as a, \
+                TestClient(app, base_url="https://testserver", client=("2.2.2.2", 5000)) as b:
+            _login(b)  # existing session on b
+            for _ in range(config.LOGIN_MAX_FAILURES):
+                assert a.post("/api/login", json={"password": "bad"}).status_code == 401
+            assert a.post("/api/login", json={"password": "secret-pass-123"}).status_code == 429
+            # other IP unaffected, and existing sessions keep working
+            assert b.get("/api/me").status_code == 200
+            _login(b)
+            # lockout grows on repeat, capped
+            rec = auth._ips["1.1.1.1"]
+            first = rec.locked_until
+            rec.locked_until = 0
+            for _ in range(config.LOGIN_MAX_FAILURES):
+                a.post("/api/login", json={"password": "bad"})
+            assert rec.locked_until - first > 500 and rec.strikes == 2
+            # memory bound
+            auth.MAX_TRACKED_IPS, old_max = 50, auth.MAX_TRACKED_IPS
+            try:
+                for i in range(500):
+                    auth.record_failure(f"9.9.{i // 250}.{i % 250}")
+                assert len(auth._ips) <= 50
+            finally:
+                auth.MAX_TRACKED_IPS = old_max
+            # global backstop
+            auth.reset_limiter()
+            auth._global.extend([__import__("time").monotonic()] * config.LOGIN_GLOBAL_MAX_FAILURES)
+            assert b.post("/api/login", json={"password": "secret-pass-123"}).status_code == 429
+    finally:
+        auth.fail_delay = orig
+        auth.reset_limiter()
+
+
+def test_cookie_parsing_lenient():
+    from app import auth
+    with TestClient(app, base_url="https://testserver") as c:
+        _login(c)
+        tok = c.cookies.get(auth.COOKIE)
+        c.cookies.clear()
+        for hdrs in ([("cookie", 'theme={"d":1}; pfh_session=' + tok)],
+                     [("cookie", "pref=a b c; pfh_session=" + tok)],
+                     [("cookie", "x=1"), ("cookie", "pfh_session=" + tok)]):
+            assert c.get("/api/me", headers=hdrs).status_code == 200, hdrs
+        assert c.get("/api/me", headers=[("cookie", 'theme={"d":1}')]).status_code == 401
+
+
+def test_body_guard_all_api():
+    with TestClient(app, base_url="https://testserver") as c:
+        big = b"x" * (200 * 1024)
+        # unauthenticated: 401 before body, for any /api route; login/agent routes exempt from auth
+        for path in ("/api/agents", "/api/printers/test", "/api/nothing"):
+            r = c.post(path, content=big)
+            assert r.status_code == 401 and r.json() == {"detail": "Chưa đăng nhập"}, path
+        assert c.post("/api/login", content=big).status_code == 413
+        r = c.post("/api/login", content=(big[i:i + 4096] for i in range(0, len(big), 4096)))
+        assert r.status_code == 413 and r.json() == {"detail": "Dữ liệu gửi lên quá lớn"}
+        assert c.get("/healthz").status_code == 200
+        _login(c)
+        assert c.post("/api/agents", content=big).status_code == 413
+        r = c.post("/api/agents", content=(big[i:i + 4096] for i in range(0, len(big), 4096)))
+        assert r.status_code == 413
+        assert c.post("/api/agents", json={"name": "ok"}).status_code == 200
+
+
+def test_real_server_chunked_unauth_upload():
+    import http.client
+    import socket
+    import subprocess
+    import time
+    d = Path(tempfile.mkdtemp(prefix="pfh-real-"))
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    env = {**os.environ, "DATA_DIR": str(d), "WEB_DIST": str(d / "nodist")}
+    server_dir = Path(__file__).resolve().parents[1]
+    try:
+        proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
+                                cwd=server_dir, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        import pytest
+        pytest.skip("cannot start uvicorn")
+    try:
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                break
+            except OSError:
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.1)
+        else:
+            proc.kill()
+        if proc.poll() is not None:
+            import pytest
+            pytest.skip("uvicorn did not start")
+        h = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        h.putrequest("POST", "/api/jobs")
+        h.putheader("Content-Type", "multipart/form-data; boundary=zz")
+        h.putheader("Transfer-Encoding", "chunked")
+        h.endheaders()
+        try:
+            for _ in range(3):
+                h.send(b"%x\r\n" % 65536 + b"x" * 65536 + b"\r\n")
+            h.send(b"0\r\n\r\n")
+        except OSError:
+            pass  # server may close early
+        r = h.getresponse()
+        assert r.status == 401
+        assert not list((d / "tmp").glob("*")) and not list((d / "jobs").glob("*"))
+    finally:
+        proc.terminate()
+        proc.wait(5)

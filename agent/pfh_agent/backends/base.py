@@ -39,7 +39,7 @@ class Backend(abc.ABC):
         """AgentPrinter dicts: id,name,model,uri,state,message,is_brother,connection,is_default."""
 
     @abc.abstractmethod
-    def print_pdf(self, printer_id: str, path: str, options: Dict[str, Any], title: str) -> Any:
+    def print_pdf(self, printer_id: str, path: str, options: Dict[str, Any], title: str, job_id: str = "") -> Any:
         """Submit a PDF; return an opaque local job handle."""
 
     @abc.abstractmethod
@@ -52,6 +52,14 @@ class Backend(abc.ABC):
     @abc.abstractmethod
     def cancel(self, handle: Any) -> None:
         ...
+
+    def export_handle(self, handle: Any) -> Any:
+        """JSON-serialisable record of a job handle (persisted so it survives an agent restart)."""
+        return handle
+
+    def import_handle(self, record: Any) -> Any:
+        """Rebuild a handle from export_handle() output; None if unusable."""
+        return record
 
     @abc.abstractmethod
     def print_test_page(self, printer_id: str) -> Any:

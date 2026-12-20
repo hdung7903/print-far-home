@@ -284,23 +284,25 @@ def usb_identity(uri: str) -> Optional[Tuple[str, str]]:
     return path, serial
 
 
-def same_usb_device(a: str, b: str) -> bool:
+def same_usb_device(a: str, b: str, same_model_count: int = 1) -> bool:
+    """Same physical device? A serial-less side only matches when exactly one device of that
+    model is present (`same_model_count`); with several identical models it is ambiguous -> False."""
     ia, ib = usb_identity(a), usb_identity(b)
     if ia is None or ib is None or ia[0] != ib[0]:
         return False
     if ia[1] and ib[1]:
         return ia[1] == ib[1]
-    return True  # one side has no serial: same model -> treat as the same device
+    return same_model_count <= 1
 
 
-def find_existing_queue(uri: str, queues: Dict[str, str]) -> Optional[str]:
+def find_existing_queue(uri: str, queues: Dict[str, str], same_model_count: int = 1) -> Optional[str]:
     """Name of an existing CUPS queue that already serves device `uri`."""
     key = uri_key(uri)
     for name, quri in queues.items():
         if uri_key(quri) == key:
             return name
     for name, quri in queues.items():
-        if same_usb_device(uri, quri):
+        if same_usb_device(uri, quri, same_model_count):
             return name
     return None
 
@@ -333,6 +335,15 @@ def connection_of(uri: str) -> str:
     if u.startswith(("ipp:", "ipps:", "socket:", "lpd:", "dnssd:", "http:", "https:", "smb:")):
         return "network"
     return "other"
+
+
+def tagged_title(title: str, job_id: str = "") -> str:
+    """Human title carrying the hub job id: 'file.pdf [pfh:<id>]' (total <= 200 chars)."""
+    title = (title or "upload").replace("\n", " ")
+    if not job_id:
+        return title[:200]
+    tag = " [pfh:%s]" % job_id
+    return title[:max(0, 200 - len(tag))] + tag
 
 
 def build_lp_args(printer: str, path: str, title: str, options: Dict[str, Any]) -> List[str]:
@@ -445,6 +456,11 @@ class CupsBackend(Backend):
         _, vout, _ = run(["lpstat", "-v"], check=False)
         queues = parse_lpstat_v(vout)
         brother_devs = [d for d in (devices or []) if is_brother_device(d)]
+        model_counts: Dict[str, int] = {}
+        for d in brother_devs:
+            ident = usb_identity(d["uri"])
+            if ident:
+                model_counts[ident[0]] = model_counts.get(ident[0], 0) + 1
         now = time.time()
         if devices is not None:
             current = {uri_key(d["uri"]) for d in devices}
@@ -454,7 +470,8 @@ class CupsBackend(Backend):
                 self._driver_uris &= current
         for dev in brother_devs:
             key = uri_key(dev["uri"])
-            if find_existing_queue(dev["uri"], queues):
+            ident = usb_identity(dev["uri"])
+            if find_existing_queue(dev["uri"], queues, model_counts.get(ident[0], 1) if ident else 1):
                 continue
             pid = NODRIVER_PREFIX + dev["uri"]
             model = normalize_model(model_from_device(dev))
@@ -579,8 +596,12 @@ class CupsBackend(Backend):
             raise BackendError("Không đọc được job id: %s" % out.strip())
         return m.group(1)
 
-    def print_pdf(self, printer_id: str, path: str, options: Dict[str, Any], title: str) -> str:
-        return self._submit(build_lp_args(printer_id, path, title, options))
+    def print_pdf(self, printer_id: str, path: str, options: Dict[str, Any], title: str,
+                  job_id: str = "") -> str:
+        return self._submit(build_lp_args(printer_id, path, tagged_title(title, job_id), options))
+
+    def import_handle(self, record: Any) -> Any:
+        return record if isinstance(record, str) and JOB_ID_RE.match(record) else None
 
     def print_test_page(self, printer_id: str) -> str:
         check_printer_id(printer_id)

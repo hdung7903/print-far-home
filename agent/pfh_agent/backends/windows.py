@@ -91,6 +91,7 @@ class WinJob:
         self.state = "printing"
         self.warned = False
         self.message = ""
+        self.resumed = False
 
 
 class WindowsBackend(Backend):
@@ -153,7 +154,7 @@ class WindowsBackend(Backend):
             return set()
 
     # ---- printing
-    def print_pdf(self, printer_id: str, path: str, options: Dict[str, Any], title: str) -> WinJob:
+    def print_pdf(self, printer_id: str, path: str, options: Dict[str, Any], title: str, job_id: str = "") -> WinJob:
         exe = self.find_sumatra()
         if not exe:
             raise BackendError(SUMATRA_MISSING)
@@ -169,6 +170,19 @@ class WindowsBackend(Backend):
             errfile.close()
             raise BackendError("Không chạy được SumatraPDF: %s" % e)
         return WinJob(printer_id, title, proc, before, errfile=errfile)
+
+    def export_handle(self, job: WinJob) -> Any:
+        return {"printer": job.printer, "spool_ids": sorted(job.spool_ids), "title": job.title}
+
+    def import_handle(self, record: Any) -> Optional[WinJob]:
+        """Re-attach after an agent restart: no Sumatra process any more, only spool job ids."""
+        if not isinstance(record, dict) or not record.get("printer"):
+            return None
+        job = WinJob(str(record["printer"]), str(record.get("title") or ""), None, set())
+        job.resumed = True  # never adopt unknown spool jobs (could belong to someone else)
+        job.spool_ids = {int(i) for i in record.get("spool_ids") or []}
+        job.exited_at = time.time()
+        return job
 
     def print_test_page(self, printer_id: str) -> WinJob:
         fd, tmp = tempfile.mkstemp(suffix=".pdf", prefix="pfh-test-")
@@ -201,7 +215,7 @@ class WindowsBackend(Backend):
     def job_state(self, job: WinJob) -> str:
         if job.state != "printing":
             return job.state
-        rc = job.proc.poll()
+        rc = job.proc.poll() if job.proc is not None else 0
         if rc is None:
             if time.time() - job.started > 300:
                 job.proc.kill()
@@ -218,7 +232,8 @@ class WindowsBackend(Backend):
         if job.exited_at is None:
             job.exited_at = time.time()
         current = self._spool_ids(job.printer)
-        job.spool_ids |= (current - job.before_ids)
+        if not job.resumed:
+            job.spool_ids |= (current - job.before_ids)
         ours_left = job.spool_ids & current
         if ours_left:
             # Still in the spooler: keep "printing" (no premature "completed"). The client's
@@ -235,9 +250,10 @@ class WindowsBackend(Backend):
         return job.message
 
     def cancel(self, job: WinJob) -> None:
-        if job.proc.poll() is None:
+        if job.proc is not None and job.proc.poll() is None:
             job.proc.kill()
-        job.spool_ids |= (self._spool_ids(job.printer) - job.before_ids)
+        if not job.resumed:
+            job.spool_ids |= (self._spool_ids(job.printer) - job.before_ids)
         if win32print is not None and job.spool_ids:
             try:
                 h = win32print.OpenPrinter(job.printer)

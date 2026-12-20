@@ -93,13 +93,16 @@ python3 -m venv /opt/pfh-agent
 /opt/pfh-agent/bin/pip install --quiet --upgrade pip
 /opt/pfh-agent/bin/pip install --quiet --upgrade "$PKG"
 
-# Run the agent as an unprivileged user that belongs to CUPS's admin group (SystemGroup in
-# cups-files.conf, e.g. lpadmin on Debian/Ubuntu, sys/wheel elsewhere): enough for lpinfo/lpadmin.
+# Run the agent as an unprivileged user that belongs to a CUPS admin group listed in SystemGroup
+# (cups-files.conf). Preference: lpadmin, then lp, then sys. Never wheel/root/adm/sudo (too broad).
 RUN_USER=root
 ADMIN_GROUP=""
-for g in $(sed -n 's/^[[:space:]]*SystemGroup[[:space:]]\{1,\}//p' /etc/cups/cups-files.conf 2>/dev/null) lpadmin; do
-  [ "$g" = "root" ] && continue
-  if getent group "$g" >/dev/null 2>&1; then ADMIN_GROUP=$g; break; fi
+SYSGROUPS=$(sed -n 's/^[[:space:]]*SystemGroup[[:space:]]\{1,\}//p' /etc/cups/cups-files.conf 2>/dev/null || true)
+[ -n "$SYSGROUPS" ] || SYSGROUPS="lpadmin sys"  # CUPS default when unset is "sys root" (Debian: lpadmin)
+for want in lpadmin lp sys; do
+  for g in $SYSGROUPS; do
+    if [ "$g" = "$want" ] && getent group "$g" >/dev/null 2>&1; then ADMIN_GROUP=$g; break 2; fi
+  done
 done
 if [ -n "$ADMIN_GROUP" ]; then
   getent passwd pfh-agent >/dev/null 2>&1 || \
@@ -145,6 +148,7 @@ EnvironmentFile=/etc/pfh-agent.env
 ExecStart=/opt/pfh-agent/bin/pfh-agent
 User=$RUN_USER
 NoNewPrivileges=true
+StateDirectory=pfh-agent
 ProtectSystem=full
 ProtectHome=true
 PrivateTmp=true

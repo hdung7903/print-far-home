@@ -4,31 +4,65 @@ $ErrorActionPreference = "Stop"
 if (-not $env:PFH_SERVER -or -not $env:PFH_TOKEN) { throw "Thieu PFH_SERVER / PFH_TOKEN" }
 $server = $env:PFH_SERVER.TrimEnd("/")
 
+function Refresh-Path {
+    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+    $links = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links"
+    if (Test-Path $links) { $env:Path += ";$links" }
+}
+
 function Find-Python {
     foreach ($c in @("py", "python")) {
         $cmd = Get-Command $c -ErrorAction SilentlyContinue
         if ($cmd -and $cmd.Source -notmatch "WindowsApps") { return $cmd.Source }
     }
+    $roots = @("$env:LOCALAPPDATA\Programs\Python", $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ -and (Test-Path $_) }
+    foreach ($r in $roots) {
+        $hit = Get-ChildItem -Path $r -Filter "python.exe" -Recurse -Depth 2 -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch "WindowsApps" } | Select-Object -First 1
+        if ($hit) { return $hit.FullName }
+    }
     return $null
 }
 
+function Find-Sumatra {
+    $c = @("$env:ProgramFiles\SumatraPDF\SumatraPDF.exe", "${env:ProgramFiles(x86)}\SumatraPDF\SumatraPDF.exe",
+           "$env:LOCALAPPDATA\SumatraPDF\SumatraPDF.exe", "$env:LOCALAPPDATA\Microsoft\WinGet\Links\SumatraPDF.exe")
+    $hit = $c | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if ($hit) { return $hit }
+    $pk = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages"
+    if (Test-Path $pk) {
+        $f = Get-ChildItem -Path $pk -Filter "SumatraPDF*.exe" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($f) { return $f.FullName }
+    }
+    return $null
+}
+
+# winget returns non-zero when the package is already installed / nothing to upgrade: not an error.
+$wingetOk = @(0, -1978335189, -1978335188, -1978335135)  # 0x8A15002B already installed; 0x8A15002C, 0x8A150061 no applicable upgrade
+function Install-Winget($id) {
+    winget install -e --id $id --accept-package-agreements --accept-source-agreements
+    $code = $LASTEXITCODE
+    if ($code -ne 0 -and $wingetOk -notcontains $code) {
+        Write-Warning "winget cai $id tra ve ma $code - van thu tim lai ban da cai"
+    }
+    Refresh-Path
+}
+
+Refresh-Path
 $py = Find-Python
 if (-not $py) {
     Write-Host "==> Cai Python 3.12 bang winget"
-    winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements
-    if ($LASTEXITCODE -ne 0) { throw "winget cai Python that bai (ma $LASTEXITCODE)" }
-    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+    Install-Winget "Python.Python.3.12"
     $py = Find-Python
-    if (-not $py) { throw "Khong tim thay Python sau khi cai. Mo lai PowerShell va chay lai." }
+    if (-not $py) { throw "Khong tim thay Python sau khi cai (ma winget $LASTEXITCODE). Mo lai PowerShell va chay lai." }
 }
 
-$sumatra = @("$env:ProgramFiles\SumatraPDF\SumatraPDF.exe", "$env:LOCALAPPDATA\SumatraPDF\SumatraPDF.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+$sumatra = Find-Sumatra
 if (-not $sumatra) {
     Write-Host "==> Cai SumatraPDF bang winget"
-    winget install -e --id SumatraPDF.SumatraPDF --accept-package-agreements --accept-source-agreements
-    if ($LASTEXITCODE -ne 0) { throw "winget cai SumatraPDF that bai (ma $LASTEXITCODE)" }
-    $sumatra = @("$env:ProgramFiles\SumatraPDF\SumatraPDF.exe", "$env:LOCALAPPDATA\SumatraPDF\SumatraPDF.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if (-not $sumatra) { throw "Van khong tim thay SumatraPDF sau khi cai. Hay cai thu cong (https://www.sumatrapdfreader.org) roi chay lai." }
+    Install-Winget "SumatraPDF.SumatraPDF"
+    $sumatra = Find-Sumatra
+    if (-not $sumatra) { throw "Van khong tim thay SumatraPDF sau khi cai (ma winget $LASTEXITCODE). Hay cai thu cong (https://www.sumatrapdfreader.org) roi chay lai." }
 }
 
 $dir = Join-Path $env:LOCALAPPDATA "pfh-agent"

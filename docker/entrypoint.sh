@@ -2,7 +2,8 @@
 set -e
 
 mkdir -p /run/cups /var/spool/cups /var/log/cups /data
-chown -R pfh:pfh /data
+# Fix ownership only when needed (avoid rewriting a large bind mount on every start)
+[ "$(stat -c %U /data)" = "pfh" ] || chown -R pfh:pfh /data
 # Drop root for everything except cupsd
 AS_PFH="setpriv --reuid=pfh --regid=pfh --init-groups --inh-caps=-all env HOME=/home/pfh"
 

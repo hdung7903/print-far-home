@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import tempfile
 from pathlib import Path
 
@@ -16,7 +17,8 @@ log = logging.getLogger("pfh.convert")
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
 OFFICE_EXT = {".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf", ".txt", ".csv"}
-MAX_FRAMES = 20  # each frame -> A4@300dpi RGB page (~26 MB in memory)
+MAX_FRAMES = 20  # each frame -> A4@200dpi RGB page (~11.6 MB in memory)
+_CONVERT_SLOTS = threading.Semaphore(2)  # bound concurrent Pillow/soffice conversions (memory)
 
 
 def allowed_extensions() -> list[str]:
@@ -53,8 +55,8 @@ async def save_upload(file: UploadFile, dest: Path) -> int:
 
 
 def _image_to_pdf(src: Path, out: Path) -> None:
-    # A4 at 300 dpi
-    W, H = 2480, 3508
+    # A4 at 200 dpi
+    W, H = 1654, 2339
     pages = []
     try:
         with Image.open(src) as im:
@@ -81,7 +83,7 @@ def _image_to_pdf(src: Path, out: Path) -> None:
     except Exception as e:  # PIL errors, decompression bombs
         log.warning("image convert failed: %s", e)
         raise HTTPException(400, "Không đọc được file ảnh")
-    pages[0].save(out, "PDF", resolution=300.0, save_all=True, append_images=pages[1:])
+    pages[0].save(out, "PDF", resolution=200.0, save_all=True, append_images=pages[1:])
 
 
 def _office_to_pdf(src: Path, out: Path) -> None:
@@ -112,13 +114,18 @@ def _check_pdf(p: Path) -> None:
         raise HTTPException(400, "File PDF không hợp lệ")
 
 
+def _limited(fn, src: Path, out: Path) -> None:
+    with _CONVERT_SLOTS:
+        fn(src, out)
+
+
 async def to_pdf(src: Path, ext: str, out: Path) -> None:
     if ext == ".pdf":
         _check_pdf(src)
         shutil.move(str(src), out)
     elif ext in IMAGE_EXT:
-        await asyncio.to_thread(_image_to_pdf, src, out)
+        await asyncio.to_thread(_limited, _image_to_pdf, src, out)
     elif ext in OFFICE_EXT:
-        await asyncio.to_thread(_office_to_pdf, src, out)
+        await asyncio.to_thread(_limited, _office_to_pdf, src, out)
     else:
         raise HTTPException(400, f"Không hỗ trợ định dạng {ext or '(không có đuôi)'}")

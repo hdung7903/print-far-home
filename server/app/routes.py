@@ -29,11 +29,12 @@ class LoginBody(BaseModel):
 
 
 @router.post("/api/login")
-async def login(body: LoginBody, response: Response):
-    if auth.login_locked():
-        raise HTTPException(429, "Đăng nhập sai quá nhiều lần, hãy thử lại sau 1 phút")
+async def login(body: LoginBody, request: Request, response: Response):
+    ip = request.client.host if request.client else ""
+    if auth.login_locked(ip):
+        raise HTTPException(429, "Đăng nhập sai quá nhiều lần, hãy thử lại sau ít phút")
     if not auth.check_password(body.password):
-        auth.record_failure()
+        auth.record_failure(ip)
         await auth.fail_delay()
         raise HTTPException(401, "Sai mật khẩu")
     response.set_cookie(auth.COOKIE, auth.make_token(), max_age=config.SESSION_HOURS * 3600,

@@ -17,6 +17,7 @@ import websockets
 
 from . import __version__
 from .backends.base import Backend, BackendError
+from .state import JobStore, default_state_path
 
 log = logging.getLogger("pfh_agent.client")
 
@@ -26,6 +27,9 @@ JOB_POLL = 3.0
 JOB_TIMEOUT = 30 * 60
 BACKOFF_MIN, BACKOFF_MAX = 1.0, 30.0
 BAD_TOKEN_DELAY = 60.0
+TERMINAL = ("completed", "failed", "canceled")
+RESTART_CANCEL_MSG = "Agent đã khởi động lại, không xác nhận được việc hủy — hãy kiểm tra máy in"
+RESTART_LOST_MSG = "Agent đã khởi động lại trong lúc in — hãy kiểm tra máy in xem đã in chưa"
 WS_MAJOR = int(websockets.__version__.split(".")[0])
 
 
@@ -61,9 +65,10 @@ class JobRun:
 
 
 class Agent:
-    def __init__(self, cfg, backend: Backend):
+    def __init__(self, cfg, backend: Backend, store: Optional[JobStore] = None):
         self.cfg = cfg
         self.backend = backend
+        self.store = store if store is not None else JobStore(default_state_path())
         self.ws = None
         self.jobs: Dict[str, JobRun] = {}
         self.tmpdir = tempfile.mkdtemp(prefix="pfh-agent-")
@@ -159,6 +164,8 @@ class Agent:
 
     async def _status(self, run: JobRun, status: str, message: str = "") -> None:
         run.status, run.message = status, message
+        if status in TERMINAL:
+            self.store.remove(run.job_id)
         await self._send({"type": "job_status", "job_id": run.job_id, "status": status, "message": message})
 
     async def _on_job(self, msg: Dict[str, Any]) -> None:
@@ -171,9 +178,18 @@ class Agent:
                 await self._status(existing, existing.status, existing.message)
             return
         if msg.get("resume"):
-            # Hub thinks we were printing this, but we have no record (agent restarted). Never reprint.
-            await self._send({"type": "job_status", "job_id": job_id, "status": "failed",
-                              "message": "Agent đã khởi động lại trong lúc in — hãy kiểm tra máy in xem đã in chưa"})
+            # Hub thinks we were printing this, but we have no in-memory record (agent restarted).
+            # Re-attach to the persisted spool handle if we have one; otherwise never reprint.
+            handle = self._stored_handle(job_id)
+            if handle is None:
+                await self._send({"type": "job_status", "job_id": job_id, "status": "failed",
+                                  "message": RESTART_LOST_MSG})
+                return
+            run = JobRun(job_id)
+            run.handle = handle
+            self.jobs[job_id] = run
+            await self._status(run, "printing", "Đang in (agent đã kết nối lại)")
+            run.task = asyncio.ensure_future(self._monitor(run))
             return
         run = JobRun(job_id)
         self.jobs[job_id] = run
@@ -185,9 +201,7 @@ class Agent:
     async def _on_cancel(self, job_id: str) -> None:
         run = self.jobs.get(job_id)
         if run is None:
-            # Unknown (e.g. agent restarted): nothing to cancel, but always answer the hub.
-            await self._send({"type": "job_status", "job_id": job_id, "status": "canceled",
-                              "message": "Đã hủy"})
+            await self._cancel_unknown(job_id)
             return
         if run.status in ("completed", "failed", "canceled"):
             await self._status(run, run.status, run.message)
@@ -198,6 +212,40 @@ class Agent:
                 await asyncio.to_thread(self.backend.cancel, run.handle)
             except Exception as e:
                 log.warning("cancel failed: %s", e)
+
+    def _stored_handle(self, job_id: str) -> Any:
+        rec = self.store.get(job_id)
+        if rec is None:
+            return None
+        try:
+            return self.backend.import_handle(rec)
+        except Exception as e:
+            log.warning("state của job %s không dùng được: %s", job_id, e)
+            return None
+
+    async def _cancel_unknown(self, job_id: str) -> None:
+        """Cancel for a job we have no in-memory record of (agent restarted)."""
+        async def reply(status: str, message: str) -> None:
+            self.store.remove(job_id)
+            await self._send({"type": "job_status", "job_id": job_id, "status": status, "message": message})
+
+        handle = self._stored_handle(job_id)
+        if handle is None:
+            await reply("failed", RESTART_CANCEL_MSG)
+            return
+        try:
+            state = await asyncio.to_thread(self.backend.job_state, handle)
+            if state == "printing":
+                await asyncio.to_thread(self.backend.cancel, handle)
+                await reply("canceled", "Đã hủy")
+            elif state == "completed":
+                await reply("completed", "Đã in xong")
+            else:
+                m = await asyncio.to_thread(self.backend.job_message, handle)
+                await reply("failed", m or "In thất bại")
+        except Exception as e:
+            log.warning("cancel job %s sau khi khởi động lại lỗi: %s", job_id, e)
+            await reply("failed", RESTART_CANCEL_MSG)
 
     # ------------------------------------------------------------ job execution
     async def _download(self, url: str, dest: str) -> None:
@@ -221,6 +269,7 @@ class Agent:
             if kind == "test":
                 await self._status(run, "printing", "Đang in trang in thử")
                 run.handle = await asyncio.to_thread(self.backend.print_test_page, printer_id)
+                self._persist(run)
             else:
                 await self._status(run, "downloading", "Đang tải file")
                 url = msg.get("download_url")
@@ -233,13 +282,37 @@ class Agent:
                     return
                 await self._status(run, "printing", "Đang gửi tới máy in")
                 run.handle = await asyncio.to_thread(
-                    self.backend.print_pdf, printer_id, path, msg.get("options") or {}, title)
+                    self.backend.print_pdf, printer_id, path, msg.get("options") or {}, title, run.job_id)
+                self._persist(run)
+            await self._monitor(run)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.error("Job %s lỗi: %s", run.job_id, e)
+            await self._status(run, "canceled" if run.canceled else "failed", str(e))
+        finally:
+            if path:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+
+    def _persist(self, run: JobRun) -> None:
+        try:
+            self.store.put(run.job_id, self.backend.export_handle(run.handle))
+        except Exception as e:
+            log.warning("Không lưu được state job %s: %s", run.job_id, e)
+
+    async def _monitor(self, run: JobRun) -> None:
+        try:
             if run.canceled:  # cancel arrived before handle existed
                 await asyncio.to_thread(self.backend.cancel, run.handle)
             deadline = time.time() + JOB_TIMEOUT
             while True:
                 await asyncio.sleep(JOB_POLL)
                 state = await asyncio.to_thread(self.backend.job_state, run.handle)
+                if state == "printing":
+                    self._persist(run)
                 if run.canceled:
                     await self._status(run, "canceled", "Đã hủy")
                     return
@@ -266,9 +339,3 @@ class Agent:
         except Exception as e:
             log.error("Job %s lỗi: %s", run.job_id, e)
             await self._status(run, "canceled" if run.canceled else "failed", str(e))
-        finally:
-            if path:
-                try:
-                    os.unlink(path)
-                except OSError:
-                    pass

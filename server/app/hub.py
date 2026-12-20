@@ -58,14 +58,22 @@ def _sources(status: str) -> tuple[str, ...]:
     return ()
 
 
-def set_status(job_id: str, status: str, message: str = "") -> bool:
+STARTED_AT = time.time()
+STARTUP_GRACE = 2 * 3600  # after a hub restart, give agents time to reconnect before sweeping their jobs
+
+
+def set_status(job_id: str, status: str, message: str = "", expected_updated_at: float | None = None) -> bool:
     """Conditional transition; returns False (and changes nothing) if it would regress or leave a terminal state."""
     src = _sources(status)
     if not src:
         return False
     ph = ",".join("?" * len(src))
-    n = db.x(f"UPDATE jobs SET status=?, message=?, updated_at=? WHERE id=? AND status IN ({ph})",
-             (status, message, time.time(), job_id, *src))
+    sql = f"UPDATE jobs SET status=?, message=?, updated_at=? WHERE id=? AND status IN ({ph})"
+    args = [status, message, time.time(), job_id, *src]
+    if expected_updated_at is not None:
+        sql += " AND updated_at=?"
+        args.append(expected_updated_at)
+    n = db.x(sql, tuple(args))
     if status in db.TERMINAL:
         remove_file(job_id)
     return n > 0
@@ -147,15 +155,20 @@ async def cancel_job(job_id: str) -> None:
 def sweep_timeouts(now: float | None = None) -> int:
     """Fail jobs stuck in a non-terminal state. Returns number of jobs changed."""
     now = now or time.time()
+    in_grace = now - STARTED_AT < STARTUP_GRACE
+    seen = {r["id"]: r["last_seen"] or 0 for r in db.q("SELECT id, last_seen FROM agents")}
     n = 0
-    for r in db.q("SELECT id, status, updated_at FROM jobs WHERE status IN ('queued','sent','downloading','printing','canceling')"):
+    for r in db.q("SELECT id, agent_id, status, updated_at FROM jobs "
+                  "WHERE status IN ('queued','sent','downloading','printing','canceling')"):
         age = now - r["updated_at"]
+        if r["status"] != "queued" and in_grace and seen.get(r["agent_id"], 0) < STARTED_AT:
+            continue  # agent hasn't reconnected since this hub started: it may just have been down with us
         if r["status"] == "queued" and age > QUEUED_TIMEOUT:
-            ok = set_status(r["id"], "failed", "Máy tính chưa bật lại trong 24 giờ")
+            ok = set_status(r["id"], "failed", "Máy tính chưa bật lại trong 24 giờ", r["updated_at"])
         elif r["status"] == "canceling" and age > ACTIVE_TIMEOUT:
-            ok = set_status(r["id"], "canceled", "Đã hủy (agent không phản hồi)")
+            ok = set_status(r["id"], "canceled", "Đã hủy (agent không phản hồi)", r["updated_at"])
         elif r["status"] in ("sent", "downloading", "printing") and age > ACTIVE_TIMEOUT:
-            ok = set_status(r["id"], "failed", "Quá thời gian chờ agent phản hồi")
+            ok = set_status(r["id"], "failed", "Quá thời gian chờ agent phản hồi", r["updated_at"])
         else:
             continue
         n += int(ok)

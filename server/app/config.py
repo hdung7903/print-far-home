@@ -34,8 +34,9 @@ COOKIE_SECURE = _bool("COOKIE_SECURE") if "COOKIE_SECURE" in os.environ else PUB
 # Agent install commands run as root on the target machine, so only hand them out over HTTPS
 # unless the operator explicitly accepts the risk (e.g. LAN-only setup).
 ALLOW_HTTP_INSTALL = _bool("ALLOW_HTTP_INSTALL")
-LOGIN_MAX_FAILURES = int(os.environ.get("LOGIN_MAX_FAILURES", "10"))  # per LOGIN_WINDOW, all clients
-LOGIN_WINDOW = 60
+LOGIN_MAX_FAILURES = int(os.environ.get("LOGIN_MAX_FAILURES", "10"))  # per client IP per LOGIN_WINDOW
+LOGIN_GLOBAL_MAX_FAILURES = int(os.environ.get("LOGIN_GLOBAL_MAX_FAILURES", "300"))  # all clients, backstop
+LOGIN_WINDOW = 600
 SOFFICE = shutil.which("soffice") or shutil.which("libreoffice")
 RETENTION_SECONDS = 7 * 24 * 3600
 JOBS_DIR = DATA_DIR / "jobs"

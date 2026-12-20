@@ -50,19 +50,66 @@ def check_password(pw: str) -> bool:
     return hmac.compare_digest(pw.encode(), config.APP_PASSWORD.encode())
 
 
-# Global (not per-IP: client IPs are spoofable behind misconfigured proxies) failed-login limiter.
-_failures: deque[float] = deque()
+# Failed-login limiter. Per client IP (request.client.host; trustworthy because uvicorn's
+# forwarded-allow-ips is restricted) plus a high global backstop. Existing sessions never hit /api/login.
+class _Rec:
+    __slots__ = ("fails", "locked_until", "strikes", "last")
+
+    def __init__(self):
+        self.fails: deque[float] = deque()
+        self.locked_until = 0.0
+        self.strikes = 0
+        self.last = 0.0
 
 
-def login_locked() -> bool:
+_ips: dict[str, _Rec] = {}
+_global: deque[float] = deque()
+MAX_TRACKED_IPS = 10_000
+LOCK_BASE = 600.0
+LOCK_CAP = 3600.0
+
+
+def _prune(now: float) -> None:
+    stale = [k for k, r in _ips.items() if r.locked_until < now and now - r.last > LOCK_CAP]
+    for k in stale:
+        del _ips[k]
+    if len(_ips) >= MAX_TRACKED_IPS:
+        for k, _ in sorted(((k, r.last) for k, r in _ips.items() if r.locked_until < now), key=lambda t: t[1])[:MAX_TRACKED_IPS // 10]:
+            del _ips[k]
+
+
+def login_locked(ip: str = "") -> bool:
     now = time.monotonic()
-    while _failures and now - _failures[0] > config.LOGIN_WINDOW:
-        _failures.popleft()
-    return len(_failures) >= config.LOGIN_MAX_FAILURES
+    while _global and now - _global[0] > config.LOGIN_WINDOW:
+        _global.popleft()
+    if len(_global) >= config.LOGIN_GLOBAL_MAX_FAILURES:
+        return True
+    r = _ips.get(ip)
+    return bool(r) and r.locked_until > now
 
 
-def record_failure() -> None:
-    _failures.append(time.monotonic())
+def record_failure(ip: str = "") -> None:
+    now = time.monotonic()
+    _global.append(now)
+    r = _ips.get(ip)
+    if r is None:
+        _prune(now)
+        r = _ips[ip] = _Rec()
+    if now - r.last > LOCK_CAP and r.locked_until < now:
+        r.strikes = 0  # well-behaved for a while: forget earlier lockouts
+    r.last = now
+    while r.fails and now - r.fails[0] > config.LOGIN_WINDOW:
+        r.fails.popleft()
+    r.fails.append(now)
+    if len(r.fails) >= config.LOGIN_MAX_FAILURES:
+        r.locked_until = now + min(LOCK_BASE * (2 ** r.strikes), LOCK_CAP)
+        r.strikes += 1
+        r.fails.clear()
+
+
+def reset_limiter() -> None:
+    _ips.clear()
+    _global.clear()
 
 
 async def fail_delay() -> None:
