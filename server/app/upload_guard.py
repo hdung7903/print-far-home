@@ -3,7 +3,7 @@ import json
 
 from starlette.requests import cookie_parser
 
-from . import auth, config
+from . import auth, config, proxycheck
 
 MARGIN = 1024 * 1024
 SMALL_LIMIT = 64 * 1024
@@ -41,6 +41,7 @@ class UploadGuard:
         path = scope.get("path", "")
         if scope["type"] != "http" or not (path == "/api" or path.startswith("/api/")):
             return await self.app(scope, receive, send)
+        proxycheck.observe(scope)
         method = scope["method"]
         headers = scope["headers"]
         if _needs_auth(method, path) and not auth.token_valid(_cookie(headers)):

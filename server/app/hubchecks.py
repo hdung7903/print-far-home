@@ -1,11 +1,12 @@
 """Hub-side diagnostics appended to the local agent's report."""
 import importlib
+import os
 import platform
 import shutil
 import subprocess
 import sys
 
-from . import config
+from . import config, proxycheck
 from .safe_env import safe_env
 
 
@@ -54,6 +55,13 @@ def run() -> list[dict]:
                         f"{free / (1 << 30):.1f} GB trống", "Giải phóng ổ đĩa" if free < 1 << 30 else None))
     except OSError as e:
         out.append(_chk("disk_space", "Dung lượng trống", "warn", str(e)))
+    p = proxycheck.untrusted_proxy
+    if p:
+        out.append(_chk("proxy_headers", "Reverse proxy", "warn",
+                        f"Nhận header X-Forwarded-For từ {p['peer']} nhưng địa chỉ này không có trong FORWARDED_ALLOW_IPS "
+                        f"({os.environ.get('FORWARDED_ALLOW_IPS', '127.0.0.1')}): mọi người dùng bị tính chung một địa chỉ, "
+                        "kẻ dò mật khẩu có thể làm chậm việc đăng nhập của bạn.",
+                        f"Nếu {p['peer']} là reverse proxy của bạn, đặt FORWARDED_ALLOW_IPS={p['peer']} rồi khởi động lại."))
     out.append(_chk("hub_os", "Hệ điều hành của hub", "info",
                     f"{platform.system()} {platform.release()} ({platform.machine()}), Python {sys.version.split()[0]}"))
     return out

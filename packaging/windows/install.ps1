@@ -160,11 +160,27 @@ function Find-Python([bool]$machineOnly = $false) {
             if ($LASTEXITCODE -eq 0 -and $exe -and (Test-Path $exe) -and (Test-Candidate $exe $machineOnly)) { return $exe }
         } catch { }
     }
+    # Every interpreter registered with the py launcher (py -3 may prefer a per-user one)
+    if ($py -and $py.Source -notmatch "WindowsApps") {
+        try {
+            $listed = & $py.Source -0p 2>$null
+            if ($LASTEXITCODE -eq 0 -and $listed) {
+                foreach ($line in $listed) {
+                    if ($line -match '([A-Za-z]:\\.*python\.exe)\s*$') {
+                        $cand = $Matches[1]
+                        if ((Test-Path $cand) -and (Test-Candidate $cand $machineOnly)) { return $cand }
+                    }
+                }
+            }
+        } catch { }
+    }
     $cmd = Get-Command python -ErrorAction SilentlyContinue
     if ($cmd -and $cmd.Source -notmatch "WindowsApps" -and (Test-Candidate $cmd.Source $machineOnly)) { return $cmd.Source }
     $globs = @()
     if ((-not $machineOnly) -and $env:LOCALAPPDATA) { $globs += (Join-Path $env:LOCALAPPDATA "Programs\Python\Python3*\python.exe") }
     if ($env:ProgramFiles) { $globs += (Join-Path $env:ProgramFiles "Python3*\python.exe") }
+    if (${env:ProgramFiles(x86)}) { $globs += (Join-Path ${env:ProgramFiles(x86)} "Python3*\python.exe") }
+    if ($env:SystemDrive) { $globs += (Join-Path ($env:SystemDrive + "\") "Python3*\python.exe") }
     foreach ($g in $globs) {
         foreach ($h in (Get-ChildItem -Path $g -ErrorAction SilentlyContinue | Sort-Object FullName -Descending)) {
             if (Test-Candidate $h.FullName $machineOnly) { return $h.FullName }

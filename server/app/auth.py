@@ -155,7 +155,7 @@ def reset_limiter() -> None:
 
 
 async def fail_delay(extra: float = 0.0) -> None:
-    await asyncio.sleep(1.5 + min(extra, MAX_HOLD - 1.5))  # total hold <= MAX_HOLD
+    await asyncio.sleep(min(1.5 + extra, MAX_HOLD))  # total hold <= MAX_HOLD
 
 
 _login_sem: "dict[asyncio.AbstractEventLoop, asyncio.Semaphore]" = {}
@@ -171,7 +171,7 @@ def _sem() -> asyncio.Semaphore:
     return s
 
 
-MAX_HOLD = 3.0
+MAX_HOLD = 1.5  # serialization already rate-limits; keep owner wait short
 _inflight: set[str] = set()
 BUSY_MESSAGE = "Đang xử lý lần đăng nhập trước, thử lại sau giây lát"
 

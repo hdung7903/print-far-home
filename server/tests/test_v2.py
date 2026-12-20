@@ -455,3 +455,17 @@ def test_pool_killed_on_shutdown(monkeypatch):
         pass
     assert called and pdfwork._pool is None
     assert not [p for p in multiprocessing.active_children() if "Spawn" in p.name or "Process" in p.name]
+
+
+def test_untrusted_proxy_detected():
+    from app import hubchecks, proxycheck
+    proxycheck.untrusted_proxy = None
+    # trusted case: client already rewritten to the forwarded address
+    proxycheck.observe({"headers": [(b"x-forwarded-for", b"203.0.113.9")], "client": ("203.0.113.9", 1)})
+    assert proxycheck.untrusted_proxy is None
+    # untrusted proxy: header present, client is the proxy itself
+    proxycheck.observe({"headers": [(b"x-forwarded-for", b"203.0.113.9")], "client": ("172.18.0.2", 1)})
+    assert proxycheck.untrusted_proxy["peer"] == "172.18.0.2"
+    checks = {c["id"]: c for c in hubchecks.run()}
+    assert checks["proxy_headers"]["status"] == "warn" and "172.18.0.2" in checks["proxy_headers"]["fix"]
+    proxycheck.untrusted_proxy = None
