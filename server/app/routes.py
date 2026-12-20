@@ -41,6 +41,8 @@ async def login(body: LoginBody, request: Request, response: Response):
         raise HTTPException(429, auth.LOCK_MESSAGE.format(m=auth.lock_minutes(ip)))
     try:
         ok = await asyncio.wait_for(auth.attempt_login(ip, body.password), 20)
+    except auth.LoginBusy:
+        raise HTTPException(429, auth.BUSY_MESSAGE)
     except asyncio.TimeoutError:
         raise HTTPException(429, "Máy chủ đang bận, thử lại sau")
     if not ok:
@@ -220,10 +222,11 @@ async def create_upload(file: UploadFile = File(...), single_page_sheets: str = 
     tmp = config.TMP_DIR / f"{upload_id}{ext}"
     out = uploads.pdf_path(upload_id)
     try:
-        await convert.save_upload(file, tmp)
+        in_size = await convert.save_upload(file, tmp)
+        uploads.make_room(in_size)  # enforce the cap before spending CPU on conversion
         await convert.to_pdf(tmp, ext, out, spp)
         pages, orient = await convert.run_pdf(pdfwork.w_inspect, str(out))
-        uploads.make_room(out.stat().st_size)
+        uploads.make_room(out.stat().st_size)  # real size of the converted PDF
     except BaseException:
         out.unlink(missing_ok=True)
         raise
@@ -415,7 +418,8 @@ async def create_job(body: JobBody):
     job_id = uuid.uuid4().hex[:16]
     out = config.JOBS_DIR / f"{job_id}.pdf"
     try:
-        pages = await convert.run_pdf(pdfwork.w_build, up["file_path"], str(out), opts)
+        with uploads.in_use(body.upload_id):
+            pages = await convert.run_pdf(pdfwork.w_build, up["file_path"], str(out), opts)
     except BaseException:
         out.unlink(missing_ok=True)
         raise

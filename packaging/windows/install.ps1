@@ -126,23 +126,48 @@ function Test-Python($exe) {
     } catch { return $false }
 }
 
-# Only well-known locations, never a recursive search; every candidate must pass Test-Python.
-function Find-Python {
+# True when $p (file or dir) lies under the installing user's profile (unreadable by the service account).
+function Test-UnderUserProfile([string]$p) {
+    if (-not $p) { return $true }
+    try { $full = (Resolve-Path -LiteralPath $p -ErrorAction Stop).ProviderPath } catch { $full = $p }
+    foreach ($root in @($env:USERPROFILE, $env:LOCALAPPDATA, $env:APPDATA)) {
+        if (-not $root) { continue }
+        $r = $root.TrimEnd('\') + '\'
+        if (($full.TrimEnd('\') + '\').StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
+# Candidate acceptable? In machine-only mode the exe AND its base prefix must be outside every user profile.
+function Test-Candidate($exe, [bool]$machineOnly) {
+    if (-not (Test-Python $exe)) { return $false }
+    if (-not $machineOnly) { return $true }
+    if (Test-UnderUserProfile $exe) { return $false }
+    try {
+        $bp = (& $exe -c "import sys; print(sys.base_prefix)" 2>$null | Select-Object -First 1)
+        if ($LASTEXITCODE -ne 0 -or -not $bp) { return $false }
+        if (Test-UnderUserProfile $bp) { return $false }
+    } catch { return $false }
+    return $true
+}
+
+# Only well-known locations, never a recursive search; every candidate must pass Test-Candidate.
+function Find-Python([bool]$machineOnly = $false) {
     $py = Get-Command py -ErrorAction SilentlyContinue
     if ($py -and $py.Source -notmatch "WindowsApps") {
         try {
             $exe = (& $py.Source -3 -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1)
-            if ($LASTEXITCODE -eq 0 -and $exe -and (Test-Path $exe) -and (Test-Python $exe)) { return $exe }
+            if ($LASTEXITCODE -eq 0 -and $exe -and (Test-Path $exe) -and (Test-Candidate $exe $machineOnly)) { return $exe }
         } catch { }
     }
     $cmd = Get-Command python -ErrorAction SilentlyContinue
-    if ($cmd -and $cmd.Source -notmatch "WindowsApps" -and (Test-Python $cmd.Source)) { return $cmd.Source }
+    if ($cmd -and $cmd.Source -notmatch "WindowsApps" -and (Test-Candidate $cmd.Source $machineOnly)) { return $cmd.Source }
     $globs = @()
-    if ($env:LOCALAPPDATA) { $globs += (Join-Path $env:LOCALAPPDATA "Programs\Python\Python3*\python.exe") }
+    if ((-not $machineOnly) -and $env:LOCALAPPDATA) { $globs += (Join-Path $env:LOCALAPPDATA "Programs\Python\Python3*\python.exe") }
     if ($env:ProgramFiles) { $globs += (Join-Path $env:ProgramFiles "Python3*\python.exe") }
     foreach ($g in $globs) {
         foreach ($h in (Get-ChildItem -Path $g -ErrorAction SilentlyContinue | Sort-Object FullName -Descending)) {
-            if (Test-Python $h.FullName) { return $h.FullName }
+            if (Test-Candidate $h.FullName $machineOnly) { return $h.FullName }
         }
     }
     return $null
@@ -169,11 +194,11 @@ function Find-Soffice {
 # winget returns non-zero when the package is already installed / nothing to upgrade: not an error.
 $wingetOk = @(0, -1978335189, -1978335188, -1978335135)  # 0x8A15002B already installed; 0x8A15002C, 0x8A150061 no applicable upgrade
 $script:wingetLast = 0
-function Install-Winget($id) {
+function Install-Winget($id, [string[]]$extra = @()) {
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
         throw "Khong co winget (App Installer). Cai '$id' thu cong roi chay lai."
     }
-    winget install -e --id $id --accept-package-agreements --accept-source-agreements
+    winget install -e --id $id @extra --accept-package-agreements --accept-source-agreements
     $script:wingetLast = $LASTEXITCODE
     if ($script:wingetLast -ne 0 -and $wingetOk -notcontains $script:wingetLast) {
         Write-Warning "winget cai $id tra ve ma $($script:wingetLast) - van thu tim lai ban da cai"
@@ -188,12 +213,25 @@ function Invoke-Checked([string]$what, [scriptblock]$cmd) {
 
 # ---------- prerequisites ----------
 Refresh-Path
-$py = Find-Python
+$machineOnly = (-not $RunAsCurrentUser)
+$py = Find-Python $machineOnly
 if (-not $py) {
-    Write-Host "==> Cai Python 3.12 bang winget"
-    Install-Winget "Python.Python.3.12"
-    $py = Find-Python
-    if (-not $py) { throw "Khong tim thay Python >= 3.9 (co venv/ensurepip) sau khi cai (ma winget $($script:wingetLast)). Mo lai PowerShell va chay lai." }
+    if ($machineOnly) {
+        Write-Host "==> Cai Python 3.12 machine-wide bang winget (pfh-svc can Python doc duoc, khong nam trong profile user)"
+        Install-Winget "Python.Python.3.12" @("--scope", "machine")
+    } else {
+        Write-Host "==> Cai Python 3.12 bang winget"
+        Install-Winget "Python.Python.3.12"
+    }
+    $py = Find-Python $machineOnly
+    if (-not $py) {
+        if ($machineOnly) {
+            throw ("Khong tim thay Python >= 3.9 cai cho toan may (ngoai profile nguoi dung; ma winget $($script:wingetLast)). " +
+                "Tai Python tu python.org va cai voi tuy chon 'Install for all users' (vao Program Files), roi mo lai PowerShell va chay lai; " +
+                "hoac dung -RunAsCurrentUser (kem an toan hon).")
+        }
+        throw "Khong tim thay Python >= 3.9 (co venv/ensurepip) sau khi cai (ma winget $($script:wingetLast)). Mo lai PowerShell va chay lai."
+    }
 }
 Write-Host "==> Python: $py"
 
@@ -276,6 +314,17 @@ Copy-Tree (Join-Path $root "dist\agent") (Join-Path $appDir "dist\agent")
 Write-Host "==> Tao venv va cai thu vien Python"
 $vpy = Join-Path $venv "Scripts\python.exe"
 if (-not (Test-Path $vpy)) { Invoke-Checked "Tao venv" { & $py -m venv $venv } }
+if (-not $RunAsCurrentUser) {
+    # The venv redirects to its base interpreter: pfh-svc must be able to read it (not under a user profile).
+    $cfg = Join-Path $venv "pyvenv.cfg"
+    $homeLine = $null
+    if (Test-Path $cfg) { $homeLine = Get-Content -Path $cfg | Where-Object { $_ -match '^\s*home\s*=' } | Select-Object -First 1 }
+    if (-not $homeLine) { throw "Khong doc duoc 'home =' trong $cfg." }
+    $venvHome = ($homeLine -replace '^\s*home\s*=\s*', '').Trim()
+    if (Test-UnderUserProfile $venvHome) {
+        throw "Venv tro toi Python trong profile nguoi dung ($venvHome) - $svcName khong doc duoc. Xoa $venv roi chay lai (se dung Python machine-wide), hoac dung -RunAsCurrentUser."
+    }
+}
 Invoke-Checked "pip upgrade" { & $vpy -m pip install --quiet --upgrade pip }
 Invoke-Checked "pip cai server requirements" { & $vpy -m pip install --quiet --upgrade -r (Join-Path $appDir "server\requirements.txt") }
 Invoke-Checked "pip cai agent" { & $vpy -m pip install --quiet --upgrade (Join-Path $appDir "agent") pywin32 }
@@ -390,7 +439,7 @@ Start-ScheduledTask -TaskName $taskName
 # ---------- self-check ----------
 Write-Host "==> Cho hub khoi dong (http://127.0.0.1:$portV/healthz)"
 $ok = $false
-for ($i = 0; $i -lt 40; $i++) {
+for ($i = 0; $i -lt 60; $i++) {
     try {
         $r = Invoke-WebRequest -Uri "http://127.0.0.1:$portV/healthz" -UseBasicParsing -TimeoutSec 2
         if ($r.StatusCode -eq 200) { $ok = $true; break }
@@ -398,8 +447,18 @@ for ($i = 0; $i -lt 40; $i++) {
     Start-Sleep -Seconds 1
 }
 if ($ok) { Write-Host "==> Hub dang chay." } else {
-    Write-Warning "Hub chua phan hoi /healthz. Xem log: $logDir\pfh.log"
-    if (Test-Path "$logDir\pfh.log") { Get-Content "$logDir\pfh.log" -Tail 20 }
+    Write-Host "[LOI] Hub khong phan hoi /healthz sau 60 giay." -ForegroundColor Red
+    if (Test-Path "$logDir\pfh.log") {
+        Write-Host "--- 30 dong cuoi cua $logDir\pfh.log ---"
+        Get-Content "$logDir\pfh.log" -Tail 30
+    } else { Write-Host "(chua co $logDir\pfh.log - wrapper co the chua chay)" }
+    try {
+        $ti = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction Stop
+        Write-Host ("Task '$taskName' LastTaskResult = {0} (0x{1:X8})" -f $ti.LastTaskResult, ([uint32]$ti.LastTaskResult))
+    } catch { Write-Host "(khong doc duoc Get-ScheduledTaskInfo: $($_.Exception.Message))" }
+    Write-Host "Goi y: kiem tra $svcName co quyen 'Log on as a batch job' (secpol.msc > Local Policies > User Rights Assignment; GPO co the chan)"
+    Write-Host "       va Python phai cai cho toan may (Program Files, 'Install for all users'), khong nam trong profile cua admin."
+    exit 1
 }
 
 Write-Host ""

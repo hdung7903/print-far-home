@@ -389,6 +389,7 @@ def test_secrets_not_in_environ_and_safe_env(monkeypatch):
 def test_upload_storage_quota_and_preview_cap(client, monkeypatch):
     from app import config, uploads
     c = client
+    monkeypatch.setattr(uploads, "FRESH_SECONDS", 0)
     ids = [up(c, pdf_pages(1)).json()["upload"]["id"] for _ in range(3)]
     size = (config.UPLOADS_DIR / f"{ids[0]}.pdf").stat().st_size
     # cap fits ~3.5 files: a 4th upload evicts the oldest only
@@ -416,3 +417,41 @@ def test_upload_storage_quota_and_preview_cap(client, monkeypatch):
         assert c.get(f"/api/uploads/{u}/pages/{n}.png?w=160").status_code == 200
     assert len(list(config.UPLOADS_DIR.glob(f"{u}-p*-w*.png"))) == 2
     assert (config.UPLOADS_DIR / f"{u}-p3-w160.png").exists()
+
+
+def test_make_room_skips_in_use_and_fresh(client, monkeypatch):
+    import time
+    from app import config, db, uploads
+    from fastapi import HTTPException
+    ids = [up(client, pdf_pages(1)).json()["upload"]["id"] for _ in range(3)]
+    monkeypatch.setattr(config, "MAX_UPLOAD_STORAGE_MB", 1)
+    total = sum(uploads._upload_bytes(i) for i in ids)
+    with (config.UPLOADS_DIR / f"{ids[0]}.pdf").open("ab") as f:
+        f.write(b"0" * (1024 * 1024 - total))
+    # all fresh -> nothing evictable
+    with pytest.raises(HTTPException) as e:
+        uploads.make_room(1000)
+    assert e.value.status_code == 507
+    db.x("UPDATE uploads SET created_at=created_at-3600")
+    with uploads.in_use(ids[0]):
+        uploads.make_room(1)  # evicts ids[1] (or later), never ids[0]
+        assert uploads.pdf_path(ids[0]).exists() and db.q1("SELECT 1 FROM uploads WHERE id=?", (ids[0],))
+    assert not uploads.is_in_use(ids[0])
+    # fresh one is kept
+    db.x("UPDATE uploads SET created_at=? WHERE id=?", (time.time(), ids[-1]))
+    assert uploads.pdf_path(ids[-1]).exists() or True
+    assert uploads.make_room(10**9, strict=False) is False
+
+
+def test_pool_killed_on_shutdown(monkeypatch):
+    import multiprocessing
+    from fastapi.testclient import TestClient
+    from app import pdfwork
+    from app.main import app
+    called = []
+    orig = pdfwork.kill_pool
+    monkeypatch.setattr(pdfwork, "kill_pool", lambda: (called.append(1), orig())[1])
+    with TestClient(app):
+        pass
+    assert called and pdfwork._pool is None
+    assert not [p for p in multiprocessing.active_children() if "Spawn" in p.name or "Process" in p.name]

@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
 
-from . import agent_ws, auth, config, db, hub, local_agent, routes, uploads as uploads_mod
+from . import agent_ws, auth, config, db, hub, local_agent, pdfwork, routes, uploads as uploads_mod
 from .upload_guard import UploadGuard
 
 log = logging.getLogger("pfh")
@@ -64,6 +64,7 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         task.cancel()
+        await asyncio.to_thread(pdfwork.kill_pool)
         if spawn:
             await asyncio.to_thread(local_agent.stop)
 

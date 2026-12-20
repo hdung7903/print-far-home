@@ -155,7 +155,7 @@ def reset_limiter() -> None:
 
 
 async def fail_delay(extra: float = 0.0) -> None:
-    await asyncio.sleep(1.5 + extra)
+    await asyncio.sleep(1.5 + min(extra, MAX_HOLD - 1.5))  # total hold <= MAX_HOLD
 
 
 _login_sem: "dict[asyncio.AbstractEventLoop, asyncio.Semaphore]" = {}
@@ -171,15 +171,31 @@ def _sem() -> asyncio.Semaphore:
     return s
 
 
+MAX_HOLD = 3.0
+_inflight: set[str] = set()
+BUSY_MESSAGE = "Đang xử lý lần đăng nhập trước, thử lại sau giây lát"
+
+
+class LoginBusy(Exception):
+    pass
+
+
 async def attempt_login(ip: str, pw: str) -> bool:
-    """Failed attempts are serialized: the semaphore is held through the failure delay, so N parallel
-    guesses take >= (N-1) * delay. A correct password waits its turn, then releases immediately."""
-    async with _sem():
-        if check_password(pw):
-            return True
-        record_failure(ip)
-        await fail_delay(extra_delay(ip))
-        return False
+    """One in-flight evaluation per client key (extra concurrent attempts raise LoginBusy without
+    checking the password). Failed attempts are serialized globally; the semaphore is held through a
+    failure delay capped at MAX_HOLD. A correct password waits its turn, then releases immediately."""
+    if ip in _inflight:
+        raise LoginBusy()
+    _inflight.add(ip)
+    try:
+        async with _sem():
+            if check_password(pw):
+                return True
+            record_failure(ip)
+            await fail_delay(extra_delay(ip))
+            return False
+    finally:
+        _inflight.discard(ip)
 
 
 def bearer(headers) -> str | None:

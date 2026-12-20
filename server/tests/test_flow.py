@@ -590,9 +590,16 @@ def test_failed_logins_serialized_and_correct_password_wins(monkeypatch):
             assert all(r.status_code in (401, 429) for r in rs)
             assert el >= (sum(r.status_code == 401 for r in rs) - 1) * 0.05
             auth.reset_limiter()
-            rs = await asyncio.gather(*([c.post("/api/login", json={"password": "bad"}) for _ in range(5)]
-                                        + [c.post("/api/login", json={"password": "secret-pass-123"})]))
+            tr2 = httpx.ASGITransport(app=app, client=("203.0.113.10", 1))
+            async with httpx.AsyncClient(transport=tr2, base_url="https://testserver") as c2:
+                rs = await asyncio.gather(*([c.post("/api/login", json={"password": "bad"}) for _ in range(5)]
+                                            + [c2.post("/api/login", json={"password": "secret-pass-123"})]))
             assert rs[-1].status_code == 200
+            # same key: only one in-flight evaluation, the rest get an immediate 429
+            auth.reset_limiter()
+            rs = await asyncio.gather(*[c.post("/api/login", json={"password": "bad"}) for _ in range(6)])
+            assert sorted(r.status_code for r in rs) == [401] + [429] * 5
+            assert auth.BUSY_MESSAGE in [r.json()["detail"] for r in rs if r.status_code == 429]
     asyncio.run(go())
     auth.reset_limiter()
 
@@ -610,12 +617,42 @@ def test_private_key_failures_serialized(monkeypatch):
     monkeypatch.setattr(auth, "fail_delay", delay)
 
     async def go():
-        tr = httpx.ASGITransport(app=app, client=("10.0.0.7", 1))
-        async with httpx.AsyncClient(transport=tr, base_url="https://testserver") as c:
-            n = 8
+        n = 8
+        cs = [httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=(f"10.0.0.{7 + i}", 1)),
+                                base_url="https://testserver") for i in range(n)]
+        try:
             t = time.monotonic()
-            rs = await asyncio.gather(*[c.post("/api/login", json={"password": "bad"}) for _ in range(n)])
+            rs = await asyncio.gather(*[c.post("/api/login", json={"password": "bad"}) for c in cs])
             assert all(r.status_code == 401 for r in rs)  # private key never hard-locked
             assert time.monotonic() - t >= (n - 1) * 0.05
+        finally:
+            for c in cs:
+                await c.aclose()
+    asyncio.run(go())
+    auth.reset_limiter()
+
+
+def test_flooding_key_does_not_starve_owner(monkeypatch):
+    import asyncio
+    import time
+    import httpx
+    from app import auth
+    auth.reset_limiter()
+
+    async def delay(extra=0.0):
+        await asyncio.sleep(0.2)
+    monkeypatch.setattr(auth, "fail_delay", delay)
+
+    async def go():
+        mk = lambda ip: httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=(ip, 1)),
+                                          base_url="https://testserver")
+        async with mk("10.0.0.50") as atk, mk("10.0.0.51") as owner:
+            flood = [asyncio.create_task(atk.post("/api/login", json={"password": "bad"})) for _ in range(40)]
+            await asyncio.sleep(0.05)
+            t = time.monotonic()
+            r = await owner.post("/api/login", json={"password": "secret-pass-123"})
+            assert r.status_code == 200 and time.monotonic() - t < 1.0
+            rs = await asyncio.gather(*flood)
+            assert sum(x.status_code == 401 for x in rs) == 1 and sum(x.status_code == 429 for x in rs) == 39
     asyncio.run(go())
     auth.reset_limiter()
