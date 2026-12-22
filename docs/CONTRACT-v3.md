@@ -158,3 +158,53 @@ Khởi động: `GET /api/whoami`.
 - `admin_access` (hubchecks): `ok` nếu có ít nhất một URL quản trị; `warn` nếu không còn URL nào (ADMIN_PORT=0 và không có tailnet).
 - `ADMIN_PORT == PORT`: bỏ listener quản trị riêng (log cảnh báo). Bind lỗi ở listener phụ chỉ log; ở listener chính thì thoát.
   Tín hiệu SIGINT/SIGTERM (Windows: SIGINT/SIGBREAK) do `__main__` xử lý chung cho mọi server; Ctrl+C lần hai ép thoát.
+
+## 8. Ghép nối máy in mới bằng mã (pairing)
+
+Mục tiêu: thêm máy cắm máy in mà KHÔNG phải chép token bí mật. Lệnh cài không chứa bí mật (gửi cho ai cũng được);
+máy mới hiện **mã ghép nối**; chủ máy nhập mã đó trong trang quản trị để duyệt. Cách cũ (lệnh có token) vẫn giữ.
+
+### Luồng
+1. Admin mở **Thiết bị → Thêm máy → Ghép nối bằng mã**, chọn kết nối (Tailscale / tên miền) và lấy lệnh cài không token
+   (`GET /api/agents/pair-command?via=`).
+2. Chạy lệnh trên máy mới. Installer cài agent, thấy `PFH_TOKEN` trống → chạy `pfh-agent pair` (foreground, không cần nhập gì):
+   gửi `POST /api/agent/pair`, in mã thật to ra terminal, long-poll chờ duyệt.
+   Đã cài rồi muốn ghép lại: `sudo pfh-agent pair` (Linux/macOS) / `pfh-agent pair` trong PowerShell admin (Windows).
+3. Admin thấy máy trong danh sách **Máy đang chờ ghép nối** (hostname, HĐH, IP, thời gian — KHÔNG hiện mã),
+   nhập mã nhìn thấy trên máy mới (+ tên tuỳ chọn) → `POST /api/agents/pair/approve`. Bắt buộc gõ mã: buộc chủ máy
+   đối chiếu đúng máy, kẻ lạ có tạo yêu cầu trùng hostname cũng không được duyệt nhầm.
+4. Agent nhận token (một lần duy nhất), ghi vào file cấu hình như installer vẫn làm với PFH_TOKEN, thoát 0; installer khởi động service.
+
+### Hub (yêu cầu chờ lưu trong bộ nhớ, khởi động lại hub là huỷ)
+```
+POST /api/agent/pair            (không đăng nhập, mọi kênh; body ≤ 64 KB như mọi /api)
+  body {"hostname": str≤100, "os": str≤20, "version": str≤40}
+  → 200 {"pair_id": str, "poll_secret": str, "code": "XXXX-XXXX", "expires_in": 600}
+  Mã: 8 ký tự từ bảng 23456789ABCDEFGHJKMNPQRSTUVWXYZ (không 0/O/1/I/L). Chỉ lưu sha256(poll_secret).
+  Giới hạn: tối đa 3 yêu cầu chờ mỗi IP (scope client sau proxy headers), 30 toàn cục → 429 "Quá nhiều yêu cầu ghép nối, thử lại sau".
+  Hết hạn sau 10 phút.
+
+GET /api/agent/pair/{pair_id}   Authorization: Bearer <poll_secret>   (long-poll tối đa 25 s)
+  → 200 {"status": "pending"}
+  → 200 {"status": "approved", "agent_id": str, "token": str}   (trả một lần, sau đó xoá yêu cầu)
+  → 410 {"detail": "Yêu cầu ghép nối đã bị từ chối hoặc hết hạn"}   (cả khi sai secret / không tồn tại)
+
+GET /api/agents/pairing (admin) → [{"pair_id","hostname","os","version","ip","created_at","expires_at"}]
+POST /api/agents/pair/approve (admin) {"code": str, "name": str?}
+  So mã không phân biệt hoa thường, bỏ dấu cách/gạch. Sai/hết hạn → 404 "Mã không đúng hoặc đã hết hạn".
+  Đúng → tạo agent (name mặc định = hostname, cắt 60), sinh token, đánh dấu approved → 200 {"agent": Agent}.
+DELETE /api/agents/pairing/{pair_id} (admin) → từ chối, {"ok": true}
+GET /api/agents/pair-command?via=public|tailscale (admin, via trống = auto như POST /api/agents)
+  → {"via", "server_url", "install": {"linux": "...", "windows": "..."}, "repair": {"linux": "sudo pfh-agent pair", "windows": "..."}}
+  linux:   curl -fsSL {u}/agent/install.sh | sudo[ PFH_ALLOW_HTTP=1] PFH_SERVER={u} PFH_SHA256={h} sh
+  windows: $env:PFH_SERVER='{u}'; $env:PFH_SHA256='{h}'; irm {u}/agent/install.ps1 | iex
+```
+Đường dẫn `/api/agents/...` là admin-only (404 ở kênh print). `/api/agent/pair*` không cần cookie.
+
+### Agent
+- Subcommand `pfh-agent pair [--server URL] [--name NAME]`: server lấy từ `--server`, `PFH_SERVER` hoặc file cấu hình.
+  In khung mã ghép nối tiếng Việt kèm hướng dẫn; poll tới khi approved / 410 / hết 10 phút; lỗi mạng thì thử lại có backoff.
+  Ghi token vào nơi agent đọc cấu hình (Linux `/etc/pfh-agent.env`, macOS/Windows theo installer hiện tại), quyền file như cũ.
+  Mã thoát: 0 thành công, 2 bị từ chối/hết hạn, 1 lỗi khác.
+- install.sh / install.ps1: `PFH_TOKEN` trống → chạy pair trước khi bật service; thất bại → in hướng dẫn chạy lại
+  `pfh-agent pair` rồi khởi động service, không để service chạy không token.

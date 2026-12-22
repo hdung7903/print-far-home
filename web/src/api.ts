@@ -1,4 +1,4 @@
-import type { Agent, CreateAgentResult, InstallTargets, Job, Me, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
+import type { Agent, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairingRequest, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
 
 type UnauthHandler = () => void;
 let onUnauth: UnauthHandler = () => {};
@@ -46,6 +46,11 @@ export const api = {
   agents: () => request<Agent[]>("/api/agents"),
   createAgent: (name: string, via?: Via) => request<CreateAgentResult>("/api/agents", json({ name, via })),
   installTargets: () => request<InstallTargets>("/api/agents/install-targets"),
+  pairing: () => request<PairingRequest[]>("/api/agents/pairing"),
+  pairCommand: (via?: Via) => request<PairCommand>(`/api/agents/pair-command${via ? `?via=${via}` : ""}`),
+  approvePairing: (code: string, name?: string) =>
+    request<{ agent: Agent }>("/api/agents/pair/approve", json({ code, name: name || undefined })),
+  rejectPairing: (id: string) => request<{ ok: boolean }>(`/api/agents/pairing/${encodeURIComponent(id)}`, { method: "DELETE" }),
   deleteAgent: (id: string) => request<{ ok: boolean }>(`/api/agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
   printers: () => request<Printer[]>("/api/printers"),
   testPrint: (agent_id: string, printer_id: string) =>

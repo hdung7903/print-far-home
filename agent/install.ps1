@@ -1,7 +1,8 @@
 # Print Far Home agent installer for Windows.
 # Usage (PowerShell):  $env:PFH_SERVER="https://print.example.com"; $env:PFH_TOKEN="xxxx"; irm $env:PFH_SERVER/agent/install.ps1 | iex
+# PFH_TOKEN co the de trong: installer se chay "pfh-agent pair" (ghep noi bang ma) truoc khi bat task.
 $ErrorActionPreference = "Stop"
-if (-not $env:PFH_SERVER -or -not $env:PFH_TOKEN) { throw "Thieu PFH_SERVER / PFH_TOKEN" }
+if (-not $env:PFH_SERVER) { throw "Thieu PFH_SERVER" }
 $server = $env:PFH_SERVER.TrimEnd("/")
 
 function Refresh-Path {
@@ -100,10 +101,18 @@ if ($env:PFH_SHA256) {
 if ($LASTEXITCODE -ne 0) { Remove-Item $pkg -ErrorAction SilentlyContinue; throw "pip cai agent that bai (ma $LASTEXITCODE)" }
 Remove-Item $pkg -ErrorAction SilentlyContinue
 
-$cfg = @{ server = $server; token = $env:PFH_TOKEN; only_brother = $true }
-if ($sumatra) { $cfg.sumatra = $sumatra }
 $cfgPath = Join-Path $env:APPDATA "pfh-agent.json"
+$token = $env:PFH_TOKEN
+if (-not $token -and (Test-Path $cfgPath)) {
+    # Chay lai khong kem token: giu token cu trong file cau hinh.
+    try { $old = Get-Content -Raw -Path $cfgPath | ConvertFrom-Json; if ($old.token) { $token = [string]$old.token } } catch { }
+}
+$cfg = @{ server = $server; token = $(if ($token) { $token } else { "" }); only_brother = $true }
+if ($sumatra) { $cfg.sumatra = $sumatra }
 $cfg | ConvertTo-Json | Set-Content -Path $cfgPath -Encoding UTF8
+# Chi nguoi dung hien tai, SYSTEM va Administrators duoc doc file chua token.
+$me = "$env:USERDOMAIN\$env:USERNAME"
+& icacls $cfgPath /inheritance:r /grant:r "${me}:(F)" "SYSTEM:(F)" "Administrators:(F)" 2>&1 | Out-Null
 Write-Host "==> Ghi cau hinh: $cfgPath"
 
 $taskName = "PrintFarHome Agent"
@@ -126,6 +135,19 @@ try {
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
     Register-ScheduledTask -TaskName $taskName -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user) `
         -Settings $settings -Description "Print Far Home agent" | Out-Null
+}
+
+# Khong bao gio bat agent khi chua co token: ghep noi bang ma truoc.
+if (-not $token) {
+    Write-Host "==> Chua co token: ghep noi bang ma"
+    $pfh = Join-Path $dir "Scripts\pfh-agent.exe"
+    & $pfh pair --server $server --config $cfgPath --no-service
+    if ($LASTEXITCODE -ne 0) {
+        Disable-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Out-Null
+        Write-Warning "Ghep noi chua thanh cong; agent CHUA duoc bat."
+        Write-Host "Chay lai (PowerShell): & `"$pfh`" pair --config `"$cfgPath`""
+        throw "Ghep noi that bai (ma $LASTEXITCODE)"
+    }
 }
 Start-ScheduledTask -TaskName $taskName
 Write-Host "==> Xong. Agent dang chay (task '$taskName')."

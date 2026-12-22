@@ -18,6 +18,10 @@ def make_backend(cfg):
 
 
 def main(argv=None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "pair":
+        from .pair import run_pair
+        return run_pair(args[1:])
     logging.basicConfig(
         stream=sys.stderr, level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",

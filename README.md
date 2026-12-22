@@ -91,6 +91,13 @@ Vào web, mở **Máy in & thiết bị**, bấm **Thêm máy tính** rồi copy
 | macOS | Dùng chung `install.sh` (chạy bằng launchd). Thêm máy Brother trong System Settings, agent sẽ tự thấy |
 | Docker (Linux / Raspberry Pi) | `docker build -t pfh-agent agent/` rồi chạy lệnh Docker hiện trên web |
 
+### Ghép nối bằng mã (không cần chép token)
+
+Trong **Thêm máy tính**, chọn **Ghép nối bằng mã (khuyên dùng)**: web đưa lệnh cài **không chứa bí mật** (gửi cho ai cũng được).
+Chạy lệnh trên máy mới, agent in ra một **mã ghép nối** dạng `XXXX-XXXX` rồi chờ. Bạn nhập mã đó trên web (hoặc bấm **Nhập mã** ở thẻ
+**Máy đang chờ ghép nối**) để duyệt; agent tự nhận token và khởi động. Yêu cầu hết hạn sau 10 phút, mỗi IP tối đa 3 yêu cầu chờ.
+Đã cài rồi muốn ghép lại: `sudo pfh-agent pair` (Linux/macOS) hoặc `pfh-agent pair` trong PowerShell (Windows). Cách dùng token cũ vẫn hoạt động.
+
 ## Driver Brother
 
 | Loại máy | Driver tự chọn |

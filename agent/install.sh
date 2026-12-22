@@ -1,10 +1,11 @@
 #!/bin/sh
 # Print Far Home agent installer (Linux as root / macOS as user).
 # Usage: PFH_SERVER=https://print.example.com PFH_TOKEN=xxxx PFH_SHA256=<hash> sh install.sh
+# PFH_TOKEN có thể để trống: installer sẽ chạy `pfh-agent pair` (ghép nối bằng mã) trước khi bật dịch vụ.
 set -eu
 
 : "${PFH_SERVER:?Thiếu PFH_SERVER}"
-: "${PFH_TOKEN:?Thiếu PFH_TOKEN}"
+PFH_TOKEN=${PFH_TOKEN:-}
 PFH_SERVER=${PFH_SERVER%/}
 PKG_URL="$PFH_SERVER/agent/pfh_agent.tar.gz"
 
@@ -35,12 +36,18 @@ fetch_pkg
 if [ "$(uname -s)" = "Darwin" ]; then
   have python3 || { echo "Cần python3 (xcode-select --install hoặc brew install python)"; exit 1; }
   DIR="$HOME/.pfh-agent"
+  PLIST="$HOME/Library/LaunchAgents/vn.printfarhome.agent.plist"
+  # Chạy lại không kèm token: giữ token cũ trong plist.
+  if [ -z "$PFH_TOKEN" ] && [ -r "$PLIST" ]; then
+    PFH_TOKEN=$(/usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:PFH_TOKEN" "$PLIST" 2>/dev/null || true)
+  fi
   log "Tạo venv tại $DIR"
   python3 -m venv "$DIR/venv"
   "$DIR/venv/bin/pip" install --quiet --upgrade pip
   "$DIR/venv/bin/pip" install --quiet --upgrade "$PKG"
-  PLIST="$HOME/Library/LaunchAgents/vn.printfarhome.agent.plist"
   mkdir -p "$HOME/Library/LaunchAgents"
+  launchctl unload "$PLIST" 2>/dev/null || true
+  umask 077
   cat > "$PLIST" <<PLISTEOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -59,7 +66,15 @@ if [ "$(uname -s)" = "Darwin" ]; then
 </dict></plist>
 PLISTEOF
   chmod 600 "$PLIST"
-  launchctl unload "$PLIST" 2>/dev/null || true
+  umask 022
+  if [ -z "$PFH_TOKEN" ]; then
+    log "Chưa có token: ghép nối bằng mã"
+    if ! "$DIR/venv/bin/pfh-agent" pair --server "$PFH_SERVER" --no-service; then
+      echo "Ghép nối chưa thành công; dịch vụ CHƯA được bật."
+      echo "Chạy lại: $DIR/venv/bin/pfh-agent pair   rồi: launchctl load $PLIST"
+      exit 1
+    fi
+  fi
   launchctl load "$PLIST"
   log "Xong. Log: $DIR/agent.log (macOS: hãy thêm máy in Brother trong System Settings > Printers)"
   exit 0
@@ -115,7 +130,7 @@ else
   log "CẢNH BÁO: không tìm thấy nhóm quản trị CUPS, agent sẽ chạy bằng root"
 fi
 
-# On rerun keep the operator's earlier choices for these two settings.
+# On rerun keep the operator's earlier choices for these two settings (and the token, if none given).
 ONLY_BROTHER=true
 AUTO_SETUP=true
 if [ -r /etc/pfh-agent.env ]; then
@@ -123,6 +138,9 @@ if [ -r /etc/pfh-agent.env ]; then
   [ -n "$v" ] && ONLY_BROTHER=$v
   v=$(sed -n 's/^PFH_AUTO_SETUP=//p' /etc/pfh-agent.env | tail -n 1)
   [ -n "$v" ] && AUTO_SETUP=$v
+  if [ -z "$PFH_TOKEN" ]; then
+    PFH_TOKEN=$(sed -n 's/^PFH_TOKEN=//p' /etc/pfh-agent.env | tail -n 1)
+  fi
 fi
 
 log "Ghi /etc/pfh-agent.env"
@@ -158,6 +176,19 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 UNITEOF
+ln -sf /opt/pfh-agent/bin/pfh-agent /usr/local/bin/pfh-agent 2>/dev/null || true
+
+# Không bao giờ bật dịch vụ khi chưa có token: ghép nối bằng mã (foreground, không cần nhập gì).
+if [ -z "$PFH_TOKEN" ]; then
+  log "Chưa có token: ghép nối bằng mã"
+  if ! /opt/pfh-agent/bin/pfh-agent pair --server "$PFH_SERVER" --no-service; then
+    echo "Ghép nối chưa thành công; dịch vụ CHƯA được bật."
+    echo "Chạy lại:  sudo pfh-agent pair"
+    echo "Sau đó:    sudo systemctl enable --now pfh-agent"
+    exit 1
+  fi
+fi
+
 if have systemctl; then
   systemctl daemon-reload
   systemctl enable --now pfh-agent

@@ -4,10 +4,30 @@ Chương trình nhỏ chạy trên máy cắm máy in Brother (USB hoặc mạng
 kết nối ra hub qua WebSocket và in các file PDF hub gửi xuống.
 
 ## Cài đặt (lệnh thật được hiển thị trong giao diện web khi thêm agent)
-- Linux (root): `PFH_SERVER=https://hub PFH_TOKEN=... sh install.sh`  (cài cups, brlaser, ptouch + dịch vụ systemd)
+- Linux (root): `PFH_SERVER=https://hub PFH_TOKEN=... sh install.sh`  (bỏ PFH_TOKEN để ghép nối bằng mã; cài cups, brlaser, ptouch + dịch vụ systemd)
 - macOS: cùng lệnh trên, chạy bằng user thường (launchd). Thêm máy in trong System Settings trước.
 - Windows (PowerShell): `$env:PFH_SERVER=...; $env:PFH_TOKEN=...; .\install.ps1` (cài Python, SumatraPDF, Scheduled Task)
 - Docker: `docker build -t pfh-agent agent/ && docker run -d --restart=always --device /dev/bus/usb -e PFH_SERVER=... -e PFH_TOKEN=... pfh-agent`
+
+## Ghép nối bằng mã (không cần token)
+Chạy installer chỉ với `PFH_SERVER` (bỏ `PFH_TOKEN`) — lệnh này không chứa bí mật, gửi cho ai cũng được:
+
+    curl -fsSL https://hub/agent/install.sh | sudo PFH_SERVER=https://hub PFH_SHA256=<hash> sh
+
+Installer cài xong sẽ chạy `pfh-agent pair`: máy hiện khung **Mã ghép nối: XXXX-XXXX**. Trên trang quản trị vào
+**Thiết bị → Máy đang chờ ghép nối**, chọn máy và nhập mã (có hiệu lực 10 phút). Agent nhận token, ghi vào
+cấu hình rồi installer mới bật dịch vụ. Nếu ghép nối lỗi, dịch vụ không được bật; chạy lại lệnh dưới.
+
+Ghép nối thủ công / ghép lại: `sudo pfh-agent pair [--server URL] [--name TÊN]` (Windows: chạy
+`%LOCALAPPDATA%\pfh-agent\Scripts\pfh-agent.exe pair` trong PowerShell). Server lấy từ `--server`, `PFH_SERVER`
+hoặc cấu hình hiện có; chấp nhận cả `http://` (mạng Tailscale/LAN). Token được ghi (quyền 600) vào:
+- Linux: `/etc/pfh-agent.env` (khoá `PFH_TOKEN`, đổi bằng `--env-file`/`PFH_ENV_FILE`)
+- macOS: `~/Library/LaunchAgents/vn.printfarhome.agent.plist` (`EnvironmentVariables.PFH_TOKEN`)
+- Windows: `%APPDATA%\pfh-agent.json` (khoá `token`, ACL chỉ user hiện tại/SYSTEM/Administrators)
+- hoặc file JSON chỉ định bằng `--config`/`PFH_CONFIG` trên mọi hệ điều hành.
+
+Các khoá khác trong file được giữ nguyên. Mã thoát: 0 thành công, 2 bị từ chối/hết hạn, 1 lỗi khác (mạng lỗi
+được tự thử lại). Khi chạy tay, `pair` tự khởi động lại dịch vụ đã cài (`--no-service` để tắt).
 
 ## Chạy thủ công
     pip install ./agent

@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import agent_ws, auth, channel, config, convert, db, hub, hubchecks, pdfprep, pdfwork, uploads
+from . import agent_ws, auth, channel, config, convert, db, hub, hubchecks, pairing, pdfprep, pdfwork, uploads
 
 log = logging.getLogger("pfh.routes")
 router = APIRouter()
@@ -224,6 +224,76 @@ async def create_agent(body: AgentBody):
     }
     return {"agent": agent_dict(db.agent_by_id(agent_id)), "token": token, "install": install,
             "via": "tailscale" if tailnet else "public", "server_url": u}
+
+
+# ---------------------------------------------------------------- pairing (docs/CONTRACT-v3.md s.8)
+
+class PairBody(BaseModel):
+    hostname: str = ""
+    os: str = ""
+    version: str = ""
+
+
+class ApproveBody(BaseModel):
+    code: str
+    name: str | None = None
+
+
+@router.post("/api/agent/pair")
+async def agent_pair(body: PairBody, request: Request):
+    ip = request.client.host if request.client else ""
+    try:
+        return pairing.create(body.hostname.strip()[:100], body.os.strip()[:20], body.version.strip()[:40], ip)
+    except pairing.LimitError:
+        raise HTTPException(429, "Quá nhiều yêu cầu ghép nối, thử lại sau")
+
+
+@router.get("/api/agent/pair/{pair_id}")
+async def agent_pair_poll(pair_id: str, request: Request, wait: float = pairing.LONG_POLL):
+    h = request.headers.get("authorization", "")
+    secret = h[7:].strip() if h.lower().startswith("bearer ") else ""
+    res = await pairing.poll(pair_id, secret, min(max(wait, 0.0), pairing.LONG_POLL))
+    if res is None:
+        raise HTTPException(410, "Yêu cầu ghép nối đã bị từ chối hoặc hết hạn")
+    return res
+
+
+@admin_only.get("/api/agents/pairing")
+def list_pairing():
+    return pairing.list_pending()
+
+
+@admin_only.post("/api/agents/pair/approve")
+def approve_pairing(body: ApproveBody):
+    r = pairing.find_by_code(body.code)
+    if not r:
+        raise HTTPException(404, "Mã không đúng hoặc đã hết hạn")
+    name = (body.name or "").strip()[:60] or r["hostname"].strip()[:60] or "Máy in mới"
+    token = secrets.token_urlsafe(32)
+    agent_id = uuid.uuid4().hex[:12]
+    if not pairing.approve(r["pair_id"], agent_id, token):
+        raise HTTPException(404, "Mã không đúng hoặc đã hết hạn")
+    db.x("INSERT INTO agents(id,name,token_sha256,hostname,os,version,created_at) VALUES(?,?,?,?,?,?,?)",
+         (agent_id, name, db.sha(token), r["hostname"], r["os"], r["version"], time.time()))
+    return {"agent": agent_dict(db.agent_by_id(agent_id))}
+
+
+@admin_only.delete("/api/agents/pairing/{pair_id}")
+def reject_pairing(pair_id: str):
+    pairing.reject(pair_id)
+    return {"ok": True}
+
+
+@admin_only.get("/api/agents/pair-command")
+async def pair_command(via: str | None = None):
+    u, tailnet = await asyncio.to_thread(install_base_url, via or None)
+    allow = " PFH_ALLOW_HTTP=1" if tailnet and u.startswith("http://") else ""
+    h = agent_tarball_sha256()
+    return {"via": "tailscale" if tailnet else "public", "server_url": u,
+            "install": {"linux": f"curl -fsSL {u}/agent/install.sh | sudo{allow} PFH_SERVER={u} PFH_SHA256={h} sh",
+                        "windows": f"$env:PFH_SERVER='{u}'; $env:PFH_SHA256='{h}'; irm {u}/agent/install.ps1 | iex"},
+            "repair": {"linux": "sudo pfh-agent pair",
+                       "windows": r'& "$env:LOCALAPPDATA\pfh-agent\Scripts\pfh-agent.exe" pair'}}
 
 
 @admin_only.delete("/api/agents/{agent_id}")

@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Stethoscope, Plus, Trash2, Monitor, Server, Apple, Terminal, AlertTriangle, Loader2, Copy, Check, X, Info, Printer as PrinterIcon } from "lucide-react";
 import { api } from "../api";
-import type { Agent, CreateAgentResult, Report, Via } from "../types";
+import type { Agent, CreateAgentResult, PairingRequest, Report, Via } from "../types";
 import DiagnosticsView from "../components/DiagnosticsView";
 import { CapsSummary } from "../components/CapsSummary";
 import { ConnIcon, OnlineDot, PrinterBadge } from "../components/Badges";
@@ -21,11 +21,18 @@ export default function DevicesPage() {
   const qc = useQueryClient();
   const agents = useQuery({ queryKey: ["agents"], queryFn: api.agents, refetchInterval: 5000 });
   const [adding, setAdding] = useState(false);
+  const [approving, setApproving] = useState<PairingRequest | null>(null);
   const [deleting, setDeleting] = useState<Agent | null>(null);
 
   const del = useMutation({
     mutationFn: (id: string) => api.deleteAgent(id),
     onSuccess: () => { toast.success("Đã xóa máy tính"); setDeleting(null); qc.invalidateQueries({ queryKey: ["agents"] }); qc.invalidateQueries({ queryKey: ["printers"] }); },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const pending = useQuery({ queryKey: ["pairing"], queryFn: api.pairing, refetchInterval: 3000 });
+  const reject = useMutation({
+    mutationFn: (id: string) => api.rejectPairing(id),
+    onSuccess: () => { toast.success("Đã từ chối yêu cầu"); qc.invalidateQueries({ queryKey: ["pairing"] }); },
     onError: (e: Error) => toast.error(e.message),
   });
   const [reports, setReports] = useState<Record<string, Report>>({});
@@ -54,6 +61,13 @@ export default function DevicesPage() {
           Với máy tính khác, bấm “Thêm máy tính” để cài agent.
         </span>
       </p>
+
+      {!!pending.data?.length && !adding && (
+        <section className="card border-indigo-300 p-4 dark:border-indigo-700" aria-label="Máy đang chờ ghép nối">
+          <h2 className="mb-2 flex items-center gap-2 font-semibold"><Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Máy đang chờ ghép nối</h2>
+          <PendingList items={pending.data} onApprove={setApproving} onReject={(r) => reject.mutate(r.pair_id)} busy={reject.isPending} />
+        </section>
+      )}
 
       {agents.isLoading && <Loader2 className="h-5 w-5 animate-spin" aria-label="Đang tải" />}
       {agents.isError && <p role="alert" className="text-sm text-red-600">{(agents.error as Error).message}</p>}
@@ -128,7 +142,17 @@ export default function DevicesPage() {
         ))}
       </ul>
 
-      {adding && <AddDialog onClose={() => { setAdding(false); qc.invalidateQueries({ queryKey: ["agents"] }); }} />}
+      {adding && <AddDialog pending={pending.data ?? []} onReject={(r) => reject.mutate(r.pair_id)}
+        onClose={() => { setAdding(false); qc.invalidateQueries({ queryKey: ["agents"] }); qc.invalidateQueries({ queryKey: ["pairing"] }); }} />}
+
+      {approving && !adding && (
+        <Modal title="Nhập mã ghép nối" onClose={() => setApproving(null)}>
+          <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">
+            Nhập mã đang hiển thị trên máy <strong>{approving.hostname || approving.ip}</strong>.
+          </p>
+          <ApproveForm defaultName={approving.hostname} onDone={() => { setApproving(null); qc.invalidateQueries({ queryKey: ["pairing"] }); qc.invalidateQueries({ queryKey: ["agents"] }); }} onCancel={() => setApproving(null)} />
+        </Modal>
+      )}
 
       {deleting && (
         <Modal title="Xóa máy tính" onClose={() => setDeleting(null)}>
@@ -171,14 +195,165 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "docker", label: "Docker" },
 ];
 
-function AddDialog({ onClose }: { onClose: () => void }) {
+function PendingList({ items, onApprove, onReject, busy }: {
+  items: PairingRequest[]; onApprove: (r: PairingRequest) => void; onReject: (r: PairingRequest) => void; busy: boolean;
+}) {
+  return (
+    <ul className="space-y-2">
+      {items.map((r) => (
+        <li key={r.pair_id} className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+          <div className="min-w-0 flex-1">
+            <div className="font-medium">{r.hostname || "Máy không tên"}</div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">{r.os || "?"} · {r.ip} · {relTime(r.created_at)}</div>
+          </div>
+          <button className="btn-primary !min-h-[36px] !px-3" onClick={() => onApprove(r)}>Nhập mã</button>
+          <button className="btn-ghost !min-h-[36px] !px-3" disabled={busy} onClick={() => onReject(r)}>Từ chối</button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function fmtCode(v: string) {
+  const c = v.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
+  return c.length > 4 ? `${c.slice(0, 4)}-${c.slice(4)}` : c;
+}
+
+function ApproveForm({ defaultName = "", onDone, onCancel }: { defaultName?: string; onDone: () => void; onCancel?: () => void }) {
+  const [code, setCode] = useState("");
+  const [name, setName] = useState(defaultName);
+  const approve = useMutation({
+    mutationFn: () => api.approvePairing(code, name.trim()),
+    onSuccess: (r) => { toast.success(`Đã ghép nối “${r.agent.name}”`); onDone(); },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); if (code.length === 9) approve.mutate(); }} className="space-y-3">
+      <div>
+        <label className="label" htmlFor="pair-code">Mã ghép nối</label>
+        <input id="pair-code" className="input font-mono text-lg tracking-widest" autoFocus autoComplete="off" autoCapitalize="characters"
+          placeholder="XXXX-XXXX" value={code} onChange={(e) => setCode(fmtCode(e.target.value))} />
+      </div>
+      <div>
+        <label className="label" htmlFor="pair-name">Tên máy tính (tuỳ chọn)</label>
+        <input id="pair-name" className="input" placeholder="Mặc định: tên máy" value={name} onChange={(e) => setName(e.target.value)} />
+      </div>
+      <div className="flex justify-end gap-2">
+        {onCancel && <button type="button" className="btn-ghost" onClick={onCancel}>Hủy</button>}
+        <button className="btn-primary" disabled={code.length !== 9 || approve.isPending}>
+          {approve.isPending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />} Ghép nối
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function ViaChooser({ chosen, onChange }: { chosen: Via | null; onChange: (v: Via) => void }) {
+  const targets = useQuery({ queryKey: ["install-targets"], queryFn: api.installTargets, staleTime: 30_000 });
+  const t = targets.data;
+  return (
+    <fieldset>
+      <legend className="label">Máy này kết nối về máy chủ qua</legend>
+      {targets.isLoading && <p className="text-sm text-slate-500"><Loader2 className="inline h-4 w-4 animate-spin" aria-hidden /> Đang kiểm tra…</p>}
+      {t && (
+        <div className="space-y-2">
+          {([
+            ["tailscale", "Tailscale", "Máy cắm máy in nằm cùng tailnet với máy chủ. Không cần tên miền hay HTTPS."],
+            ["public", "Tên miền công khai", "Máy cắm máy in ở bất kỳ đâu có Internet, qua PUBLIC_URL (HTTPS)."],
+          ] as const).map(([id, label, desc]) => {
+            const o = t[id];
+            return (
+              <label key={id} className={cn("flex gap-3 rounded-xl border p-3 text-sm dark:border-slate-700",
+                o.available ? "cursor-pointer" : "opacity-60", chosen === id && "border-indigo-500 ring-1 ring-indigo-500")}>
+                <input type="radio" name="via" className="mt-1" disabled={!o.available} checked={chosen === id} onChange={() => onChange(id)} />
+                <span>
+                  <span className="font-medium">{label}</span>
+                  {o.url && <span className="ml-2 font-mono text-xs text-slate-500">{o.url}</span>}
+                  <span className="block text-slate-500 dark:text-slate-400">{o.available ? desc : o.reason}</span>
+                </span>
+              </label>
+            );
+          })}
+        </div>
+      )}
+      {targets.isError && <p className="text-sm text-red-600">{(targets.error as Error).message}</p>}
+    </fieldset>
+  );
+}
+
+function useChosenVia() {
+  const targets = useQuery({ queryKey: ["install-targets"], queryFn: api.installTargets, staleTime: 30_000 });
+  const [via, setVia] = useState<Via | null>(null);
+  const t = targets.data;
+  const chosen: Via | null = via ?? (t ? (t.public.available ? "public" : t.tailscale.available ? "tailscale" : null) : null);
+  return { chosen, setVia };
+}
+
+function PairPanel({ pending, onReject, onClose }: { pending: PairingRequest[]; onReject: (r: PairingRequest) => void; onClose: () => void }) {
+  const { chosen, setVia } = useChosenVia();
+  const [tab, setTab] = useState<"linux" | "windows">("linux");
+  const cmd = useQuery({ queryKey: ["pair-command", chosen], queryFn: () => api.pairCommand(chosen ?? undefined), enabled: !!chosen });
+  const [pick, setPick] = useState<PairingRequest | null>(null);
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-slate-600 dark:text-slate-300">
+        Chạy lệnh dưới đây trên máy tính cắm máy in. Máy đó sẽ hiện một mã ghép nối; nhập mã vào ô bên dưới để duyệt. Không phải sao chép token.
+      </p>
+      <ViaChooser chosen={chosen} onChange={setVia} />
+      {cmd.isLoading && <Loader2 className="h-4 w-4 animate-spin" aria-label="Đang tải" />}
+      {cmd.isError && <p role="alert" className="text-sm text-red-600">{(cmd.error as Error).message}</p>}
+      {cmd.data && (
+        <div>
+          <div role="tablist" className="mb-2 flex gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+            {([["linux", "Linux / macOS"], ["windows", "Windows (PowerShell)"]] as const).map(([id, label]) => (
+              <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+                className={cn("flex-1 rounded-lg px-2 py-1.5 text-sm font-medium", tab === id ? "bg-white shadow dark:bg-slate-900" : "text-slate-500")}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <div role="tabpanel"><CopyBlock text={cmd.data.install[tab]} /></div>
+          <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+            Lệnh này không chứa bí mật. Đã cài rồi? Chạy <span className="font-mono">{cmd.data.repair[tab]}</span> để ghép nối lại.
+            {cmd.data.via === "tailscale" && " Máy cắm máy in phải đang bật Tailscale và cùng tailnet."}
+          </p>
+        </div>
+      )}
+      {pending.length > 0 && !pick && (
+        <div>
+          <div className="label">Máy đang chờ ghép nối</div>
+          <PendingList items={pending} onApprove={setPick} onReject={onReject} busy={false} />
+        </div>
+      )}
+      <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
+        <ApproveForm key={pick?.pair_id ?? "new"} defaultName={pick?.hostname ?? ""} onDone={onClose} />
+      </div>
+    </div>
+  );
+}
+
+function AddDialog({ onClose, pending, onReject }: { onClose: () => void; pending: PairingRequest[]; onReject: (r: PairingRequest) => void }) {
+  const [mode, setMode] = useState<"pair" | "token">("pair");
+  return (
+    <Modal title="Thêm máy tính" onClose={onClose}>
+      <div role="tablist" className="mb-4 flex gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+        {([["pair", "Ghép nối bằng mã (khuyên dùng)"], ["token", "Dùng token"]] as const).map(([id, label]) => (
+          <button key={id} type="button" role="tab" aria-selected={mode === id} onClick={() => setMode(id)}
+            className={cn("flex-1 rounded-lg px-2 py-1.5 text-sm font-medium", mode === id ? "bg-white shadow dark:bg-slate-900" : "text-slate-500")}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {mode === "pair" ? <PairPanel pending={pending} onReject={onReject} onClose={onClose} /> : <TokenAdd onClose={onClose} />}
+    </Modal>
+  );
+}
+
+function TokenAdd({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState("");
   const [res, setRes] = useState<CreateAgentResult | null>(null);
   const [tab, setTab] = useState<Tab>("linux");
-  const [via, setVia] = useState<Via | null>(null);
-  const targets = useQuery({ queryKey: ["install-targets"], queryFn: api.installTargets, staleTime: 30_000 });
-  const t = targets.data;
-  const chosen: Via | null = via ?? (t ? (t.public.available ? "public" : t.tailscale.available ? "tailscale" : null) : null);
+  const { chosen, setVia } = useChosenVia();
   const create = useMutation({
     mutationFn: () => api.createAgent(name.trim(), chosen ?? undefined),
     onSuccess: setRes,
@@ -186,7 +361,7 @@ function AddDialog({ onClose }: { onClose: () => void }) {
   });
 
   return (
-    <Modal title="Thêm máy tính" onClose={onClose}>
+    <>
       {!res ? (
         <form onSubmit={(e) => { e.preventDefault(); if (name.trim()) create.mutate(); }} className="space-y-4">
           <p className="text-sm text-slate-600 dark:text-slate-300">
@@ -196,32 +371,7 @@ function AddDialog({ onClose }: { onClose: () => void }) {
             <label className="label" htmlFor="agent-name">Tên máy tính</label>
             <input id="agent-name" className="input" autoFocus placeholder="Ví dụ: PC phòng khách" value={name} onChange={(e) => setName(e.target.value)} />
           </div>
-          <fieldset>
-            <legend className="label">Máy này kết nối về máy chủ qua</legend>
-            {targets.isLoading && <p className="text-sm text-slate-500"><Loader2 className="inline h-4 w-4 animate-spin" aria-hidden /> Đang kiểm tra…</p>}
-            {t && (
-              <div className="space-y-2">
-                {([
-                  ["tailscale", "Tailscale", "Máy cắm máy in nằm cùng tailnet với máy chủ. Không cần tên miền hay HTTPS."],
-                  ["public", "Tên miền công khai", "Máy cắm máy in ở bất kỳ đâu có Internet, qua PUBLIC_URL (HTTPS)."],
-                ] as const).map(([id, label, desc]) => {
-                  const o = t[id];
-                  return (
-                    <label key={id} className={cn("flex gap-3 rounded-xl border p-3 text-sm dark:border-slate-700",
-                      o.available ? "cursor-pointer" : "opacity-60", chosen === id && "border-indigo-500 ring-1 ring-indigo-500")}>
-                      <input type="radio" name="via" className="mt-1" disabled={!o.available} checked={chosen === id} onChange={() => setVia(id)} />
-                      <span>
-                        <span className="font-medium">{label}</span>
-                        {o.url && <span className="ml-2 font-mono text-xs text-slate-500">{o.url}</span>}
-                        <span className="block text-slate-500 dark:text-slate-400">{o.available ? desc : o.reason}</span>
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            )}
-            {targets.isError && <p className="text-sm text-red-600">{(targets.error as Error).message}</p>}
-          </fieldset>
+          <ViaChooser chosen={chosen} onChange={setVia} />
           <div className="flex justify-end gap-2">
             <button type="button" className="btn-ghost" onClick={onClose}>Hủy</button>
             <button className="btn-primary" disabled={!name.trim() || !chosen || create.isPending}>
@@ -264,7 +414,7 @@ function AddDialog({ onClose }: { onClose: () => void }) {
           <div className="flex justify-end"><button className="btn-primary" onClick={onClose}>Xong</button></div>
         </div>
       )}
-    </Modal>
+    </>
   );
 }
 

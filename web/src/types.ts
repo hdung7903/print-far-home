@@ -139,3 +139,6 @@ export type Via = "public" | "tailscale";
 export type CreateAgentResult = { agent: Agent; token: string; install: InstallCommands; via: Via; server_url: string };
 export type InstallTarget = { available: boolean; url: string; reason: string };
 export type InstallTargets = Record<Via, InstallTarget>;
+
+export type PairingRequest = { pair_id: string; hostname: string; os: string; version: string; ip: string; created_at: number; expires_at: number };
+export type PairCommand = { via: Via; server_url: string; install: { linux: string; windows: string }; repair: { linux: string; windows: string } };
