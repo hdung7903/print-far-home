@@ -188,6 +188,7 @@ function PagePicker({ upload, opts, onRanges }: { upload: Upload; opts: PrintOpt
 }
 
 const SCALINGS: { v: OfficeScaling; label: string }[] = [
+  { v: "original", label: "Giữ nguyên file gốc" },
   { v: "fit_width", label: "Vừa chiều ngang" },
   { v: "one_page", label: "1 trang/sheet" },
   { v: "actual", label: "Giữ nguyên 100%" },
@@ -210,7 +211,8 @@ function SheetPanel({ info: o, onApply }: { info: SheetInfo; onApply: (sheets: s
   };
   return (
     <div className="space-y-4 rounded border border-line bg-sunken p-3">
-      <fieldset>
+      {o.has_drawings && <p className="text-xs text-muted">File có biểu đồ/hình ảnh: chọn sheet hoặc co giãn có thể làm mất biểu đồ. Chọn “Giữ nguyên file gốc” để in đầy đủ.</p>}
+      <fieldset disabled={scaling === "original"} className={scaling === "original" ? "opacity-60" : ""}>
         <legend className="label">Sheet cần in</legend>
         <ul className="mt-1">
           {o.sheets.map((s) => (
@@ -226,6 +228,7 @@ function SheetPanel({ info: o, onApply }: { info: SheetInfo; onApply: (sheets: s
           ))}
         </ul>
       </fieldset>
+      {scaling === "original" && <p className="text-xs text-muted">Tất cả sheet sẽ được in với thiết lập trang của file.</p>}
       <Field label="Co giãn">
         <Seg label="Co giãn" value={scaling} onChange={setScaling} options={SCALINGS} />
       </Field>

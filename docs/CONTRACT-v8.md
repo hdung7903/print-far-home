@@ -8,13 +8,15 @@ Goal: Excel / Word / PowerPoint print the way the preview shows. The hub convert
 `upload.office` (null for pdf/image/text):
 
 - `{"kind":"document"}` (doc, docx, odt, rtf) and `{"kind":"presentation"}` (ppt, pptx, odp).
-- `{"kind":"spreadsheet","sheets":[{"name","rows","cols","hidden","empty"}],"selected":[names],"scaling":"fit_width|one_page|actual","note":""}`
-  for xls/xlsx/ods/csv. Default `selected` = visible, non-empty sheets; default `scaling` = `fit_width`.
+- `{"kind":"spreadsheet","sheets":[{"name","rows","cols","hidden","empty"}],"selected":[names],"scaling":"original|fit_width|one_page|actual","has_drawings":bool,"note":""}`
+  for xls/xlsx/ods/csv. Default `selected` = visible, non-empty sheets; default `scaling` = `fit_width`, or `original` when `has_drawings`.
+  `has_drawings` = the zip has entries under `xl/charts/`, `xl/drawings/` or `xl/media/` (openpyxl would drop them).
+  `original` converts the untouched normalised source with LibreOffice (openpyxl is bypassed): all sheets, the file's own page setup; `sheets` is ignored (hash ignores selection).
   If the workbook cannot be analysed the whole file is converted plainly: `sheets` is `[]`, `scaling` is `""` and `note` explains.
 
 ### Re-render
 
-`POST /api/uploads/{id}/office` body `{"sheets":[names]|null,"scaling":"fit_width|one_page|actual"}` returns `{"upload":{...}}`
+`POST /api/uploads/{id}/office` body `{"sheets":[names]|null,"scaling":"original|fit_width|one_page|actual"}` returns `{"upload":{...}}`
 (same id; `pages`, `first_page_orientation`, `size`, `office` updated, cached page PNGs dropped, so clients must bust their image cache:
 the web appends `&v=` derived from selection + scaling). 400 when no valid sheet is chosen, bad scaling, or the upload has no sheet options.
 Derived PDFs are cached as `{id}-d{hash}.pdf`, `hash = sha256([sorted(selected), scaling])[:16]`, at most 6 per upload; the active PDF is a copy at `{id}.pdf`.

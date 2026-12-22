@@ -189,3 +189,40 @@ def test_real_conversion_sheet_selection(client, tmp_path):
     # csv through the same pipeline
     x = up(c, b"a,b\n1,2\n", "s.csv").json()["upload"]
     assert x["office"]["kind"] == "spreadsheet" and x["pages"] == 1
+
+
+def _xlsx_with_entries(path, *names):
+    shutil.copyfile(make_xlsx(path), path.with_name("base.xlsx"))
+    with zipfile.ZipFile(path.with_name("base.xlsx")) as zin, zipfile.ZipFile(path, "w") as zout:
+        for i in zin.infolist():
+            zout.writestr(i, zin.read(i.filename))
+        for n in names:
+            zout.writestr(n, b"x")
+    return path
+
+
+def test_has_drawings_detection(tmp_path):
+    assert officeprep.has_drawings(make_xlsx(tmp_path / "plain.xlsx")) is False
+    for n in ("xl/charts/chart1.xml", "xl/drawings/drawing1.xml", "xl/media/image1.png"):
+        assert officeprep.has_drawings(_xlsx_with_entries(tmp_path / "d.xlsx", n)) is True
+
+
+def test_original_scaling_bypasses_openpyxl(client, tmp_path, fake_soffice, monkeypatch):
+    called = []
+    monkeypatch.setattr(officeprep, "prepare_xlsx", lambda *a, **k: called.append(a))
+    data = _xlsx_with_entries(tmp_path / "c.xlsx", "xl/charts/chart1.xml").read_bytes()
+    r = up(client, data, "c.xlsx")
+    assert r.status_code == 200, r.text
+    u = r.json()["upload"]
+    assert u["office"]["has_drawings"] is True and u["office"]["scaling"] == "original"
+    assert called == []
+    r2 = client.post(f"/api/uploads/{u['id']}/office", json={"scaling": "fit_width", "sheets": ["Chi phí"]})
+    assert r2.status_code == 200 and len(called) == 1
+    r3 = client.post(f"/api/uploads/{u['id']}/office", json={"scaling": "original"})
+    assert r3.status_code == 200, r3.text
+    assert r3.json()["upload"]["office"]["scaling"] == "original" and len(called) == 1
+
+
+def test_default_fit_width_without_drawings(client, tmp_path, fake_soffice):
+    o = up(client, xlsx_bytes(tmp_path), "p.xlsx").json()["upload"]["office"]
+    assert o["has_drawings"] is False and o["scaling"] == "fit_width"

@@ -460,7 +460,7 @@ const handler = (channel) => async (req, res) => {
     const up = mkUpload(fn, buf.length);
     const fext = fn.slice(fn.lastIndexOf(".")).toLowerCase();
     if ([".xls", ".xlsx", ".ods", ".csv"].includes(fext)) {
-      up.office = { kind: "spreadsheet", scaling: "fit_width", note: "", selected: ["Doanh thu", "Chi phí"],
+      up.office = { kind: "spreadsheet", scaling: "original", has_drawings: true, note: "", selected: ["Doanh thu", "Chi phí"],
         sheets: [{ name: "Doanh thu", rows: 120, cols: 14, hidden: false, empty: false }, { name: "Chi phí", rows: 48, cols: 6, hidden: false, empty: false },
           { name: "Nháp", rows: 5, cols: 3, hidden: true, empty: false }, { name: "Sheet3", rows: 0, cols: 0, hidden: false, empty: true }] };
       up.pages = 4;

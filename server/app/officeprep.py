@@ -21,7 +21,7 @@ CALC_EXT = {".xls", ".xlsx", ".ods", ".csv"}
 PRES_EXT = {".ppt", ".pptx", ".odp"}
 ZIP_EXT = {".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp"}
 OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
-SCALINGS = ("fit_width", "one_page", "actual")
+SCALINGS = ("original", "fit_width", "one_page", "actual")
 MAX_UNZIPPED = int(os.environ.get("OFFICE_MAX_UNZIPPED_MB", "100")) * 1024 * 1024
 MAX_ENTRIES = 20000
 MAX_RATIO = 1000  # per entry, applied only to entries over 1 MB
@@ -163,6 +163,11 @@ def default_selection(sheets: list[dict]) -> list[str]:
     return sel or [s["name"] for s in sheets if not s["hidden"]][:1] or [sheets[0]["name"]]
 
 
+def has_drawings(path: Path) -> bool:
+    with zipfile.ZipFile(path) as z:
+        return any(n.startswith(("xl/charts/", "xl/drawings/", "xl/media/")) for n in z.namelist())
+
+
 def prepare_xlsx(src: Path, dst: Path, selected: list[str], scaling: str) -> None:
     """Write a copy of the workbook with only `selected` sheets visible and page setup per `scaling`."""
     import openpyxl
@@ -176,7 +181,7 @@ def prepare_xlsx(src: Path, dst: Path, selected: list[str], scaling: str) -> Non
         raise HTTPException(400, "Không đọc được file Excel (file hỏng hoặc không hợp lệ)")
     names = [ws.title for ws in wb.worksheets]
     unknown = [n for n in selected if n not in names]
-    if unknown or not selected:
+    if scaling != "original" and (unknown or not selected):
         raise HTTPException(400, "Chọn ít nhất một sheet hợp lệ để in")
     first = None
     for idx, ws in enumerate(wb.worksheets):
@@ -204,7 +209,7 @@ def prepare_xlsx(src: Path, dst: Path, selected: list[str], scaling: str) -> Non
 
 
 def options_hash(selected: list[str], scaling: str) -> str:
-    return hashlib.sha256(json.dumps([sorted(selected), scaling], ensure_ascii=False).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps([[] if scaling == "original" else sorted(selected), scaling], ensure_ascii=False).encode()).hexdigest()[:16]
 
 
 def src_path(upload_id: str) -> Path:
@@ -216,6 +221,9 @@ def derived_path(upload_id: str, h: str) -> Path:
 
 
 def _render_derived(upload_id: str, selected: list[str], scaling: str, dest: Path) -> None:
+    if scaling == "original":
+        convert.soffice_convert(src_path(upload_id), "pdf", dest)
+        return
     work = Path(tempfile.mkdtemp(prefix="pfh-prep-", dir=config.TMP_DIR))
     try:
         prepared = work / "doc.xlsx"
@@ -242,14 +250,15 @@ def _ingest_calc(src: Path, ext: str, out: Path, upload_id: str) -> dict | None:
         if not sheets:
             raise HTTPException(400, "File Excel không có sheet nào")
         selected = default_selection(sheets)
-        scaling = "fit_width"
+        drawings = has_drawings(dst)
+        scaling = "original" if drawings else "fit_width"
         d = derived_path(upload_id, options_hash(selected, scaling))
         _render_derived(upload_id, selected, scaling, d)
         shutil.copyfile(d, out)
     except BaseException:
         dst.unlink(missing_ok=True)
         raise
-    return {"kind": "spreadsheet", "sheets": sheets, "selected": selected, "scaling": scaling,
+    return {"kind": "spreadsheet", "sheets": sheets, "selected": selected, "scaling": scaling, "has_drawings": drawings,
             "note": ""}
 
 

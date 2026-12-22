@@ -90,10 +90,10 @@ export type Upload = {
   office?: OfficeInfo | null;
 };
 
-export type OfficeScaling = "fit_width" | "one_page" | "actual";
+export type OfficeScaling = "original" | "fit_width" | "one_page" | "actual";
 export type OfficeSheet = { name: string; rows: number; cols: number; hidden: boolean; empty: boolean };
 export type OfficeInfo =
-  | { kind: "spreadsheet"; sheets: OfficeSheet[]; selected: string[]; scaling: OfficeScaling | ""; note?: string }
+  | { kind: "spreadsheet"; sheets: OfficeSheet[]; selected: string[]; scaling: OfficeScaling | ""; has_drawings?: boolean; note?: string }
   | { kind: "presentation" | "document" };
 
 export type CheckStatus = "ok" | "warn" | "fail" | "info";
