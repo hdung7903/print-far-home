@@ -106,6 +106,10 @@ def test_forced_admin_listener_peers(monkeypatch, tmp_path):
     monkeypatch.setattr(channel, "host_network", lambda: channel.__dict__["_hn"](str(sysnet)))
     assert ok("127.0.0.1") and ok("172.17.0.1") and ok("10.0.1.1")
     assert not ok("172.17.0.2") and not ok("10.0.1.7") and not ok("8.8.8.8") and not ok("100.100.2.2")
+    assert not ok("100.101.2.3")
+    monkeypatch.setenv("ADMIN_TRUST_TAILNET", "true")  # admin port published on the Tailscale IP
+    assert ok("100.101.2.3") and ok("fd7a:115c:a1e0::9") and not ok("8.8.8.8")
+    monkeypatch.delenv("ADMIN_TRUST_TAILNET")
     (sysnet / "docker0").mkdir()  # network_mode: host -> never trust gateways
     assert ok("127.0.0.1") and not ok("172.17.0.1") and not ok("10.0.1.1")
     (sysnet / "docker0").rmdir()

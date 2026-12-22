@@ -149,6 +149,11 @@ def forced_admin_ok(scope) -> bool:
         return False
     if a.is_loopback:
         return True
+    if in_container() and os.environ.get("ADMIN_TRUST_TAILNET", "").strip().lower() in ("1", "true", "yes") \
+            and any(a.version == n.version and a in n for n in tailscale_nets()):
+        # Operator published the admin port on the host's Tailscale IP (e.g. "100.x.y.z:8091:8001");
+        # Docker DNAT keeps the tailnet peer's own 100.x / fd7a: source address.
+        return True
     if in_container() and not host_network():
         # Docker bridge gateways: the first host of each private subnet this container is attached to
         # (a host-side port forward arrives from there). Never in host network mode (LAN router).

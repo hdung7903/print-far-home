@@ -85,7 +85,8 @@ Nếu proxy chạy trong Docker (Traefik/Coolify/Caddy) hoặc trên máy khác,
    `TRUST_CLOUDFLARE=true` nếu domain dùng proxy cam của Cloudflare, `TRUST_CLOUDFLARE=tunnel` nếu đi qua Cloudflare Tunnel (cloudflared).
 3. Volume bền vững cho `/data`.
 4. Cổng quản trị: Ports Mappings `127.0.0.1:8081:8001` (rồi `ssh -L 8081:127.0.0.1:8081 user@server`), hoặc
-   `<IP-Tailscale-của-server>:8081:8001`. **Không** gắn domain cho cổng 8001.
+   `<IP-Tailscale-của-server>:8081:8001` kèm biến `ADMIN_TRUST_TAILNET=true` (Docker giữ IP 100.x của máy trong tailnet).
+   **Không** gắn domain cho cổng 8001.
 5. Trên máy ở nhà cắm máy Brother: vào trang quản trị → Thiết bị → Thêm máy → Ghép nối bằng mã.
 
 ### Máy Brother cắm thẳng vào VPS
