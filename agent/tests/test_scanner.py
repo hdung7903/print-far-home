@@ -344,3 +344,65 @@ def test_client_rejects_second_scan_on_busy_scanner():
         await asyncio.wait_for(asyncio.gather(*list(ag._bg)), 20)
     asyncio.run(go())
     assert any(m["scan_id"] == "a2" and m["state"] == "failed" and "bận" in m["error"] for m in sent)
+
+
+def test_convert_pdf_streams_and_is_valid(tmp_path):
+    from PIL import Image
+    pages = []
+    for i, mode in enumerate(("RGB", "L", "1", "RGBA")):
+        p = str(tmp_path / f"p{i}.png")
+        Image.new(mode, (200, 300)).save(p)
+        pages.append(p)
+    out = sc.convert_pages(pages, "pdf", 150, str(tmp_path / "o.pdf"))
+    data = open(out, "rb").read()
+    assert data.startswith(b"%PDF-") and data.count(b"/Type /Page ") == 4 and b"/Count 4" in data
+    try:
+        import pypdf
+    except ImportError:
+        return
+    r = pypdf.PdfReader(out)
+    assert len(r.pages) == 4 and round(float(r.pages[0].mediabox.width)) == 96
+
+
+def test_convert_decodes_one_page_at_a_time(tmp_path, monkeypatch):
+    from PIL import Image
+    pages = []
+    for i in range(5):
+        p = str(tmp_path / f"p{i}.png")
+        Image.new("RGB", (100, 100)).save(p)
+        pages.append(p)
+    live, peak, orig = [0], [0], sc._page_image
+
+    def spy(img_mod, path):
+        im = orig(img_mod, path)
+        live[0] += 1
+        peak[0] = max(peak[0], live[0])
+        real_close = im.close
+
+        def close():
+            live[0] -= 1
+            real_close()
+        im.close = close
+        return im
+    monkeypatch.setattr(sc, "_page_image", spy)
+    sc.convert_pages(pages, "pdf", 100, str(tmp_path / "o.pdf"))
+    assert peak[0] == 1
+
+
+def test_pixel_budget_rejected_before_decoding(tmp_path, monkeypatch):
+    from PIL import Image
+    pages = []
+    for i in range(3):
+        p = str(tmp_path / f"p{i}.png")
+        Image.new("RGB", (1000, 1000)).save(p)
+        pages.append(p)
+    monkeypatch.setattr(sc, "MAX_TOTAL_PIXELS", 2_000_000)
+    called = []
+    monkeypatch.setattr(sc, "_page_image", lambda *a: called.append(1))
+    with pytest.raises(sc.ScanError, match="quá lớn để xử lý"):
+        sc.convert_pages(pages, "pdf", 600, str(tmp_path / "o.pdf"))
+    assert not called
+    monkeypatch.setattr(sc, "MAX_TOTAL_PIXELS", 10 ** 10)
+    with pytest.raises(sc.ScanError, match="1200 dpi"):
+        sc.convert_pages(pages, "pdf", 1200, str(tmp_path / "o.pdf"))
+    assert not called

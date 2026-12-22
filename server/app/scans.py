@@ -21,7 +21,7 @@ RESOLUTIONS = (75, 100, 150, 200, 300, 400, 600, 1200)
 MODES = ("Color", "Gray", "Lineart")
 SOURCES = ("Flatbed", "ADF")
 FORMATS = {"pdf": ("application/pdf", ".pdf", b"%PDF-"), "jpeg": ("image/jpeg", ".jpg", b"\xff\xd8\xff")}
-ACTIVE = ("pending", "scanning")
+ACTIVE = ("pending", "scanning", "uploading")
 AGENT_STATES = ("scanning", "done", "failed")
 BUSY = "Máy quét đang bận"
 _CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+")
@@ -108,7 +108,7 @@ def normalize_options(raw, scanner: dict) -> dict:
 def scan_dict(r) -> dict:
     opts = json.loads(r["options_json"])
     return {"id": r["id"], "agent_id": r["agent_id"], "scanner": r["scanner"], "scanner_name": r["scanner_name"],
-            "state": r["state"], "error": r["error"], "options": opts, "format": opts.get("format", "pdf"),
+            "state": "scanning" if r["state"] == "uploading" else r["state"], "error": r["error"], "options": opts, "format": opts.get("format", "pdf"),
             "mime": r["mime"], "size": r["size"], "created_at": r["created_at"], "updated_at": r["updated_at"],
             "ready": r["state"] == "done" and bool(r["file_path"])}
 
@@ -116,7 +116,7 @@ def scan_dict(r) -> dict:
 # ---------------------------------------------------------------- lifecycle
 def expire_stuck(now: float | None = None) -> int:
     now = now or time.time()
-    return db.x("UPDATE scans SET state='failed', error=?, updated_at=? WHERE state IN ('pending','scanning') AND created_at<?",
+    return db.x("UPDATE scans SET state='failed', error=?, updated_at=? WHERE state IN ('pending','scanning','uploading') AND created_at<?",
                 ("Quá thời gian quét (3 phút), hãy thử lại", now, now - TIMEOUT))
 
 
@@ -155,7 +155,7 @@ async def create(p: dict, agent_id: str, scanner_id: str, raw_opts) -> dict:
     scan_id = uuid.uuid4().hex[:24]
     now = time.time()
     # No await between the busy check and the INSERT: two requests cannot both claim the scanner.
-    if db.q1("SELECT 1 FROM scans WHERE agent_id=? AND scanner=? AND state IN ('pending','scanning')", (agent_id, scanner_id)):
+    if db.q1("SELECT 1 FROM scans WHERE agent_id=? AND scanner=? AND state IN ('pending','scanning','uploading')", (agent_id, scanner_id)):
         raise HTTPException(409, BUSY)
     db.x("INSERT INTO scans(id,owner,agent_id,scanner,scanner_name,options_json,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
          (scan_id, p["owner"], agent_id, scanner_id, scanner["name"], json.dumps(opts), "pending", now, now))
@@ -219,10 +219,16 @@ async def receive(agent: dict, scan_id: str, request: Request) -> dict:
     cl = request.headers.get("content-length", "")
     if cl.isdigit() and int(cl) > MAX_BYTES:
         raise HTTPException(413, "Ảnh quét quá lớn (tối đa 50 MB)")
+    # Claim the row first: only one upload per scan proceeds, a duplicate/concurrent one gets 409 and touches no file.
+    if not db.x("UPDATE scans SET state='uploading', updated_at=? WHERE id=? AND agent_id=? AND state IN ('pending','scanning')",
+                (time.time(), scan_id, agent["id"])):
+        raise HTTPException(409, "Bản quét này đang được tải lên hoặc đã kết thúc")
+    prev_state = r["state"]
     config.SCANS_DIR.mkdir(parents=True, exist_ok=True)
-    part = config.SCANS_DIR / f"{scan_id}.part"
+    part = config.SCANS_DIR / f"{scan_id}.{uuid.uuid4().hex}.part"
     dest = config.SCANS_DIR / f"{scan_id}{ext}"
     size = 0
+    created = False
     try:
         with part.open("wb") as f:
             async for chunk in request.stream():
@@ -235,14 +241,17 @@ async def receive(agent: dict, scan_id: str, request: Request) -> dict:
         if size == 0 or not head.startswith(magic):
             raise HTTPException(400, "Nội dung không đúng định dạng đã yêu cầu")
         part.replace(dest)
+        created = True
+        n = db.x("UPDATE scans SET state='done', file_path=?, mime=?, size=?, updated_at=? WHERE id=? AND state='uploading'",
+                 (str(dest), mime, size, time.time(), scan_id))
+        if not n:  # timed out / deleted while uploading
+            raise HTTPException(409, "Yêu cầu quét đã kết thúc")
     except BaseException:
         part.unlink(missing_ok=True)
+        if created:
+            dest.unlink(missing_ok=True)
+        db.x("UPDATE scans SET state=?, updated_at=? WHERE id=? AND state='uploading'", (prev_state, time.time(), scan_id))
         raise
-    n = db.x("UPDATE scans SET state='done', file_path=?, mime=?, size=?, updated_at=? WHERE id=? AND state IN ('pending','scanning')",
-             (str(dest), mime, size, time.time(), scan_id))
-    if not n:  # timed out / deleted while uploading
-        dest.unlink(missing_ok=True)
-        raise HTTPException(409, "Yêu cầu quét đã kết thúc")
     _finish(scan_id)
     return {"ok": True, "size": size}
 

@@ -803,6 +803,9 @@ async def set_upload_office(upload_id: str, body: OfficeBody, p: dict = Depends(
         raise HTTPException(400, "Chọn ít nhất một sheet hợp lệ để in")
     if body.scaling not in officeprep.SCALINGS:
         raise HTTPException(400, "Kiểu co giãn không hợp lệ")
+    if not officeprep.derived_path(upload_id, officeprep.options_hash(selected, body.scaling)).is_file() \
+            and not devicetokens.rate_ok("office:" + str(p["owner"]), 6):
+        raise HTTPException(429, "Bạn đổi tuỳ chọn quá nhanh, hãy thử lại sau một phút")
     with uploads.in_use(upload_id):
         uploads.make_room(r["size"] + 1024 * 1024, protect=upload_id)
         dest = await officeprep.rerender(upload_id, selected, body.scaling)

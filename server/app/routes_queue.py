@@ -15,7 +15,7 @@ from . import audit, auth, config, db, hub, jobqueue, routes
 router = APIRouter()
 admin_only = APIRouter(dependencies=[Depends(auth.require_admin)])
 
-FILE_GONE = "File đã bị xoá sau 7 ngày, không in lại được. Hãy tải file lên và in lại."
+FILE_GONE = "File đã bị xoá sau 24 giờ, không in lại được. Hãy tải file lên và in lại."
 
 
 def _fail(e: jobqueue.QueueError):

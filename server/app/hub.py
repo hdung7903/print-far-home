@@ -112,7 +112,7 @@ def set_status(job_id: str, status: str, message: str = "", expected_updated_at:
         sql += " AND updated_at=?"
         args.append(expected_updated_at)
     n = db.x(sql, tuple(args))
-    if n > 0 and status in db.TERMINAL and status != "failed":  # failed files stay (<= 7 days) so admin can retry
+    if n > 0 and status in db.TERMINAL and status != "failed":  # failed files stay (24 h, see main.purge_old) so admin can retry
         remove_file(job_id)
     if n > 0 and status == "failed":
         _notify_failed(job_id, message)
@@ -174,16 +174,25 @@ async def dispatch(job_id: str) -> None:
     frame = job_frame(r)
     if r["status"] in ("downloading", "printing"):
         frame["resume"] = True
+    claimed = r["status"] == "queued"
+    if claimed:
+        # claim first (queued -> sent, only while still assigned to this agent): a concurrent move/other dispatch
+        # then cannot hand the same job to a second agent while this frame is in flight
+        if not db.x("UPDATE jobs SET status='sent', message='', updated_at=? WHERE id=? AND status='queued' AND agent_id=?",
+                    (time.time(), job_id, r["agent_id"])):
+            return
     try:
         await ws.send_json(frame)
     except Exception:
         log.info("send to agent %s failed", r["agent_id"])
+        if claimed:
+            db.x("UPDATE jobs SET status='queued', updated_at=? WHERE id=? AND status='sent' AND agent_id=?",
+                 (time.time(), job_id, r["agent_id"]))
         return
-    if r["status"] == "queued" and not set_status(job_id, "sent", ""):
-        # status changed while sending (e.g. canceled): make sure the agent drops it
+    if claimed:
         cur = db.q1("SELECT status FROM jobs WHERE id=?", (job_id,))
         if cur and cur["status"] in ("canceled", "canceling"):
-            await _send_cancel(r["agent_id"], job_id)
+            await _send_cancel(r["agent_id"], job_id)  # canceled while sending: make sure the agent drops it
 
 
 async def _send_cancel(agent_id: str, job_id: str) -> None:

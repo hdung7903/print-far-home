@@ -152,6 +152,8 @@ def _limit_memory() -> None:
         import resource
         mb = int(os.environ.get("OFFICE_WORKER_MEM_MB", "1536"))
         resource.setrlimit(resource.RLIMIT_AS, (mb << 20, mb << 20))
+        fs = int(os.environ.get("OFFICE_WORKER_FSIZE_MB", "512")) << 20
+        resource.setrlimit(resource.RLIMIT_FSIZE, (fs, fs))
     except Exception:  # not posix
         pass
 

@@ -29,8 +29,11 @@ SCALINGS = ("original", "fit_width", "one_page", "actual")
 MAX_UNZIPPED = int(os.environ.get("OFFICE_MAX_UNZIPPED_MB", "100")) * 1024 * 1024
 MAX_ENTRIES = 20000
 MAX_RATIO = 1000  # per entry, applied only to entries over 1 MB
-MAX_CELLS = 1_000_000  # rows x cols of selected sheets above which the openpyxl path is refused
+MAX_CELLS = 500_000  # rows x cols of selected sheets above which the openpyxl path is refused
 WORKER_MEM_MB = int(os.environ.get("OFFICE_WORKER_MEM_MB", "1536"))
+MAX_SHEET_XML = 20 * 1024 * 1024  # one xl/worksheets/*.xml above this (uncompressed) never goes through openpyxl
+MAX_EMBEDDED = 20 * 1024 * 1024  # one embedded package / OLE object above this is refused
+EMBED_PREFIXES = ("xl/embeddings/", "word/embeddings/", "ppt/embeddings/")
 MAX_DERIVED = 6  # cached derived PDFs per upload
 TOO_BIG = "File quá lớn để chuyển đổi"
 KIND_NAME = {".xls": "Excel", ".xlsx": "Excel", ".ods": "Excel", ".csv": "Excel", ".doc": "Word", ".docx": "Word",
@@ -62,6 +65,9 @@ def precheck(path: Path, ext: str) -> None:
                 total = 0
                 for i in infos:
                     total += i.file_size
+                    low = i.filename.lower()
+                    if i.file_size > MAX_EMBEDDED and (low.startswith(EMBED_PREFIXES) or low.endswith(".bin")):
+                        raise HTTPException(400, TOO_BIG)
                     if i.file_size > (1 << 20) and i.file_size > MAX_RATIO * max(1, i.compress_size):
                         raise HTTPException(400, TOO_BIG)
                 if total > MAX_UNZIPPED:
@@ -77,12 +83,49 @@ def precheck(path: Path, ext: str) -> None:
 
 
 REL_RE = re.compile(rb"<(?:\w+:)?Relationship\b[^>]*?/?>", re.S)
+ODF_EXT = (".odt", ".ods", ".odp")
+ODF_PARTS = ("content.xml", "styles.xml", "meta.xml", "settings.xml")
+# ODF elements that load another resource through xlink:href (hyperlinks <text:a>/<draw:a> are left alone: never followed)
+ODF_LOADERS = ("draw:image", "text:section-source", "draw:object", "draw:object-ole", "draw:plugin", "draw:applet",
+               "table:table-source", "table:cell-range-source", "text:bibliography-source", "chart:plot-area",
+               "draw:floating-frame", "text:alphabetical-index-auto-mark-file", "form:button", "form:image")
+ODF_TAG_RE = re.compile(rb"<(" + b"|".join(re.escape(t.encode()) for t in ODF_LOADERS) + rb")\b[^>]*>", re.S)
+ODF_HREF_RE = re.compile(rb'(\s(?:xlink:href|xlink:role)\s*=\s*)(["\'])(.*?)\2', re.S)
+ODF_INTERNAL_RE = re.compile(rb"^(?:\./)?(?:Pictures/|Object [^/]*|ObjectReplacements/|Thumbnails/|#)")
+RTF_FIELD_RE = re.compile(rb"(\\fldinst\b[^}]*?)\b(INCLUDEPICTURE|INCLUDETEXT|IMPORT|LINK|DDEAUTO|DDE|AUTOTEXT|INCLUDE)\b", re.I | re.S)
+RTF_OBJLINK_RE = re.compile(rb"\\(objautlink|objlink|objupdate|linkself)\b[ ]?")
+
+
+def _odf_clean(data: bytes) -> bytes:
+    def tag(m):
+        def href(h):
+            return h.group(0) if ODF_INTERNAL_RE.match(h.group(3)) else h.group(1) + h.group(2) + b"" + h.group(2)
+        return ODF_HREF_RE.sub(href, m.group(0))
+    return ODF_TAG_RE.sub(tag, data)
+
+
+def _rtf_clean(data: bytes) -> bytes:
+    prev = None
+    while prev != data:  # a field can hold several keywords
+        prev = data
+        data = RTF_FIELD_RE.sub(lambda m: m.group(1) + b"BLOCKED", data)
+    return RTF_OBJLINK_RE.sub(b"", data)
 
 
 def strip_external_links(path: Path, ext: str) -> None:
-    """OOXML: drop every TargetMode="External" relationship except hyperlinks (linked images, OLE links, external
-    workbooks, attached templates...), so LibreOffice never fetches anything while importing. Rewrites in place."""
-    if ext not in (".docx", ".xlsx", ".pptx"):
+    """Drop everything LibreOffice would fetch while importing: OOXML TargetMode="External" relationships except
+    hyperlinks (linked images, OLE links, external workbooks, templates), ODF xlink:href of images/sections/objects/
+    table sources that point outside the package, and RTF INCLUDEPICTURE/INCLUDETEXT/LINK fields. Rewrites in place."""
+    if ext == ".rtf":
+        try:
+            data = path.read_bytes()
+            new = _rtf_clean(data)
+            if new != data:
+                path.write_bytes(new)
+        except OSError as e:
+            log.warning("strip rtf failed: %s", e)
+        return
+    if ext not in (".docx", ".xlsx", ".pptx") + ODF_EXT:
         return
     def fix(m):
         t = m.group(0)
@@ -94,13 +137,22 @@ def strip_external_links(path: Path, ext: str) -> None:
     try:
         with zipfile.ZipFile(path) as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
             for info in zin.infolist():
-                if info.filename.endswith(".rels"):
+                clean = None
+                if info.filename.endswith(".rels") and ext not in ODF_EXT:
+                    clean = lambda d: REL_RE.sub(fix, d)
+                elif ext in ODF_EXT and info.filename in ODF_PARTS and info.file_size <= MAX_UNZIPPED:
+                    clean = _odf_clean
+                if clean:
                     data = zin.read(info)
-                    new = REL_RE.sub(fix, data)
+                    new = clean(data)
                     changed |= new != data
-                    zout.writestr(info.filename, new)
+                    zi = zipfile.ZipInfo(info.filename, info.date_time)
+                    zi.compress_type = info.compress_type
+                    zout.writestr(zi, new)
                 else:
-                    with zin.open(info) as fi, zout.open(zipfile.ZipInfo(info.filename, info.date_time), "w") as fo:
+                    zi = zipfile.ZipInfo(info.filename, info.date_time)
+                    zi.compress_type = info.compress_type
+                    with zin.open(info) as fi, zout.open(zi, "w") as fo:
                         shutil.copyfileobj(fi, fo, 1 << 20)
         if changed:
             tmp.replace(path)
@@ -179,6 +231,15 @@ def default_selection(sheets: list[dict]) -> list[str]:
     return sel or [s["name"] for s in sheets if not s["hidden"]][:1] or [sheets[0]["name"]]
 
 
+def sheet_xml_too_big(path: Path) -> bool:
+    """True when any xl/worksheets/*.xml is over MAX_SHEET_XML uncompressed (checked from the zip directory only)."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            return any(i.file_size > MAX_SHEET_XML for i in z.infolist() if i.filename.startswith("xl/worksheets/"))
+    except (zipfile.BadZipFile, OSError):
+        return False
+
+
 def has_drawings(path: Path) -> bool:
     with zipfile.ZipFile(path) as z:
         return any(n.startswith(("xl/charts/", "xl/drawings/", "xl/media/")) for n in z.namelist())
@@ -212,6 +273,8 @@ def _too_big(sheets: list[dict], selected: list[str]) -> bool:
 
 
 def _render_derived(upload_id: str, selected: list[str], scaling: str, dest: Path, checked: bool = False) -> None:
+    if scaling != "original" and not checked and sheet_xml_too_big(src_path(upload_id)):
+        raise HTTPException(400, BIG_MSG)
     if scaling != "original" and not checked and _too_big(inspect_raw(src_path(upload_id)), selected):
         raise HTTPException(400, BIG_MSG)
     if scaling == "original":
@@ -238,6 +301,11 @@ def _ingest_calc(src: Path, ext: str, out: Path, upload_id: str) -> dict | None:
     if not to_xlsx_source(src, ext, dst):
         dst.unlink(missing_ok=True)
         return None
+    if sheet_xml_too_big(dst):
+        dst.unlink(missing_ok=True)
+        log.warning("sheet xml over %d bytes, skipping openpyxl", MAX_SHEET_XML)
+        return {"kind": "spreadsheet", "sheets": [], "selected": [], "scaling": "",
+                "note": "Bảng rất lớn nên in nguyên bản, không chỉnh co giãn được"}
     try:
         raw = inspect_raw(dst)
         sheets = [{k: v for k, v in x.items() if k != "cells"} for x in raw]
@@ -262,6 +330,9 @@ def _ingest_sync(src: Path, ext: str, out: Path, upload_id: str, spp: bool) -> d
     strip_external_links(src, ext)
     if ext in CALC_EXT and not spp:
         meta = _ingest_calc(src, ext, out, upload_id)
+        if meta and meta.get("sheets") == [] and meta.get("note", "").startswith("Bảng rất lớn"):
+            convert._office_to_pdf(src, out, False)
+            return meta
         if meta:
             return meta
         convert._office_to_pdf(src, out, False)

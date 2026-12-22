@@ -12,7 +12,7 @@ Quản trị điều khiển hàng chờ in từng máy in và xem lịch sử. 
   không bị ảnh hưởng, kể cả resume khi agent kết nối lại). `deliver_pending` và `deliver_printer` gửi theo `ORDER`. Xoá agent xoá cờ tạm dừng.
   Chỉ tạm dừng ở hub: **không** gửi `queue_control`/`cupsdisable` cho agent (an toàn hơn, không cần đổi agent, và máy in vẫn dùng được từ máy tính đó).
   Vì job chỉ nằm ở hub khi agent ngoại tuyến hoặc máy in đang tạm dừng, nên muốn sắp xếp thực sự thì tạm dừng trước (UI nhắc).
-- Job `failed` **giữ file** tới khi dọn 7 ngày (`purge_old`) để quản trị thử lại; các trạng thái kết thúc khác vẫn xoá file ngay.
+- Job `failed` **giữ file** tới khi dọn **24 giờ** (`purge_old`) để quản trị thử lại; các trạng thái kết thúc khác vẫn xoá file ngay.
 
 ### API (admin)
 | | |
@@ -22,7 +22,7 @@ Quản trị điều khiển hàng chờ in từng máy in và xem lịch sử. 
 | `POST /api/queue/cancel-all` `{agent_id,printer_id}` | huỷ mọi job `queued` của máy in (không đụng job đang in/chờ duyệt) -> `{canceled:n}`. Audit `queue_cancel_all` |
 | `POST /api/queue/jobs/{id}/reorder` `{direction: up|down|top|bottom}` hoặc `{to: n}` | n 1-based, kẹp vào [1, độ dài]; job không `queued` -> 409; thiếu cả hai -> 400. Audit `queue_reorder` |
 | `POST /api/queue/jobs/{id}/move` `{agent_id,printer_id}` | chỉ job `queued`; máy in đích phải tồn tại, khác máy hiện tại, agent khác phải đang online (409), file còn (409), `check_capabilities` với options của job (400 "Không chuyển được: ..."). Audit `queue_move` |
-| `POST /api/queue/jobs/{id}/retry` | chỉ job `failed`; tạo **bản sao** (id mới, copy file, cùng owner/person/options/pages) ở `queued` rồi dispatch; file đã bị xoá -> 410 "File đã bị xoá sau 7 ngày"; job `test` không cần file. Audit `job_retry` (target = id cũ) |
+| `POST /api/queue/jobs/{id}/retry` | chỉ job `failed`; tạo **bản sao** (id mới, copy file, cùng owner/person/options/pages) ở `queued` rồi dispatch; file đã bị xoá -> 410 "File đã bị xoá sau 24 giờ"; job `test` không cần file. Audit `job_retry` (target = id cũ) |
 | `GET /api/jobs/history` | lọc `person` (tên hiển thị, khớp đúng), `printer` (printer_id), `agent_id`, `status` (nhiều giá trị cách nhau dấu phẩy), `date_from`/`date_to` (YYYY-MM-DD giờ Việt Nam, `date_to` gồm cả ngày đó), `q` (tên file chứa, `% _ \` là ký tự thường, không phân biệt hoa/thường với ASCII); `page`, `page_size` (1..200, mặc định 50) -> `{items,total,page,page_size,pages}`; sai tham số -> 400 |
 | `GET /api/jobs/history.csv` | cùng bộ lọc, tối đa 50 000 dòng, mới nhất trước; UTF-8 **có BOM**, xuống dòng CRLF; tiêu đề tiếng Việt `Thời gian, Người in, Tên file, Máy tính, Máy in, Trạng thái, Số trang, Bản sao, Màu, Hai mặt, Khổ giấy, Ghi chú`; ô chuỗi bắt đầu bằng `= + - @` (hoặc tab/CR) được thêm `'` phía trước. Audit `history_export` |
 | `GET /api/dashboard?month=YYYY-MM` | thêm `monthly:{month, people:[{name,jobs,pages,color_pages,mono_pages}]}` (tháng theo giờ VN, mặc định tháng hiện tại; bỏ job huỷ/lỗi/chờ duyệt; "màu" = `options.color=="color"`, còn lại tính đen trắng) |
@@ -115,7 +115,7 @@ All files of an upload (`{id}.pdf`, `{id}.src.xlsx`, `{id}-d*.pdf`, page PNGs) c
 2. Spreadsheet source is normalised to `{id}.src.xlsx` (xlsx copied; csv -> xlsx by openpyxl with delimiter/encoding sniffing, text kept as text, widths 6-60; xls/ods -> xlsx via LibreOffice; if that fails, plain conversion with `note`).
 3. `prepare_xlsx` (openpyxl, never executes macros): unselected sheets get `sheet_state=hidden`; per selected sheet `fit_width` = fitToWidth 1 / fitToHeight 0, `one_page` = 1x1, `actual` = scale 100 without fit-to-page;
    orientation per sheet is landscape when the summed column widths exceed ~95 characters. Print areas are untouched. Caveat: openpyxl drops native charts, which can disappear from the printout.
-4. LibreOffice headless converts the prepared copy. Each run: own `-env:UserInstallation` profile whose `registrymodifications.xcu` sets macro security level 3, disables macro execution and never updates links;
+4. LibreOffice headless converts the prepared copy. Each run: own `-env:UserInstallation` profile whose `registrymodifications.xcu` sets macro security level 3, disables macro execution and never updates links (Writer `Content/Update/Link`=0 = never, Calc `Content/Update/Link`=1 = never; `BlockUntrustedRefererLinks`=true; dead HTTP(S) proxy);
    at most 2 soffice at once (`SOFFICE_CONCURRENCY`), killed as a process group after `SOFFICE_TIMEOUT` s (default 120) -> 400 "File quá lớn hoặc quá phức tạp để chuyển đổi (quá thời gian chờ)".
 5. Word and PowerPoint are converted once at upload; the preview and the printed pages come from that same PDF. "Slide mỗi trang" is the existing `pages_per_sheet` (1/2/4/6) option applied by `pdfprep.build`.
 

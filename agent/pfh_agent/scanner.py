@@ -240,35 +240,99 @@ def friendly_error(text: str) -> str:
 
 
 # ---------------------------------------------------------------- conversion (Pillow)
+MAX_TOTAL_PIXELS = 2_500_000_000   # decoded pixels per job (600 dpi colour A4 x 20 pages is about 0.7e9)
+MAX_PAGE_PIXELS = 300_000_000
+TOO_MUCH = ("Bản quét quá lớn để xử lý (%s). Hãy giảm độ phân giải, quét ít trang hơn hoặc chọn Xám/Đen trắng")
+
+
+def _page_image(Image, path: str):
+    """Decode one page to RGB or L (never kept after the caller is done with it)."""
+    im = Image.open(path)
+    im.load()
+    if im.mode in ("RGB", "L"):
+        return im
+    conv = im.convert("RGB" if im.mode in ("RGBA", "P", "CMYK") else "L")
+    im.close()
+    return conv
+
+
+def _write_pdf(pages: List[str], resolution: int, dest: str, Image) -> None:
+    """Stream pages into a PDF one at a time (JPEG-encoded, so memory stays about one decoded page)."""
+    n = len(pages)
+    offsets: List[int] = []
+    with open(dest, "wb") as out:
+        def obj(num: int, body: bytes) -> None:
+            while len(offsets) < num:
+                offsets.append(0)
+            offsets[num - 1] = out.tell()
+            out.write(b"%d 0 obj\n" % num + body + b"\nendobj\n")
+        out.write(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+        obj(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+        kids = b" ".join(b"%d 0 R" % (3 + 3 * i) for i in range(n))
+        obj(2, b"<< /Type /Pages /Count %d /Kids [%s] >>" % (n, kids))
+        for i, path in enumerate(pages):
+            im = _page_image(Image, path)
+            try:
+                w, h = im.size
+                gray = im.mode == "L"
+                buf = io.BytesIO()
+                im.save(buf, "JPEG", quality=85, dpi=(resolution, resolution))
+            finally:
+                im.close()
+            jpg = buf.getvalue()
+            buf.close()
+            pw, ph = w * 72.0 / resolution, h * 72.0 / resolution
+            pid = 3 + 3 * i
+            obj(pid, (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] /Resources << /XObject << /Im0 %d 0 R >> >> "
+                      b"/Contents %d 0 R >>" % (pw, ph, pid + 2, pid + 1)))
+            content = b"q %.2f 0 0 %.2f 0 0 cm /Im0 Do Q" % (pw, ph)
+            obj(pid + 1, b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream")
+            head = (b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /%s /BitsPerComponent 8 "
+                    b"/Filter /DCTDecode /Length %d >>\nstream\n" % (w, h, b"DeviceGray" if gray else b"DeviceRGB", len(jpg)))
+            obj(pid + 2, head + jpg + b"\nendstream")
+            del jpg
+            if out.tell() > MAX_BYTES:
+                raise ScanError("Bản quét quá lớn (trên 50 MB), hãy giảm độ phân giải hoặc chọn Xám/Đen trắng")
+        xref = out.tell()
+        out.write(b"xref\n0 %d\n0000000000 65535 f \n" % (len(offsets) + 1))
+        for o in offsets:
+            out.write(b"%010d 00000 n \n" % o)
+        out.write(b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(offsets) + 1, xref))
+
+
 def convert_pages(pages: List[str], fmt: str, resolution: int, dest: str) -> str:
-    """PNG/TIFF page files -> one PDF (all pages) or one JPEG (single page). Returns dest. ScanError on failure."""
+    """PNG/TIFF page files -> one PDF (all pages) or one JPEG (single page). Returns dest. ScanError on failure.
+    Pages are decoded one at a time; the total pixel count is checked from the headers before decoding anything."""
     from PIL import Image, UnidentifiedImageError
-    Image.MAX_IMAGE_PIXELS = 300_000_000
+    Image.MAX_IMAGE_PIXELS = MAX_PAGE_PIXELS
     if not pages:
         raise ScanError("Máy quét không trả về trang nào")
     if fmt == "jpeg" and len(pages) > 1:
         raise ScanError("Quét nhiều trang cần chọn định dạng PDF")
-    ims = []
     try:
+        total, colour = 0, False
         for p in pages:
-            im = Image.open(p)
-            im.load()
-            if im.mode in ("RGBA", "LA", "P", "I;16", "I", "F", "CMYK"):
-                im = im.convert("RGB" if im.mode in ("RGBA", "P", "CMYK") else "L")
-            ims.append(im)
+            with Image.open(p) as im:  # header only
+                total += im.size[0] * im.size[1]
+                colour = colour or im.mode not in ("1", "L", "I;16", "I", "F")
+        if total > MAX_TOTAL_PIXELS:
+            raise ScanError(TOO_MUCH % ("%d trang, %d dpi" % (len(pages), resolution)))
+        if len(pages) > 1 and colour and resolution >= 1200:
+            raise ScanError(TOO_MUCH % "nhiều trang màu 1200 dpi")
         if fmt == "jpeg":
-            if ims[0].mode == "1":
-                ims[0] = ims[0].convert("L")
-            ims[0].save(dest, "JPEG", quality=88, dpi=(resolution, resolution))
+            im = _page_image(Image, pages[0])
+            try:
+                im.save(dest, "JPEG", quality=88, dpi=(resolution, resolution))
+            finally:
+                im.close()
         else:
-            ims[0].save(dest, "PDF", save_all=True, append_images=ims[1:], resolution=float(resolution), quality=85)
+            _write_pdf(pages, resolution, dest, Image)
     except ScanError:
         raise
+    except MemoryError:
+        raise ScanError(TOO_MUCH % "thiếu bộ nhớ")
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as e:
         raise ScanError("Không đọc được ảnh từ máy quét (%s)" % type(e).__name__)
-    finally:
-        for im in ims:
-            im.close()
     if os.path.getsize(dest) > MAX_BYTES:
         raise ScanError("Bản quét quá lớn (trên 50 MB), hãy giảm độ phân giải hoặc chọn Xám/Đen trắng")
     return dest

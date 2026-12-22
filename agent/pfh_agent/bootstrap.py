@@ -56,6 +56,13 @@ def wheels_dir() -> str:
     return os.path.join(state_dir(), "wheels")
 
 
+def _mine_private(st) -> bool:
+    """Owned by the effective user and not group/other-writable (always true on Windows: per-user directory)."""
+    if not hasattr(os, "geteuid"):
+        return True
+    return st.st_uid == os.geteuid() and not (st.st_mode & 0o022)
+
+
 def _trusted(path: str) -> bool:
     """POSIX: state files steering a pip install must be owned by us and not group/world-writable, so a less
     privileged writer (e.g. the pfh-agent user's StateDirectory read by a root invocation) cannot plant them."""
@@ -66,15 +73,79 @@ def _trusted(path: str) -> bool:
     except OSError:
         return False
     import stat
-    return stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and not (st.st_mode & 0o022)
+    return stat.S_ISREG(st.st_mode) and _mine_private(st)
+
+
+def trusted_dir(path: str) -> bool:
+    """A real directory (not a symlink) that only we can write to."""
+    if not hasattr(os, "geteuid"):
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    import stat
+    return stat.S_ISDIR(st.st_mode) and _mine_private(st)
+
+
+def state_trusted() -> bool:
+    """The state dir and, when it exists, wheels/ are ours and closed to others. Checked before trusting any file in them."""
+    if not trusted_dir(state_dir()):
+        return False
+    w = wheels_dir()
+    return not os.path.lexists(w) or trusted_dir(w)
+
+
+def ensure_private_dir(path: str) -> None:
+    """mkdir -p with mode 0700 for what we create (umask-independent); an existing directory of ours that is
+    group/other-writable (e.g. created under umask 002) is tightened. Never follows or changes a foreign directory."""
+    parent = os.path.dirname(path)
+    if parent and parent != path and not os.path.isdir(parent):
+        ensure_private_dir(parent)
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    if hasattr(os, "geteuid"):
+        try:
+            st = os.lstat(path)
+            import stat
+            if stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and st.st_mode & 0o022:
+                os.chmod(path, st.st_mode & ~0o022)
+        except OSError:
+            pass
+
+
+def open_trusted(path: str):
+    """Open a state file with O_NOFOLLOW and vet the *descriptor* (regular file, ours, not g/o-writable). Returns the
+    fd or None. Everything is then read from that fd, so the path cannot be swapped between check and use."""
+    if not state_trusted():
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return None
+    try:
+        import stat
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or not _mine_private(st):
+            os.close(fd)
+            return None
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
 
 
 def _read(path: str):
-    if os.path.lexists(path) and not _trusted(path):
+    if not os.path.lexists(path):
+        return None
+    fd = open_trusted(path)
+    if fd is None:
         sys.stderr.write("pfh-agent: ignoring untrusted state file %s\n" % path)
         return None
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with os.fdopen(fd, "r", encoding="utf-8") as f:
             v = json.load(f)
         return v if isinstance(v, dict) else None
     except (OSError, ValueError):
@@ -83,7 +154,7 @@ def _read(path: str):
 
 def _write(path: str, obj: dict) -> None:
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        ensure_private_dir(os.path.dirname(path))
         tmp = path + ".tmp"
         if os.path.lexists(tmp):
             os.unlink(tmp)
@@ -193,23 +264,33 @@ def _rollback(m: dict, current: str) -> bool:
     _unlink(marker_path())  # whatever happens next, never loop on this marker
     ok = False
     want = str(m.get("prev_sha256", ""))
-    # only our own cache entry for exactly the previous version, with a recorded hash
-    if prev and (os.path.realpath(prev) != os.path.realpath(wheel_path(from_v)) or not want
-                 or (os.path.lexists(prev) and not _trusted(prev))):
+    # only our own cache entry for exactly the previous version, with a recorded hash, in a trusted state dir
+    if prev and (os.path.realpath(prev) != os.path.realpath(wheel_path(from_v)) or not want or not state_trusted()):
         sys.stderr.write("pfh-agent: rollback wheel %s not accepted\n" % prev)
         prev = ""
-    if prev and os.path.isfile(prev):
+    fd = open_trusted(prev) if prev else None
+    if prev and fd is None:
+        sys.stderr.write("pfh-agent: rollback wheel %s is not trusted\n" % prev)
+    if fd is not None:
+        import shutil
+        import tempfile
+        tmpd = tempfile.mkdtemp(prefix="pfh-rollback-")  # mode 0700
         try:
-            if sha256_file(prev) != want:
+            copy = os.path.join(tmpd, os.path.basename(prev))
+            with os.fdopen(fd, "rb") as src, open(copy, "wb") as dst:  # copy from the vetted descriptor
+                shutil.copyfileobj(src, dst, 1 << 20)
+            if sha256_file(copy) != want:  # hash and install the same bytes: the private copy
                 sys.stderr.write("pfh-agent: cached wheel %s is corrupt, no rollback\n" % prev)
             else:
-                p = subprocess.run(pip_args(prev), capture_output=True, text=True, timeout=PIP_TIMEOUT)
+                p = subprocess.run(pip_args(copy), capture_output=True, text=True, timeout=PIP_TIMEOUT)
                 ok = p.returncode == 0
                 if not ok:
                     sys.stderr.write("pfh-agent: rollback pip failed: %s\n" % (p.stderr or p.stdout)[-300:])
         except (OSError, subprocess.SubprocessError) as e:
             sys.stderr.write("pfh-agent: rollback failed: %s\n" % e)
-    else:
+        finally:
+            shutil.rmtree(tmpd, ignore_errors=True)
+    elif not prev:
         sys.stderr.write("pfh-agent: version %s fails to start and no previous wheel is cached\n" % current)
     msg = rollback_message(current, from_v) if ok else \
         "Bản %s lỗi khi khởi động, không quay về được %s (không có bản cũ)" % (current, from_v)

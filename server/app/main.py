@@ -21,6 +21,9 @@ def expire_uploads(now: float | None = None) -> None:
     db.x("DELETE FROM uploads WHERE expires_at < ?", (now,))
 
 
+FAILED_FILE_SECONDS = 24 * 3600
+
+
 def purge_old() -> None:
     auth.purge_sessions()
     pairing.sweep()
@@ -31,6 +34,10 @@ def purge_old() -> None:
     for r in db.q("SELECT id, file_path FROM jobs WHERE created_at < ? AND file_path != ''", (cutoff,)):
         Path(r["file_path"]).unlink(missing_ok=True)
     db.x("UPDATE jobs SET file_path='' WHERE created_at < ? AND file_path != ''", (cutoff,))
+    fcut = time.time() - FAILED_FILE_SECONDS  # failed jobs keep their file only 24 h (admin retry window)
+    for r in db.q("SELECT id, file_path FROM jobs WHERE status='failed' AND updated_at < ? AND file_path != ''", (fcut,)):
+        Path(r["file_path"]).unlink(missing_ok=True)
+    db.x("UPDATE jobs SET file_path='' WHERE status='failed' AND updated_at < ? AND file_path != ''", (fcut,))
     db.x("DELETE FROM jobs WHERE created_at < ?", (time.time() - config.JOB_HISTORY_SECONDS,))
     # orphan files / stale temp
     for d in (config.JOBS_DIR, config.TMP_DIR, config.UPLOADS_DIR):

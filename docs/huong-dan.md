@@ -41,3 +41,7 @@ Mở Print Far Home bằng Chrome, đăng nhập rồi chọn **Cài đặt ứn
 ### In qua Telegram
 
 Mở bot đã được chủ hệ thống cấu hình, gửi `/start` cùng mã liên kết lấy từ trang Print Far Home. Sau khi liên kết, gửi tài liệu cho bot. Bot cho xem trước và chọn tùy chọn trước khi gửi; nếu chính sách yêu cầu duyệt, bot sẽ báo khi job được xử lý.
+
+### Quyền riêng tư của file in
+
+File của job đã in xong hoặc bị huỷ được xoá ngay. File của job **lỗi** được giữ **24 giờ** để quản trị có thể bấm in lại, sau đó bị xoá tự động (không in lại được nữa, khi đó hãy tải file lên lại).

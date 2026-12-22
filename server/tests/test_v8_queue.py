@@ -192,7 +192,7 @@ def test_retry_with_and_without_file(tmp_path):
         # file gone (purged after 7 days)
         f.unlink()
         r = a.post("/api/queue/jobs/bad/retry")
-        assert r.status_code == 410 and "7 ngày" in r.json()["detail"]
+        assert r.status_code == 410 and "24 giờ" in r.json()["detail"]
         mk("ok", status="completed"), mk("nofile", status="failed", path=None)
         assert a.post("/api/queue/jobs/ok/retry").status_code == 409
         assert a.post("/api/queue/jobs/nofile/retry").status_code == 410
