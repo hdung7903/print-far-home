@@ -135,6 +135,7 @@ def test_security_rules():
         assert c.get("/api/me").status_code == 401
 
         # install commands refused over plain http
+        c.cookies.clear()  # drop the forged cookie: some httpx versions keep sending it alongside the new one
         assert c.post("/api/login", json={"password": "secret-pass-123"}).status_code == 200
         old = config.PUBLIC_URL
         from app import channel

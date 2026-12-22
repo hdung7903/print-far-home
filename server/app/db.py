@@ -46,6 +46,10 @@ CREATE TABLE IF NOT EXISTS telegram_links (
   chat_id INTEGER PRIMARY KEY, person_id TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS telegram_jobs (
   job_id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS push_subs (
+  endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, owner TEXT NOT NULL, role TEXT NOT NULL,
+  pw_fp TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS push_owner ON push_subs(owner);
 CREATE TABLE IF NOT EXISTS telegram_printed (
   upload_id TEXT PRIMARY KEY, created_at REAL NOT NULL);
 """
@@ -82,6 +86,7 @@ def init() -> None:
                                 ("jobs", "reject_reason", "TEXT NOT NULL DEFAULT ''"),
                                 ("agents", "last_update_at", "REAL"),
                                 ("agents", "last_update_error", "TEXT NOT NULL DEFAULT ''"),
+                                ("agents", "printer_status_json", "TEXT NOT NULL DEFAULT '{}'"),
                                 ("device_tokens", "pw_fp", "TEXT")):
             if col not in {r["name"] for r in _conn.execute(f"PRAGMA table_info({table})")}:
                 _conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")

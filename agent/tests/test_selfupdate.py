@@ -2,7 +2,7 @@ import asyncio
 import hashlib
 import time
 
-from pfh_agent import __main__ as entry
+from pfh_agent import app as entry, bootstrap
 from pfh_agent import selfupdate
 from pfh_agent.client import JobRun
 
@@ -222,7 +222,7 @@ def test_ts_net_name_needs_https_for_updates():
 
 def test_windows_supervisor_logs_child_output_to_state_dir(tmp_path, monkeypatch):
     import subprocess
-    monkeypatch.setattr(entry, "default_state_path", lambda: str(tmp_path / "state.json"))
+    monkeypatch.setattr(bootstrap, "default_state_path", lambda: str(tmp_path / "state.json"))
     seen = []
 
     def fake_call(args, env=None, stdin=None, stdout=None, stderr=None):
@@ -230,6 +230,6 @@ def test_windows_supervisor_logs_child_output_to_state_dir(tmp_path, monkeypatch
         stdout.write(b"child says hi\n")
         return 0
     monkeypatch.setattr(subprocess, "call", fake_call)
-    assert entry.supervise([]) == 0
+    assert bootstrap._supervise([]) == 0
     assert seen[0][0] is not subprocess.DEVNULL and seen[0][1] == subprocess.STDOUT
     assert (tmp_path / "agent.log").read_bytes() == b"child says hi\n"

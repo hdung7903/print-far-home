@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from pfh_agent import pair as pairmod
-from pfh_agent.__main__ import main
+from pfh_agent.app import main
 
 
 class FakeHub:

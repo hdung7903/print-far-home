@@ -17,7 +17,7 @@ dependencies = [
 test = ["pytest"]
 
 [project.scripts]
-pfh-agent = "pfh_agent.__main__:main"
+pfh-agent = "pfh_agent.bootstrap:main"
 
 [tool.setuptools]
 packages = ["pfh_agent", "pfh_agent.backends", "pfh_agent.diagnostics"]

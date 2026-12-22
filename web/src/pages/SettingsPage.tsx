@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, Loader2, ShieldAlert } from "lucide-react";
 import { api } from "../api";
 import { cn, relTime, SHORTCUT_RE } from "../util";
 import { CopyRow } from "../components/GuestAccess";
+import PushToggle from "../components/PushToggle";
 import AuditLog from "../components/AuditLog";
 import BackupRestore from "../components/BackupRestore";
 import AgentUpdateToggle from "../components/AgentUpdateToggle";
@@ -299,6 +300,7 @@ function AdminAccessSection() {
 const SECTIONS = [
   { id: "policy", label: "Chính sách in", sub: "Đen trắng, số bản, giờ in, duyệt lệnh lớn", el: () => <PolicySection /> },
   { id: "telegram", label: "Thông báo Telegram", sub: "Tin khi lỗi hoặc có lệnh chờ duyệt", el: () => <TelegramSection /> },
+  { id: "push", label: "Thông báo trên thiết bị", sub: "Lệnh chờ duyệt, máy in lỗi", el: () => <PushToggle what="lệnh chờ duyệt, máy in lỗi hoặc ngoại tuyến" /> },
   { id: "guest", label: "Truy cập khách", sub: "Mật khẩu chung nằm ở trang Người dùng", el: () => <GuestLinkSection /> },
   { id: "iphone", label: "iPhone", sub: "Phím tắt và mã cá nhân", el: () => <div className="space-y-6"><ShortcutSection /><TokensSection /></div> },
   { id: "agent-update", label: "Cập nhật agent", sub: "Tự cập nhật máy tính ở nhà", el: () => <AgentUpdateToggle /> },

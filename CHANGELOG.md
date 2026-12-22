@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.3.0
+- **Trạng thái máy in**: agent đọc mức mực/drum và trạng thái (hết giấy, kẹt giấy, nắp mở, ngoại tuyến) qua IPP của CUPS hoặc cờ win32print; trang Thiết bị hiện thanh mức, trang In cảnh báo khi máy có sự cố; thông báo Telegram khi chuyển sang trạng thái lỗi.
+- **Thông báo đẩy (Web Push)**: in xong/lỗi/được duyệt/bị từ chối báo về iPhone (PWA trên Màn hình chính, iOS 16.4+) và Android; admin nhận lệnh chờ duyệt và cảnh báo máy in. VAPID tự sinh, chỉ gửi tới dịch vụ push đã biết (chống SSRF).
+- **Agent tự quay về bản cũ**: bản mới lỗi khởi động quá 3 lần thì cài lại wheel trước đó, chặn bản lỗi 24 giờ và báo về hub (cần đã có một lần cập nhật trước đó để có wheel cũ).
+- CI GitHub Actions (server, agent, web, shell); hướng dẫn sử dụng `docs/huong-dan.md`; HEAD cho `/`, `/sw.js`, manifest.
+
 ## Unreleased (v2) — sửa lỗi bảo mật
 - Review PR #3 (v2.2): installer Linux không để root chạy mã user dịch vụ ghi được (dựng lại venv bằng root, launcher root-owned, `PFH_NO_AUTO_UPDATE=1` lúc cài thì không chown);
   bot token không còn lọt vào log httpx; sao lưu có chữ ký HMAC, allowlist settings, dry-run và xác nhận file ngoài; kiểm tra số trong file sao lưu;

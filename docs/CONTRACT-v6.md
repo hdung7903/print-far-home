@@ -66,9 +66,18 @@ backoff khi lỗi, chỉ khi đã cấu hình token; dừng khi token bị xoá)
   Agent báo `update_result ok` nhưng hello lại với đúng phiên bản cũ trong 1 giờ → hub ghi lỗi và dừng đẩy (backoff 6 giờ) để không lặp vô hạn.
   Hub ghi audit `agent_update_push` (tay/tự động) và `agent_auto_update`. Windows `supervise()` ghi output của agent vào `agent.log` trong thư mục
   state (xoay vòng khi > 5 MB).
-  **Chưa làm (việc sau): tự rollback khi bản mới crash trước khi gửi hello.** Cần giữ wheel/bản sao của phiên bản trước (agent hiện không có wheel cũ,
-  hub chỉ giữ bản mới nhất) cùng marker "update đang chờ xác nhận" trong `update.json` và bộ đếm crash khi khởi động; chỉ cài lại nếu có file cũ đã
-  kiểm tra sha256.
+  **Tự rollback khi bản mới không khởi động được (v2.3)**: `selfupdate.apply` cài xong thì lưu wheel vừa cài vào `<state>/wheels/` (giữ tối đa 2)
+  và ghi marker `<state>/pending.json` `{from_version, to_version, prev_wheel, prev_sha256, attempts:0}` trước khi thoát mã 75. Mọi lần khởi động đi
+  qua `pfh_agent/bootstrap.py` (console script `pfh-agent`, `python -m pfh_agent`; chỉ dùng stdlib, import app thật trong try/except): nếu marker còn và
+  phiên bản đang chạy == `to_version` thì `attempts += 1`; quá 3 lần mà chưa "khoẻ" (hello gửi được lên hub, hoặc sống 60 giây) thì cài lại
+  `prev_wheel` (kiểm sha256, cùng cờ `--no-deps --no-index`), ghi `rollback.json` (chặn đúng phiên bản đó 24 giờ: agent từ chối push, trừ `force`), xoá marker, thoát 75.
+  Lỗi import của bản mới cũng được tính (bootstrap thoát mã 1, service manager chạy lại). Sau rollback, hello đầu tiên gửi
+  `update_result ok=false error="Bản X lỗi khi khởi động, đã quay về Y"` -> hub ghi `last_update_error` + backoff sẵn có (không đổi server).
+  Giới hạn: chỉ rollback được khi wheel bản trước còn trong cache, tức là bản vừa cài cũng do self-update (lần cập nhật đầu sau khi cài bằng install script
+  không có wheel cũ: chỉ ghi log + chặn 24 giờ, không quay lại được; installer vẫn cài từ tarball nên chưa seed cache); nếu chính `bootstrap.py`/`__init__.py`
+  của bản mới hỏng thì không có gì chạy được để rollback. Khởi động lại: systemd `Restart=always`, `RestartSec=5`, `StartLimitIntervalSec=0`
+  (không bị giới hạn tốc độ); launchd `KeepAlive` + `ThrottleInterval 5`; Windows: `bootstrap._supervise` chạy lại tiến trình con khi thoát mã 75 và cả khi lỗi
+  khác (chờ 5 giây, bỏ cuộc sau 12 lần chết trong 30 giây để Task Scheduler restart-on-failure tiếp quản). Mã chương trình thật chuyển sang `pfh_agent/app.py`.
 - **Cài đặt Linux (review PR #3)**: root không bao giờ chạy mã mà user dịch vụ ghi được. `install.sh` luôn dựng lại `/opt/pfh-agent` bằng root
   (xoá cây cũ, tạo venv, pip) rồi mới `chown -R pfh-agent` (chỉ khi dịch vụ chạy bằng user `pfh-agent` và chưa tắt tự cập nhật bằng
   `PFH_NO_AUTO_UPDATE=1` lúc cài; nếu dịch vụ chạy bằng root thì không chown). `/usr/local/bin/pfh-agent` là script do root sở hữu: khi chạy bằng root

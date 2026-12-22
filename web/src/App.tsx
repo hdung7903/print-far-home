@@ -72,6 +72,16 @@ export default function App() {
 
   const logout = async () => {
     try {
+      const sub = await Promise.race([
+        navigator.serviceWorker.ready.then((reg) => reg.pushManager.getSubscription()),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2000)),
+      ]);
+      if (sub) {
+        try { await api.pushUnsubscribe(sub.endpoint); } catch { /* best effort */ }
+        await sub.unsubscribe();
+      }
+    } catch { /* push cleanup must not block logout */ }
+    try {
       await api.logout();
     } finally {
       qc.clear();

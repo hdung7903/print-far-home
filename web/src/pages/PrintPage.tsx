@@ -182,6 +182,16 @@ export default function PrintPage({ me }: { me: Me }) {
   }, [addFiles, addUpload, importLink]);
 
   const notYou = async () => {
+    try {
+      const sub = await Promise.race([
+        navigator.serviceWorker.ready.then((reg) => reg.pushManager.getSubscription()),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2000)),
+      ]);
+      if (sub) {
+        try { await api.pushUnsubscribe(sub.endpoint); } catch { /* best effort */ }
+        await sub.unsubscribe();
+      }
+    } catch { /* push cleanup must not block logout */ }
     try { await api.logout(); } catch { /* go back to login anyway */ }
     qc.clear();
     qc.invalidateQueries({ queryKey: ["whoami"] });
@@ -390,6 +400,12 @@ export default function PrintPage({ me }: { me: Me }) {
                   : outsideHours ? `Ngoài giờ cho phép in (${hoursText}).`
                   : needsApproval ? "Lệnh này lớn nên cần chủ máy duyệt trước khi in."
                   : `Hôm nay bạn còn ${remaining} trên ${limit} trang (lệnh này dùng ${estimate}).`}
+              </p>
+            )}
+            {selected?.online && selected.status?.blocking && (
+              <p role="status" className="mb-1 flex items-start gap-1.5 text-xs text-warn">
+                <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden strokeWidth={1.75} />
+                <span>{selected.name}: {selected.status.warning}. Bạn vẫn có thể gửi lệnh in, máy sẽ in khi hết lỗi.</span>
               </p>
             )}
             <p className="mb-2 min-h-[20px] truncate text-sm" aria-live="polite">

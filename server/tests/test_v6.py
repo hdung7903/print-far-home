@@ -732,7 +732,7 @@ def test_route_parity_includes_v6_routes():
 def test_safe_name_sanitizes():
     from app.notify import safe_name
     assert safe_name("a.pdf") == '"a.pdf"'
-    assert safe_name("evil\nname\r\n\t\x00 x\u202e.pdf") == '"evil name x .pdf"'
+    assert safe_name("evil\nname\r\n\t\x00 x\u202e\u061c\u00ad.pdf") == '"evil name x .pdf"'
     assert safe_name('he said "hi"') == '"he said \'hi\'"'
     out = safe_name("x" * 200)
     assert len(out) == 62 and out.startswith('"x') and out.endswith('…"')

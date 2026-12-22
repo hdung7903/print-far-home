@@ -15,7 +15,7 @@ from typing import Any, Dict, Optional
 import httpx
 import websockets
 
-from . import __version__, selfupdate
+from . import __version__, bootstrap, printerstatus, selfupdate
 from .backends.base import Backend, BackendError
 from .state import JobStore, default_state_path
 
@@ -24,6 +24,8 @@ log = logging.getLogger("pfh_agent.client")
 PRINTER_POLL = 5.0
 PRINTER_RESEND = 60.0
 JOB_POLL = 3.0
+STATUS_POLL = 60.0
+STATUS_RESEND = 600.0
 JOB_TIMEOUT = 30 * 60
 DIAG_TIMEOUT = 50.0
 BACKOFF_MIN, BACKOFF_MAX = 1.0, 30.0
@@ -76,6 +78,9 @@ class Agent:
         self._last_printers_json = ""
         self._last_printers_sent = 0.0
         self._bg: set = set()
+        self._printer_ids: list = []
+        self._status_sent: Dict[str, tuple] = {}
+        self._status_kick: Optional[asyncio.Event] = None
         self.restart_requested = False
         self._pending_update: Optional[Dict[str, Any]] = None
         self._updating = False
@@ -121,8 +126,12 @@ class Agent:
             log.info("Đã kết nối hub")
             await self._send({"type": "hello", "hostname": socket.gethostname(),
                               "os": os_name(), "version": __version__})
+            await self._after_hello()
             self._last_printers_json = ""
             poller = asyncio.ensure_future(self._printer_loop())
+            self._status_sent = {}
+            self._status_kick = asyncio.Event()
+            status_task = asyncio.ensure_future(self._status_loop())
             try:
                 async for raw in ws:
                     try:
@@ -132,6 +141,7 @@ class Agent:
                     await self._handle(msg)
             finally:
                 poller.cancel()
+                status_task.cancel()
         # normal close without exception: surface close code if any
         code = getattr(ws, "close_code", None)
         if code == 4401:
@@ -153,6 +163,7 @@ class Agent:
                 printers = await asyncio.to_thread(self.backend.list_printers)
                 js = json.dumps(printers, sort_keys=True, ensure_ascii=False)
                 now = time.time()
+                self._printer_ids = [str(p.get("id", "")) for p in printers if p.get("id")]
                 if js != self._last_printers_json or now - self._last_printers_sent >= PRINTER_RESEND:
                     await self._send({"type": "printers", "printers": printers})
                     self._last_printers_json, self._last_printers_sent = js, now
@@ -161,6 +172,35 @@ class Agent:
             except Exception as e:
                 log.error("Lỗi liệt kê máy in: %s", e)
             await asyncio.sleep(PRINTER_POLL)
+
+    async def _status_loop(self) -> None:
+        """Supply/state reporting: every STATUS_POLL s and right after each job; send on change or every STATUS_RESEND s."""
+        await asyncio.sleep(2.0)
+        while True:
+            try:
+                for pid in list(self._printer_ids)[:100]:
+                    st = await asyncio.to_thread(self.backend.printer_status, pid)
+                    if st is None:
+                        continue
+                    key, now = printerstatus.comparable(st), time.time()
+                    prev = self._status_sent.get(pid)
+                    if prev is None or prev[0] != key or now - prev[1] >= STATUS_RESEND:
+                        await self._send({"type": "printer_status", "printer": pid, "status": st})
+                        self._status_sent[pid] = (key, now)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.debug("Lỗi đọc trạng thái máy in: %s", e)
+            kick = self._status_kick
+            try:
+                if kick is not None:
+                    await asyncio.wait_for(kick.wait(), STATUS_POLL)
+                    kick.clear()
+                    await asyncio.sleep(3.0)  # let CUPS update its marker levels after the job
+                else:
+                    await asyncio.sleep(STATUS_POLL)
+            except asyncio.TimeoutError:
+                pass
 
     # ------------------------------------------------------------ messages
     async def _handle(self, msg: Dict[str, Any]) -> None:
@@ -195,10 +235,19 @@ class Agent:
         if status in TERMINAL:
             self.store.remove(run.job_id)
         await self._send({"type": "job_status", "job_id": run.job_id, "status": status, "message": message})
+        if status in TERMINAL and self._status_kick is not None:
+            self._status_kick.set()
         if status in TERMINAL and self._pending_update is not None:
             self._maybe_update()
 
     # ------------------------------------------------------------ self-update
+    async def _after_hello(self) -> None:
+        """Hub reached: the pending update (if any) is healthy; report a rollback that happened while we were down."""
+        bootstrap.confirm_healthy()
+        note = bootstrap.take_report()
+        if note:
+            await self._send({"type": "update_result", "ok": False, "version": __version__, "error": note[:300]})
+
     def _busy(self) -> bool:
         return any(r.status not in TERMINAL for r in self.jobs.values())
 
@@ -213,6 +262,10 @@ class Agent:
         except selfupdate.UpdateError as e:
             log.warning("Từ chối cập nhật agent %s: %s", version, e)
             await self._send({"type": "update_result", "ok": False, "version": __version__, "error": str(e)[:300]})
+            return
+        why = bootstrap.blocked(version)
+        if why and not msg.get("force"):
+            await self._send({"type": "update_result", "ok": False, "version": __version__, "error": why[:300]})
             return
         if not msg.get("force") and selfupdate.backoff_active(self.backoff_path):
             log.info("Bỏ qua cập nhật %s: vừa lỗi, thử lại sau 6 giờ", version)

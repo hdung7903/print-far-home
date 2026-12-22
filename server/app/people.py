@@ -55,6 +55,7 @@ def revoke_access(pid: str) -> None:
     o = owner_of(pid)
     db.x("DELETE FROM sessions WHERE owner=? OR person_id=?", (o, pid))
     db.x("DELETE FROM device_tokens WHERE owner=?", (o,))
+    db.x("DELETE FROM push_subs WHERE owner=?", (o,))
     db.x("DELETE FROM telegram_links WHERE person_id=?", (pid,))
 
 

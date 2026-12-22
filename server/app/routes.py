@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import agent_ws, audit, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, linkimport, monitor, notify, pairing, pdfprep, pdfwork, people, policy, uploads
+from . import agent_ws, audit, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, linkimport, monitor, notify, pairing, pdfprep, pdfwork, people, policy, printerstatus, uploads, webpush
 
 log = logging.getLogger("pfh.routes")
 router = APIRouter()
@@ -84,9 +84,13 @@ async def login(body: LoginBody, request: Request, response: Response):
 
 
 @router.post("/api/logout")
-def logout(request: Request, response: Response):
+def logout(request: Request, response: Response, body: dict | None = None):
     name = auth.cookie_name(channel.channel_of(request.scope))
-    auth.revoke(request.cookies.get(name))
+    token = request.cookies.get(name)
+    current = auth.current(request)
+    if body and isinstance(body.get("endpoint"), str) and current:
+        webpush.unsubscribe(current["owner"], body["endpoint"])
+    auth.revoke(token)
     response.delete_cookie(name)
     if channel.channel_of(request.scope) == "print":
         response.delete_cookie(auth.CLIENT_COOKIE)
@@ -200,7 +204,8 @@ def _printers(row, role: str = "admin") -> list[dict]:
                     "uri": p.get("uri", "") if role == "admin" else "", "state": p.get("state", "unknown"),
                     "message": p.get("message", ""), "is_brother": bool(p.get("is_brother", False)),
                     "connection": p.get("connection", "other"), "is_default": bool(p.get("is_default", False)),
-                    "capabilities": agent_ws.clean_caps(p.get("capabilities"))})
+                    "capabilities": agent_ws.clean_caps(p.get("capabilities")),
+                    "status": printerstatus.view(row, str(p.get("id", "")), role, online)})
     return out
 
 
@@ -1116,6 +1121,8 @@ def patch_person(pid: str, body: PersonPatch):
         db.x("UPDATE jobs SET person_name=? WHERE owner=?", (name, people.owner_of(pid)))
     if "disabled" in sent and body.disabled is not None:
         db.x("UPDATE people SET disabled=? WHERE id=?", (int(body.disabled), pid))
+        if body.disabled:
+            db.x("DELETE FROM push_subs WHERE owner=?", (people.owner_of(pid),))
     if "daily_page_limit" in sent:
         db.x("UPDATE people SET daily_page_limit=? WHERE id=?", (body.daily_page_limit, pid))
     audit.log("admin", "person_update", pid, ", ".join(sorted(k for k in sent if k in ("name", "disabled", "daily_page_limit"))))

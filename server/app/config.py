@@ -122,6 +122,9 @@ ENABLE_LOCAL_AGENT = os.environ.get("ENABLE_LOCAL_AGENT", "true").lower() in ("1
 LOCAL_AGENT_MODE = os.environ.get("LOCAL_AGENT_MODE", "spawn").lower()
 LOCAL_AGENT_TOKEN = os.environ.pop("LOCAL_AGENT_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
+VAPID_SUBJECT = os.environ.get("VAPID_SUBJECT", "").strip()
+if VAPID_SUBJECT and not VAPID_SUBJECT.startswith(("mailto:", "https://")):
+    raise ValueError("VAPID_SUBJECT must use mailto: or https:")
 # Secure cookies by default whenever the public URL is HTTPS; explicit COOKIE_SECURE wins.
 COOKIE_SECURE = _bool("COOKIE_SECURE") if "COOKIE_SECURE" in os.environ else PUBLIC_URL.startswith("https://")
 # Agent install commands run as root on the target machine, so only hand them out over HTTPS

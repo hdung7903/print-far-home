@@ -644,6 +644,12 @@ def test_sw_and_manifest_headers_and_spa_fallback(tmp_path, monkeypatch):
     with lan() as c:
         r = c.get("/sw.js")
         assert r.status_code == 200 and r.headers["cache-control"] == "no-cache" and "javascript" in r.headers["content-type"]
+        for path in ("/", "/sw.js", "/manifest.webmanifest"):
+            get, head = c.get(path), c.head(path)
+            assert head.status_code == get.status_code == 200
+            for header in ("content-type", "cache-control", "content-security-policy", "x-content-type-options"):
+                if header in get.headers:
+                    assert head.headers[header] == get.headers[header]
         r = c.get("/manifest.webmanifest")
         assert r.status_code == 200 and r.headers["content-type"].startswith("application/manifest+json")
         assert c.get("/icon.png").headers["content-type"] == "image/png"

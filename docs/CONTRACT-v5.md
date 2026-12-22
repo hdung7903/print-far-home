@@ -20,6 +20,8 @@ Admin (đều nằm dưới `/api/people*`, `/api/invites*` → thêm vào `auth
 - `GET /api/invites` (chưa thu hồi, kèm uses/expires), `DELETE /api/invites/{id}`.
 - `POST /api/people/{id}/sessions/revoke` → thu hồi mọi session + device token của người đó.
 
+Thay đổi sau review: `GET /i/{token}` chỉ kiểm tra link còn hợp lệ và chuyển tới trang mời; link chưa bị tiêu thụ ở bước GET. Trang web gọi `POST /api/invites/redeem` để nhận lời mời, tránh link preview trong chat làm mất lượt.
+
 Công khai:
 - `GET /i/{token}` (kênh print): hợp lệ (chưa thu hồi, chưa hết hạn, uses < max_uses, person không disabled) →
   tăng uses, tạo session role=user owner=`p:<id>` (cookie như v3, `pfh_session`; KHÔNG dùng pfh_client cho người có tên),

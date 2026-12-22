@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 
-from . import agent_ws, audit, auth, channel, config, db, hub, local_agent, monitor, pairing, pdfwork, routes, routes_v6, telegram_bot, uploads as uploads_mod
+from . import agent_ws, audit, auth, channel, config, db, hub, local_agent, monitor, pairing, pdfwork, routes, routes_push, routes_v6, telegram_bot, uploads as uploads_mod
 from .upload_guard import UploadGuard
 
 log = logging.getLogger("pfh")
@@ -106,6 +106,7 @@ app.add_middleware(UploadGuard)
 app.include_router(agent_ws.router)
 app.include_router(routes.router)
 app.include_router(routes_v6.router)
+app.include_router(routes_push.router)
 
 
 public_app = channel.wrap(app, None)    # channel from the socket (print unless tailnet peer+local)
@@ -124,7 +125,7 @@ HTML_HEADERS = {**NO_CACHE, "Content-Security-Policy": "frame-ancestors 'none'",
                 "X-Content-Type-Options": "nosniff"}
 
 
-@app.get("/{path:path}", include_in_schema=False)
+@app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
 def spa(path: str):
     if path == "api" or path.startswith("api/") or path == "agent" or path.startswith("agent/"):
         raise HTTPException(404, "Không tìm thấy")
