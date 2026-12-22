@@ -64,9 +64,22 @@ def invite(a, name="An", **kw):
     return r.json()
 
 
+class _Redirect:
+    def __init__(self, location):
+        self.status_code, self.headers = 303, {"location": location}
+
+
 def redeem(c, url_or_token):
+    """The web flow: GET /i/<token> only validates; the invite page then POSTs /api/invites/redeem."""
     path = url_or_token.split("/i/")[-1]
-    return c.get(f"/i/{path}", follow_redirects=False)
+    g = c.get(f"/i/{path}", follow_redirects=False)
+    assert g.status_code == 303
+    if not g.headers["location"].startswith("/#/invite?t="):
+        return g
+    r = c.post("/api/invites/redeem", json={"token": path})
+    if r.status_code == 200:
+        return _Redirect("/#/print?welcome=1")
+    return _Redirect("/#/print?switch=blocked" if r.status_code == 409 else "/#/login?invite=invalid")
 
 
 def person_client(a, name="An", **kw):
@@ -666,3 +679,174 @@ def test_migration_adds_columns_to_old_db(tmp_path):
         config.DATA_DIR = old
         config.JOBS_DIR, config.TMP_DIR, config.UPLOADS_DIR = (old / "jobs", old / "tmp", old / "uploads")
         db.init()
+
+
+# ---------------------------------------------------------------- security review fixes
+def test_admin_token_dies_with_password_change(monkeypatch):
+    from app import auth, config, devicetokens
+    with admin() as a:
+        tok = a.post("/api/me/tokens", json={"label": "adm"}).json()["token"]
+        assert devicetokens.lookup(tok, "admin") is not None
+        r = a.post("/api/share", headers={"Authorization": f"Bearer {tok}"}, files={"file": ("x.pdf", make_pdf(), "application/pdf")})
+        assert r.status_code == 200
+        h = r.json()["open_url"].rsplit("/s/", 1)[1]
+        monkeypatch.setattr(config, "APP_PASSWORD", "another-password-456")
+        assert devicetokens.lookup(tok, "admin") is None
+        # a handoff minted before the change still cannot be used to get an admin session after it
+        g = tail(app=admin_app).get(f"/s/{h}", follow_redirects=False)
+        assert g.status_code == 303 and g.headers["location"] == "/#/print?share_error=expired"
+        assert "set-cookie" not in g.headers
+        monkeypatch.setattr(config, "APP_PASSWORD", ADMIN_PW)
+        assert devicetokens.lookup(tok, "admin") is not None
+        # legacy row without a fingerprint is rejected
+        from app import db
+        db.x("UPDATE device_tokens SET pw_fp=NULL")
+        assert devicetokens.lookup(tok, "admin") is None
+        assert auth  # noqa
+
+
+def test_handoff_and_invite_do_not_replace_other_session():
+    from app import auth
+    with admin() as a:
+        c1, _ = person_client(a, "An")
+        inv1, inv2 = invite(a, "An2"), invite(a, "Binh")
+        # invite for Binh opened in An's browser: blocked, An stays logged in
+        before = c1.cookies.get(auth.USER_COOKIE)
+        r = redeem(c1, inv2["url"])
+        assert r.status_code == 303 and r.headers["location"] == "/#/print?switch=blocked"
+        assert c1.cookies.get(auth.USER_COOKIE) == before and c1.get("/api/me").json()["person"]["name"] == "An"
+        # handoff of Binh's token in An's browser: consumed, no switch
+        c2, _ = person_client(a, "Chi")
+        tok = c2.post("/api/me/tokens", json={"label": "ip"}).json()["token"]
+        s = lan().post("/api/share", headers={"Authorization": f"Bearer {tok}"}, files={"file": ("a.pdf", make_pdf(), "application/pdf")}).json()
+        h = s["open_url"].rsplit("/s/", 1)[1]
+        g = c1.get(f"/s/{h}", follow_redirects=False)
+        assert g.status_code == 303 and g.headers["location"] == "/#/print?switch=blocked"
+        assert c1.get("/api/me").json()["person"]["name"] == "An"
+        assert c1.get(f"/api/uploads/{s['upload']['id']}").status_code == 404
+        assert lan().get(f"/s/{h}", follow_redirects=False).headers["location"].endswith("share_error=expired")  # consumed
+        # same owner re-using own link keeps working
+        s2 = lan().post("/api/share", headers={"Authorization": f"Bearer {tok}"}, files={"file": ("a.pdf", make_pdf(), "application/pdf")}).json()
+        g2 = c2.get("/s/" + s2["open_url"].rsplit("/s/", 1)[1], follow_redirects=False)
+        assert g2.headers["location"] == f"/#/print?upload={s2['upload']['id']}"
+        assert redeem(c2, inv1["url"]).headers["location"] == "/#/print?switch=blocked"  # An's link in Chi's browser
+
+
+def test_pairing_alert_sanitizes_hostname(monkeypatch):
+    from app import notify, pairing
+    msgs = []
+    monkeypatch.setattr(notify, "emit", lambda kind, key, text, path="": kind == "pairing" and msgs.append(text))
+    monkeypatch.setattr(pairing, "create", lambda *a, **k: {"pair_id": "p1", "code": "123456"})
+    with admin() as a:
+        a.post("/api/agent/pair", json={"hostname": "x\"> <a href=evil>Bấm vào đây\n" + "y" * 80, "os": "linux", "version": "1"})
+        a.post("/api/agent/pair", json={"hostname": "Ấ ẩ", "os": "linux", "version": "1"})
+        a.post("/api/agent/pair", json={"hostname": "may-moi.local", "os": "linux", "version": "1"})
+    import re
+    m = re.search(r'máy "([^"]*)" \(', msgs[0])
+    assert m and re.fullmatch(r"[A-Za-z0-9._-]{1,40}", m.group(1)) and m.group(1).startswith("xahrefevil")
+    assert 'máy "không rõ"' in msgs[1]
+    assert 'máy "may-moi.local"' in msgs[2]
+
+
+def test_invite_get_is_side_effect_free_and_post_consumes():
+    from app import db
+    with admin() as a:
+        inv = invite(a, "Lan", max_uses=2)
+        tok = inv["url"].split("/i/")[-1]
+        c = lan()
+        for _ in range(3):  # a chat link preview must not burn the invite
+            g = c.get(f"/i/{tok}", follow_redirects=False)
+            assert g.status_code == 303 and g.headers["location"] == f"/#/invite?t={tok}"
+            assert g.headers["cache-control"] == "no-store" and g.headers["referrer-policy"] == "no-referrer"
+        assert "set-cookie" not in g.headers
+        assert db.q1("SELECT uses FROM invites")["uses"] == 0
+        assert c.get("/api/me").status_code == 401
+        pk = c.post("/api/invites/peek", json={"token": tok})
+        assert pk.status_code == 200 and pk.json() == {"name": "Lan"} and pk.headers["cache-control"] == "no-store"
+        assert db.q1("SELECT uses FROM invites")["uses"] == 0
+        r = c.post("/api/invites/redeem", json={"token": tok})
+        assert r.status_code == 200 and r.headers["referrer-policy"] == "no-referrer"
+        assert c.get("/api/me").json()["person"]["name"] == "Lan"
+        assert db.q1("SELECT uses FROM invites")["uses"] == 1
+        c2 = lan()
+        assert c2.post("/api/invites/redeem", json={"token": tok}).status_code == 200
+        c3 = lan()  # max_uses=2 reached
+        assert c3.post("/api/invites/redeem", json={"token": tok}).status_code == 404
+        assert c3.post("/api/invites/peek", json={"token": tok}).status_code == 404
+        assert c3.get(f"/i/{tok}", follow_redirects=False).headers["location"] == "/#/login?invite=invalid"
+        assert db.q1("SELECT uses FROM invites")["uses"] == 2
+
+
+def test_invite_redeem_conflict_does_not_consume_and_not_on_admin():
+    from app import db
+    with admin() as a:
+        c1, _ = person_client(a, "An")
+        inv = invite(a, "Binh")
+        tok = inv["url"].split("/i/")[-1]
+        r = c1.post("/api/invites/redeem", json={"token": tok})
+        assert r.status_code == 409 and "riêng tư" in r.json()["detail"]
+        assert db.q1("SELECT uses FROM invites WHERE id=?", (inv["invite"]["id"],))["uses"] == 0
+        assert a.post("/api/invites/redeem", json={"token": tok}).status_code == 404  # admin channel
+        assert admin_path_ok("/api/invites/redeem") is False and admin_path_ok("/api/invites") is True
+
+
+def admin_path_ok(path):
+    from app import auth
+    return auth.is_admin_path(path)
+
+
+def test_set_status_keeps_file_unless_transition_happened_and_pending_file_refused(tmp_path):
+    from app import db, hub
+    from app.main import public_app
+    f = tmp_path / "j.pdf"
+    f.write_bytes(b"%PDF-1.4 x")
+    db.upsert_agent("v5file", "F", "tok-v5file")
+    now = time.time()
+    for jid, st in (("jdone", "completed"), ("jpend", "pending_approval")):
+        db.x("DELETE FROM jobs WHERE id=?", (jid,))
+        db.x("INSERT INTO jobs(id,kind,filename,size,agent_id,printer_id,options_json,status,created_at,updated_at,file_path) "
+             "VALUES(?,?,?,?,?,?,?,?,?,?,?)", (jid, "file", "a.pdf", 1, "v5file", "p1", "{}", st, now, now, str(f)))
+    try:
+        # a terminal job cannot transition again -> its file is not touched
+        assert hub.set_status("jdone", "failed", "late") is False
+        assert f.exists()
+        # an agent must not fetch the file of a job still awaiting approval
+        c = TestClient(public_app, base_url="http://192.168.1.2", client=("192.168.1.2", 5))
+        h = {"Authorization": "Bearer tok-v5file"}
+        assert c.get("/api/agent/jobs/jpend/file", headers=h).status_code == 404
+        assert c.get("/api/agent/jobs/jdone/file", headers=h).status_code == 200
+        db.x("UPDATE jobs SET status='queued' WHERE id='jpend'")
+        assert c.get("/api/agent/jobs/jpend/file", headers=h).status_code == 200
+        assert hub.set_status("jpend", "failed", "x") is True
+        assert not f.exists()
+    finally:
+        db.x("DELETE FROM jobs WHERE id IN ('jdone','jpend')")
+        db.x("DELETE FROM agents WHERE id='v5file'")
+
+
+def test_csrf_guard_and_frame_headers(tmp_path, monkeypatch):
+    from app import config
+    from app.upload_guard import csrf_blocked
+    H = lambda **kw: [(k.replace("_", "-").encode(), v.encode()) for k, v in kw.items()]  # noqa: E731
+    assert csrf_blocked("POST", "/api/jobs", H(sec_fetch_site="cross-site", host="a.com"))
+    assert csrf_blocked("POST", "/api/jobs", H(sec_fetch_site="same-site", host="a.com"))
+    assert not csrf_blocked("POST", "/api/jobs", H(sec_fetch_site="same-origin", host="a.com"))
+    assert not csrf_blocked("POST", "/api/jobs", H(sec_fetch_site="none"))
+    assert csrf_blocked("DELETE", "/api/jobs/x", H(origin="https://evil.com", host="a.com"))
+    assert not csrf_blocked("POST", "/api/jobs", H(origin="https://a.com", host="a.com"))
+    assert csrf_blocked("POST", "/api/jobs", H(origin="null", host="a.com"))
+    assert not csrf_blocked("GET", "/api/jobs", H(sec_fetch_site="cross-site"))
+    assert not csrf_blocked("POST", "/api/share", H(sec_fetch_site="cross-site", authorization="Bearer pfh_x"))
+    assert not csrf_blocked("POST", "/api/agent/pair", H(sec_fetch_site="cross-site"))
+    assert not csrf_blocked("POST", "/api/login", H())  # non-browser clients send neither header
+    with admin() as a:
+        r = a.post("/api/logout", headers={"Sec-Fetch-Site": "cross-site"})
+        assert r.status_code == 403
+        r = a.post("/api/logout", headers={"Sec-Fetch-Site": "same-origin", "Origin": str(a.base_url).rstrip("/")})
+        assert r.status_code == 200
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<html></html>")
+    monkeypatch.setattr(config, "WEB_DIST", dist)
+    r = lan().get("/")
+    assert r.headers["content-security-policy"] == "frame-ancestors 'none'" and r.headers["x-frame-options"] == "DENY"

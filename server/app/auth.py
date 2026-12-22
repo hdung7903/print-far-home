@@ -19,7 +19,7 @@ SHARE_KEY = "share_password"
 ADMIN_OWNER = "admin"
 NOT_FOUND = "Không tìm thấy"
 # Endpoints only an admin may use; on the print channel they do not exist (404).
-ADMIN_ONLY = re.compile(r"^/api/(agents(/|$)|printers/test$|setup(/|$)|settings(/|$)|people(/|$)|invites(/|$)|dashboard$|audit$|backup(/|$)"
+ADMIN_ONLY = re.compile(r"^/api/(agents(/|$)|printers/test$|setup(/|$)|settings(/|$)|people(/|$)|invites(/(?!(redeem|peek)$)|$)|dashboard$|audit$|backup(/|$)"
                         r"|jobs/[^/]+/(approve|reject)$)")
 
 

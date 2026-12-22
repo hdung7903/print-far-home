@@ -21,8 +21,12 @@ def create(role: str, created_by: str, label: str) -> tuple[str, str]:
     tid = uuid.uuid4().hex[:12]
     token = PREFIX + secrets.token_urlsafe(32)
     owner = "admin" if role == "admin" else (created_by if created_by.startswith("p:") else f"tok:{tid}")
-    db.x("INSERT INTO device_tokens(id,token_sha256,owner,role,label,created_at,created_by_owner) VALUES(?,?,?,?,?,?,?)",
-         (tid, db.sha(token), owner, role, label, time.time(), created_by))
+    fp = None
+    if role == "admin":  # bound to the current admin password, like admin sessions
+        from . import auth
+        fp = auth._pw_fp()
+    db.x("INSERT INTO device_tokens(id,token_sha256,owner,role,label,created_at,created_by_owner,pw_fp) VALUES(?,?,?,?,?,?,?,?)",
+         (tid, db.sha(token), owner, role, label, time.time(), created_by, fp))
     return tid, token
 
 
@@ -34,9 +38,14 @@ def lookup(token: str | None, role: str, touch: bool = False) -> dict | None:
     """{"id","owner","role"} if token is a live token of `role`."""
     if not token or len(token) > 100 or not token.startswith(PREFIX):
         return None
-    r = db.q1("SELECT id, owner, role FROM device_tokens WHERE token_sha256=?", (db.sha(token),))
+    r = db.q1("SELECT id, owner, role, pw_fp FROM device_tokens WHERE token_sha256=?", (db.sha(token),))
     if not r or r["role"] != role:
         return None
+    if role == "admin":
+        import hmac
+        from . import auth
+        if not r["pw_fp"] or not hmac.compare_digest(r["pw_fp"], auth._pw_fp()):
+            return None  # created before a password change (or before the fingerprint existed)
     if touch:
         db.x("UPDATE device_tokens SET last_used_at=? WHERE id=?", (time.time(), r["id"]))
     if r["owner"].startswith("p:"):
@@ -90,7 +99,8 @@ def new_handoff(owner: str, role: str, upload_id: str) -> str:
         if len(_handoffs) >= MAX_HANDOFFS:
             for k in sorted(_handoffs, key=lambda k: _handoffs[k]["exp"])[:MAX_HANDOFFS // 10]:
                 del _handoffs[k]
-        _handoffs[h] = {"owner": owner, "role": role, "upload_id": upload_id, "exp": now + HANDOFF_TTL}
+        _handoffs[h] = {"owner": owner, "role": role, "upload_id": upload_id, "exp": now + HANDOFF_TTL,
+                        "pw_fp": _admin_fp() if role == "admin" else None}
     return h
 
 
@@ -100,14 +110,21 @@ def take_handoff(h: str, role: str) -> dict | None:
         v = _handoffs.pop(h, None)
     if not v or v["exp"] <= time.time() or v["role"] != role:
         return None
+    if role == "admin" and v.get("pw_fp") != _admin_fp():  # admin password changed since the handoff was minted
+        return None
     return v
+
+
+def _admin_fp():
+    from . import auth
+    return auth._pw_fp()
 
 
 # ---- rate limit: RATE_MAX link imports / shares per minute per owner
 _hits: dict[str, deque] = {}
 
 
-def rate_ok(owner: str) -> bool:
+def rate_ok(owner: str, maximum: int | None = None) -> bool:
     now = time.monotonic()
     with _hlock:
         if len(_hits) > 5000:
@@ -116,7 +133,7 @@ def rate_ok(owner: str) -> bool:
         d = _hits.setdefault(owner, deque())
         while d and now - d[0] > RATE_WINDOW:
             d.popleft()
-        if len(d) >= RATE_MAX:
+        if len(d) >= (maximum or RATE_MAX):
             return False
         d.append(now)
         return True

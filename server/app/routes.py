@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from . import agent_ws, audit, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, linkimport, monitor, notify, pairing, pdfprep, pdfwork, people, policy, uploads
@@ -93,26 +93,74 @@ def logout(request: Request, response: Response):
     return {"ok": True}
 
 
+def _other_session(request: Request, owner: str) -> bool:
+    """True when the request already carries a valid session of a DIFFERENT owner."""
+    cur = auth.current(request)
+    return cur is not None and cur["owner"] != owner
+
+
+_PRIVATE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+
 @router.get("/i/{token}", include_in_schema=False)
-async def redeem_invite(token: str, request: Request):
-    """Public invite link: opens a session for a named person (print channel only)."""
+async def open_invite(token: str, request: Request):
+    """Public invite link. Side-effect free (chat apps prefetch links): validates, then hands over to the web page,
+    which consumes the invite only when the person taps the button (POST /api/invites/redeem)."""
     if channel.channel_of(request.scope) == "admin":
         raise HTTPException(404, auth.NOT_FOUND)
     ip = request.client.host if request.client else ""
-    bad = RedirectResponse("/#/login?invite=invalid", status_code=303)
-    bad.headers["Cache-Control"] = "no-store"
+    if auth.login_locked(ip, "user") or await asyncio.to_thread(people.peek, token) is None:
+        if not auth.login_locked(ip, "user"):
+            auth.record_failure(ip, "user")
+        return RedirectResponse("/#/login?invite=invalid", status_code=303, headers=_PRIVATE_HEADERS)
+    return RedirectResponse(f"/#/invite?t={token}", status_code=303, headers=_PRIVATE_HEADERS)
+
+
+class InviteTokenBody(BaseModel):
+    token: str = Field(max_length=200)
+
+
+async def _invite_gate(request: Request) -> str:
+    if channel.channel_of(request.scope) == "admin":
+        raise HTTPException(404, auth.NOT_FOUND)
+    ip = request.client.host if request.client else ""
     if auth.login_locked(ip, "user"):
-        return bad
-    pid = await asyncio.to_thread(people.redeem, token)
+        raise HTTPException(429, auth.LOCK_MESSAGE.format(m=auth.lock_minutes(ip, "user")), headers=_PRIVATE_HEADERS)
+    return ip
+
+
+async def _invalid_invite(ip: str):
+    auth.record_failure(ip, "user")
+    await auth.fail_delay(auth.extra_delay(ip, "user"))
+    raise HTTPException(404, "Link mời không hợp lệ hoặc đã hết hạn", headers=_PRIVATE_HEADERS)
+
+
+@router.post("/api/invites/peek")
+async def peek_invite(body: InviteTokenBody, request: Request):
+    ip = await _invite_gate(request)
+    info = await asyncio.to_thread(people.peek, body.token)
+    if info is None:
+        await _invalid_invite(ip)
+    return JSONResponse({"name": info["name"]}, headers=_PRIVATE_HEADERS)
+
+
+@router.post("/api/invites/redeem")
+async def redeem_invite(body: InviteTokenBody, request: Request):
+    ip = await _invite_gate(request)
+    info = await asyncio.to_thread(people.peek, body.token)
+    if info is None:
+        await _invalid_invite(ip)
+    cur = auth.current(request)
+    if cur is not None and (info["person_id"] is None or cur["owner"] != people.owner_of(info["person_id"])):
+        # never replace someone else's session (login CSRF); checked BEFORE consuming a use
+        raise HTTPException(409, "Trình duyệt này đang đăng nhập bằng tài khoản khác. Hãy đăng xuất hoặc mở link "
+                                 "trong tab riêng tư rồi thử lại.", headers=_PRIVATE_HEADERS)
+    pid = await asyncio.to_thread(people.redeem, body.token)
     if pid is None:
-        auth.record_failure(ip, "user")
-        await auth.fail_delay(auth.extra_delay(ip, "user"))
-        return bad
-    resp = RedirectResponse("/#/print?welcome=1", status_code=303)
-    _set_cookie(request, resp, auth.cookie_name("print"), auth.make_token("user", people.owner_of(pid)),
-                config.SESSION_HOURS * 3600)
-    resp.headers["Cache-Control"] = "no-store"
-    resp.headers["Referrer-Policy"] = "no-referrer"
+        await _invalid_invite(ip)
+    owner = people.owner_of(pid)
+    resp = JSONResponse({"ok": True, "name": info["name"]}, headers=_PRIVATE_HEADERS)
+    _set_cookie(request, resp, auth.cookie_name("print"), auth.make_token("user", owner), config.SESSION_HOURS * 3600)
     return resp
 
 
@@ -318,8 +366,9 @@ async def agent_pair(body: PairBody, request: Request):
         res = pairing.create(body.hostname.strip()[:100], body.os.strip()[:20], body.version.strip()[:40], ip, admin=admin)
     except pairing.LimitError:
         raise HTTPException(429, "Quá nhiều yêu cầu ghép nối, thử lại sau")
-    host = body.hostname.strip()[:60] or "máy lạ"
-    notify.emit("pairing", res["pair_id"], f"Print Far Home: máy {host} ({body.os.strip()[:20] or '?'}) xin ghép nối, "
+    host = re.sub(r"[^A-Za-z0-9._-]", "", body.hostname)[:40] or "không rõ"
+    host_os = re.sub(r"[^A-Za-z0-9._-]", "", body.os)[:20] or "?"
+    notify.emit("pairing", res["pair_id"], f"Print Far Home: máy \"{host}\" ({host_os}) xin ghép nối, "
                                           "vào trang quản trị để duyệt.", "/#/devices")
     return res
 
@@ -533,18 +582,38 @@ def _file_saver(file: UploadFile):
     return save
 
 
+def _rate_key(owner: str) -> str:
+    """Named people and the admin have their own bucket; every guest (cookie session or guest token) shares one."""
+    return owner if owner == auth.ADMIN_OWNER or owner.startswith("p:") else "guest"
+
+
 def _rate_limit(owner: str) -> None:
-    if not devicetokens.rate_ok(owner):
+    if not devicetokens.rate_ok(_rate_key(owner)):
         raise HTTPException(429, "Bạn nhập link/chia sẻ quá nhanh (tối đa 10 lần mỗi phút), thử lại sau ít phút")
+
+
+_import_sem: "dict[object, asyncio.Semaphore]" = {}
+IMPORT_CONCURRENCY = 3
+IMPORT_GLOBAL_PER_MIN = 30
+
+
+def _import_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    for k in [k for k in _import_sem if k.is_closed()]:
+        del _import_sem[k]
+    return _import_sem.setdefault(loop, asyncio.Semaphore(IMPORT_CONCURRENCY))
 
 
 async def import_from_url(url: str, owner: str) -> dict:
     """Download a share link (SSRF-safe) and push it through the normal upload pipeline."""
     url = url.strip()
     linkimport.check_url(url)
+    if not devicetokens.rate_ok("global-import", IMPORT_GLOBAL_PER_MIN):
+        raise HTTPException(429, "Máy chủ đang nhận quá nhiều link, thử lại sau ít phút")
     raw = config.TMP_DIR / f"{uuid.uuid4().hex[:16]}.dl"
     try:
-        info = await linkimport.fetch(url, raw)
+        async with _import_semaphore():
+            info = await linkimport.fetch(url, raw)
 
         async def save(dest: Path) -> int:
             raw.replace(dest)
@@ -584,6 +653,8 @@ def my_tokens(p: dict = Depends(auth.require_user)):
 
 @protected.post("/api/me/tokens")
 def create_my_token(body: TokenBody, p: dict = Depends(auth.require_user)):
+    if p["owner"].startswith("tok:"):
+        raise HTTPException(403, "Mã cá nhân của khách không được tạo thêm mã khác")
     label = body.label.strip()
     if not 1 <= len(label) <= 40:
         raise HTTPException(400, "Tên mã phải dài từ 1 đến 40 ký tự")
@@ -654,6 +725,8 @@ def handoff_landing(handoff: str, request: Request):
     named = bool(h) and h["owner"].startswith("p:")  # named people do not depend on the share password
     if not h or (role == "user" and not named and not auth.share_enabled()):
         resp = RedirectResponse("/#/print?share_error=expired", status_code=303)
+    elif _other_session(request, h["owner"]):  # handoff consumed, identity not switched, upload not attached
+        resp = RedirectResponse("/#/print?switch=blocked", status_code=303)
     else:
         resp = RedirectResponse(f"/#/print?upload={h['upload_id']}", status_code=303)
         if role == "user" and not named:
@@ -1166,7 +1239,7 @@ def setup_done():
 def agent_job_file(job_id: str, request: Request):
     agent = auth.agent_from_request(request)
     r = db.q1("SELECT * FROM jobs WHERE id=? AND agent_id=?", (job_id, agent["id"]))
-    if not r or not r["file_path"] or not Path(r["file_path"]).is_file():
+    if not r or r["status"] == db.PENDING or not r["file_path"] or not Path(r["file_path"]).is_file():
         raise HTTPException(404, "Không tìm thấy file")
     return FileResponse(r["file_path"], media_type="application/pdf", filename=r["filename"])
 

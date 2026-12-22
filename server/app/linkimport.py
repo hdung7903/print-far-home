@@ -90,6 +90,14 @@ def ip_allowed(ip) -> bool:
         if ip.ipv4_mapped is not None:
             return ip_allowed(ip.ipv4_mapped)
         n = int(ip)
+        if n >> 32 == 0xFFFF0000:  # ::ffff:0:0:0/96 SIIT translated addresses
+            return False
+        if n >> 118 == 0x3FB:  # fec0::/10 site-local
+            return False
+        if n >> 80 == 0x0064FF9B0001:  # 64:ff9b:1::/48 local-use NAT64
+            return False
+        if n >> 32 == 0:  # ::/96 IPv4-compatible (also ::, ::1)
+            return False
         if n >> 32 == 0x64FF9B0000000000000000:  # 64:ff9b::/96
             return ip_allowed(ipaddress.IPv4Address(n & 0xFFFFFFFF))
         if n >> 112 == 0x2002:  # 6to4 2002::/16
@@ -98,7 +106,10 @@ def ip_allowed(ip) -> bool:
 
 
 async def resolve_public(host: str, port: int) -> list[str]:
-    infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError, OSError) as e:
+        raise httpcore.ConnectError(f"cannot resolve {host}") from e
     out: list[str] = []
     for fam, _, _, _, sa in infos:
         addr = sa[0].split("%")[0]

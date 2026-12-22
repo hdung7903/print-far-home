@@ -12,6 +12,7 @@ import SettingsPage from "./pages/SettingsPage";
 import DashboardPage from "./pages/DashboardPage";
 import PeoplePage from "./pages/PeoplePage";
 import IphonePage from "./pages/IphonePage";
+import InvitePage from "./pages/InvitePage";
 import SetupWizard from "./pages/SetupWizard";
 import Wordmark from "./components/Wordmark";
 import { Sheet, Spinner } from "./components/ui";
@@ -95,6 +96,7 @@ export default function App() {
     );
   }
   const isAdminChannel = who.data.channel === "admin";
+  if (!isAdminChannel && /^#\/?invite(\?|$)/.test(location.hash)) return <InvitePage />;
   if (!role) {
     const inviteInvalid = hashParams.get("invite") === "invalid";
     if (!isAdminChannel && !who.data.share_enabled) return <ShareDisabled inviteInvalid={inviteInvalid} />;
