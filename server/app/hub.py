@@ -112,7 +112,7 @@ def set_status(job_id: str, status: str, message: str = "", expected_updated_at:
         sql += " AND updated_at=?"
         args.append(expected_updated_at)
     n = db.x(sql, tuple(args))
-    if status in db.TERMINAL:
+    if n > 0 and status in db.TERMINAL:
         remove_file(job_id)
     if n > 0 and status == "failed":
         _notify_failed(job_id, message)

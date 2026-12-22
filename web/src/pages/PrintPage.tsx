@@ -58,6 +58,7 @@ export default function PrintPage({ me }: { me: Me }) {
   const [linkValue, setLinkValue] = useState("");
   const [linkBusy, setLinkBusy] = useState(false);
   const [welcome, setWelcome] = useState(false);
+  const [pendingLink, setPendingLink] = useState<string | null>(null);
   const [linkError, setLinkError] = useState("");
   const uid = useRef(0);
 
@@ -157,6 +158,7 @@ export default function PrintPage({ me }: { me: Me }) {
       if (params.get("welcome")) setWelcome(true);
       const shared = params.get("shared"), upId = params.get("upload"), err = params.get("share_error");
       clearHashParams("print");
+      if (params.get("switch") === "blocked") toast.error("Bạn đang đăng nhập bằng tài khoản khác — mở link này trong trình duyệt riêng tư hoặc đăng xuất trước.");
       if (err) toast.error(err === "expired" ? "Liên kết chia sẻ đã hết hạn. Hãy chia sẻ lại file từ ứng dụng." : "Không nhận được file chia sẻ");
       if (upId) {
         api.getUpload(upId).then(addUpload).catch((e: Error) => toast.error(`Không mở được file vừa chia sẻ: ${e.message}`));
@@ -166,7 +168,7 @@ export default function PrintPage({ me }: { me: Me }) {
           if (!p) { toast.error("Không nhận được file chia sẻ. Hãy thử chia sẻ lại."); return; }
           if (p.files.length) addFiles(p.files);
           const u = p.url || firstUrl(p.text) || firstUrl(p.title);
-          if (u) { setLinkValue(u); void importLink(u); }
+          if (u) setPendingLink(u);  // a shared link is only imported after the person confirms
           else if (!p.files.length) toast.error("Nội dung chia sẻ không có file hoặc link");
         });
       }
@@ -253,6 +255,16 @@ export default function PrintPage({ me }: { me: Me }) {
 
   return (
     <div className={cn("mx-auto w-full max-w-3xl", hasItems && "pb-[200px] md:pb-32")}>
+      {pendingLink && (
+        <div role="alertdialog" aria-label="Nhập link này?" className="mb-4 space-y-3 rounded-lg border border-line bg-surface p-4">
+          <p className="font-medium">Nhập link này?</p>
+          <p className="break-all text-sm text-muted">{pendingLink}</p>
+          <div className="flex gap-2">
+            <button className="btn-primary" onClick={() => { const u = pendingLink; setPendingLink(null); setLinkValue(u); void importLink(u); }}>Nhập link</button>
+            <button className="btn-quiet" onClick={() => setPendingLink(null)}>Bỏ qua</button>
+          </div>
+        </div>
+      )}
       {welcome && (
         <div role="status" className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-line bg-surface p-4">
           <div>

@@ -5,7 +5,7 @@
 //     "page"/"html" -> web page not file (422), "local" -> internal address (400), "slow" -> 5 s, anything else -> ok (PDF)
 //   - POST /api/share (Bearer pfh_...) + GET /s/<handoff> -> 303 /#/print?upload=<id>; /s/expired -> ?share_error=expired
 // v5 (v2.1) demo hooks: people/invites/policy/telegram/dashboard + pending_approval jobs (approve/reject).
-//   - PRINT channel: GET /i/demo (valid invite -> logs in as "Lan", 303 /#/print?welcome=1), /i/bad -> /#/login?invite=invalid
+//   - PRINT channel: GET /i/demo (303 /#/invite?t=demo; the page POSTs /api/invites/redeem {token:"demo"} which logs in as "Lan"), /i/bad -> /#/login?invite=invalid
 //   - policy.approval_over_pages (default 30) makes bigger user jobs pending_approval; admin approves on Tổng quan
 // Usage: node mock/server.mjs
 // Two listeners share one state (like the real hub's two channels):
@@ -170,9 +170,17 @@ const handler = (channel) => async (req, res) => {
   }
   hm = p.match(/^\/i\/([^/]+)$/);
   if (hm && channel === "print") {
-    if (hm[1] !== "demo") { res.writeHead(303, { location: "/#/login?invite=invalid" }); return res.end(); }
-    res.writeHead(303, { location: "/#/print?welcome=1", "set-cookie": [`pfh_session=u${userGen}; HttpOnly; SameSite=Strict; Path=/`, "pfh_person=p1; HttpOnly; SameSite=Strict; Path=/"] });
+    // side-effect free: only validates and hands over to the web page
+    const loc = hm[1] === "demo" ? "/#/invite?t=demo" : "/#/login?invite=invalid";
+    res.writeHead(303, { location: loc, "cache-control": "no-store", "referrer-policy": "no-referrer" });
     return res.end();
+  }
+  if (channel === "print" && req.method === "POST" && (p === "/api/invites/peek" || p === "/api/invites/redeem")) {
+    const d = JSON.parse((await body(req)).toString() || "{}");
+    if (d.token !== "demo") return send(res, 404, { detail: "Link mời không hợp lệ hoặc đã hết hạn" });
+    if (p === "/api/invites/peek") return send(res, 200, { name: "Lan" });
+    res.setHeader("set-cookie", [`pfh_session=u${userGen}; HttpOnly; SameSite=Strict; Path=/`, "pfh_person=p1; HttpOnly; SameSite=Strict; Path=/"]);
+    return send(res, 200, { ok: true, name: "Lan" });
   }
   if (p === "/api/whoami") {
     const role = roleOf(req, channel);

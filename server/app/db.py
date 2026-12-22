@@ -69,7 +69,8 @@ def init() -> None:
                                 ("sessions", "person_id", "TEXT"),
                                 ("jobs", "person_name", "TEXT NOT NULL DEFAULT ''"),
                                 ("jobs", "pages_estimate", "INTEGER NOT NULL DEFAULT 0"),
-                                ("jobs", "reject_reason", "TEXT NOT NULL DEFAULT ''")):
+                                ("jobs", "reject_reason", "TEXT NOT NULL DEFAULT ''"),
+                                ("device_tokens", "pw_fp", "TEXT")):
             if col not in {r["name"] for r in _conn.execute(f"PRAGMA table_info({table})")}:
                 _conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
         _conn.execute("UPDATE jobs SET person_name='Quản trị' WHERE person_name='' AND owner='admin'")

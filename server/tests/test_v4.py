@@ -112,7 +112,7 @@ def test_check_url_rules():
     ("169.254.169.254", False), ("100.64.0.1", False), ("100.127.255.254", False), ("0.0.0.0", False),
     ("224.0.0.1", False), ("240.0.0.1", False), ("::1", False), ("fd00::1", False), ("fe80::1", False),
     ("::ffff:127.0.0.1", False), ("::ffff:10.0.0.1", False), ("::ffff:100.64.0.1", False), ("::ffff:8.8.8.8", True),
-    ("64:ff9b::7f00:1", False), ("2002:7f00:1::1", False), ("ff02::1", False),
+    ("64:ff9b::7f00:1", False), ("::7f00:1", False), ("::ffff:0:808:808", False), ("fec0::1", False), ("64:ff9b:1::808:808", False), ("::808:808", False), ("::a00:1", False), ("2002:7f00:1::1", False), ("ff02::1", False),
 ])
 def test_ip_allowed(ip, ok):
     import ipaddress
@@ -653,3 +653,44 @@ def test_sw_and_manifest_headers_and_spa_fallback(tmp_path, monkeypatch):
         r = c.post("/share-target", follow_redirects=False)  # service worker not active yet
         assert r.status_code == 303 and r.headers["location"] == "/#/print"
         assert c.get("/api/nothing").status_code in (401, 404)
+
+
+def test_unresolvable_host_is_a_friendly_400(monkeypatch):
+    import asyncio
+    import socket
+    async def boom(self, *a, **k):
+        raise socket.gaierror(-2, "Name or service not known")
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", boom)
+    with admin() as a:
+        r = a.post("/api/uploads/url", json={"url": "https://nope.invalid/x.pdf"})
+        assert r.status_code == 400 and r.json()["detail"] == "Không kết nối được tới link này"
+
+
+def test_guest_rate_bucket_token_mint_refused_and_global_cap(local, monkeypatch):
+    from app import devicetokens
+    from app import routes
+    with admin() as a:
+        a.put("/api/settings/share-password", json={"password": SHARE_PW})
+    g1, g2 = lan(), lan(peer="192.168.1.51")
+    for g in (g1, g2):
+        assert g.post("/api/login", json={"password": SHARE_PW}).status_code == 200
+    devicetokens.reset_rate()
+    assert routes._rate_key("abc123") == "guest" and routes._rate_key("tok:1") == "guest"
+    assert routes._rate_key("p:1") == "p:1" and routes._rate_key("admin") == "admin"
+    for _ in range(5):
+        assert g1.post("/api/uploads/url", json={"url": "ftp://x/y"}).status_code == 400
+    for _ in range(5):
+        assert g2.post("/api/uploads/url", json={"url": "ftp://x/y"}).status_code == 400
+    assert g1.post("/api/uploads/url", json={"url": "ftp://x/y"}).status_code == 429  # shared guest bucket
+    # guest tokens cannot mint more tokens
+    tid, tok = devicetokens.create("user", "someone", "t")
+    p = {"owner": f"tok:{tid}", "role": "user"}
+    with pytest.raises(Exception) as e:
+        routes.create_my_token(routes.TokenBody(label="x"), p)
+    assert getattr(e.value, "status_code", None) == 403
+    # global per-minute cap
+    devicetokens.reset_rate()
+    monkeypatch.setattr(routes, "IMPORT_GLOBAL_PER_MIN", 2)
+    with admin() as a:
+        codes = [a.post("/api/uploads/url", json={"url": local + "/doc.pdf"}).status_code for _ in range(4)]
+    assert 429 in codes and codes[0] != 429

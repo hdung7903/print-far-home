@@ -115,6 +115,9 @@ def share_target_fallback():
 
 
 NO_CACHE = {"Cache-Control": "no-cache"}
+# The built web uses same-origin scripts/styles only, but frame-ancestors alone is enough against clickjacking.
+HTML_HEADERS = {**NO_CACHE, "Content-Security-Policy": "frame-ancestors 'none'", "X-Frame-Options": "DENY",
+                "X-Content-Type-Options": "nosniff"}
 
 
 @app.get("/{path:path}", include_in_schema=False)
@@ -134,5 +137,5 @@ def spa(path: str):
             return FileResponse(cand)
     index = root / "index.html"
     if index.is_file():
-        return FileResponse(index, headers=NO_CACHE)
+        return FileResponse(index, headers=HTML_HEADERS)
     return PlainTextResponse("Print Far Home: thiếu index.html trong WEB_DIST.")

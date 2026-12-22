@@ -162,18 +162,20 @@ def forced_admin_ok(scope) -> bool:
 
 
 def bridge_gateways(path: str | None = None) -> set:
+    """Real next-hop addresses from the Gateway column of /proc/net/route (default route + any non-zero gateway)."""
     out = set()
     try:
         with open(path or ROUTE_FILE) as f:
             for line in f.read().splitlines()[1:]:
                 p = line.split()
-                if len(p) < 8 or p[1] == "00000000" or p[2] != "00000000":
+                if len(p) < 3:
                     continue
-                dest = socket.inet_ntoa(struct.pack("<L", int(p[1], 16)))
-                mask = socket.inet_ntoa(struct.pack("<L", int(p[7], 16)))
-                net = ipaddress.ip_network(f"{dest}/{mask}", strict=False)
-                if net.is_private and net.prefixlen <= 30 and not net.is_loopback:
-                    out.add(net.network_address + 1)
+                gw = int(p[2], 16)
+                if gw == 0:
+                    continue
+                a = ipaddress.IPv4Address(socket.inet_ntoa(struct.pack("<L", gw)))
+                if a.is_private and not a.is_loopback:
+                    out.add(a)
     except (OSError, ValueError, struct.error):
         pass
     return out
@@ -240,6 +242,8 @@ def cloudflare_real_ip(app):
             a = _addr(client[0]) if client else None
             from_edge = a is not None and any(a.version == n.version and a in n for n in CLOUDFLARE_NETS)
             via_tunnel = mode == "tunnel" and a is not None and not a.is_global
+            if via_tunnel and config.CLOUDFLARED_IPS:  # restrict to the configured cloudflared peers
+                via_tunnel = _in(a, parse_networks(config.CLOUDFLARED_IPS))
             if from_edge or via_tunnel:
                 raw = next((v for k, v in scope.get("headers", []) if k == b"cf-connecting-ip"), None)
                 real = _addr(raw.decode("latin-1").strip()) if raw else None

@@ -36,6 +36,8 @@ const json = (body: unknown): RequestInit => ({ method: "POST", body: JSON.strin
 export const api = {
   login: (password: string) => request<{ ok: boolean; role: Role }>("/api/login", json({ password }), { noUnauth: true }),
   logout: () => request<{ ok: boolean }>("/api/logout", { method: "POST" }, { noUnauth: true }),
+  peekInvite: (token: string) => request<{ name: string }>("/api/invites/peek", json({ token }), { noUnauth: true }),
+  redeemInvite: (token: string) => request<{ ok: boolean; name: string }>("/api/invites/redeem", json({ token }), { noUnauth: true }),
   whoami: () => request<WhoAmI>("/api/whoami", {}, { noUnauth: true }),
   settings: () => request<Settings>("/api/settings"),
   setSharePassword: (password: string) =>

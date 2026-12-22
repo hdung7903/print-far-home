@@ -107,3 +107,20 @@ def redeem(token: str) -> str | None:
             pid = create(inv["name"])["id"]
             db.x("UPDATE invites SET person_id=? WHERE id=?", (pid, inv["id"]))  # later uses of this link = same person
         return pid
+
+
+def peek(token: str) -> dict | None:
+    """Validate WITHOUT consuming (safe for link-preview bots). {"name", "person_id"} or None."""
+    if not token or len(token) > 100 or not token.startswith("inv_"):
+        return None
+    inv = db.q1("SELECT * FROM invites WHERE token_sha256=? AND revoked=0 AND uses<max_uses "
+                "AND (expires_at IS NULL OR expires_at>?)", (db.sha(token), time.time()))
+    if not inv:
+        return None
+    pid = inv["person_id"]
+    if pid:
+        person = get(pid)
+        if not person or person["disabled"]:
+            return None
+        return {"name": person["name"], "person_id": pid}
+    return {"name": inv["name"], "person_id": None}

@@ -27,7 +27,19 @@ async function save(payload) {
   db.close();
 }
 
+function foreignReferrer(request) {
+  // A share sheet sends no referrer; a web page posting to /share-target does. Ignore cross-site posts.
+  const ref = request.referrer;
+  if (!ref || ref === "about:client") return false;
+  try {
+    return new URL(ref).origin !== self.location.origin;
+  } catch (_) {
+    return true;
+  }
+}
+
 async function handleShare(request) {
+  if (foreignReferrer(request)) return Response.redirect("/#/print", 303);
   try {
     const form = await request.formData();
     const files = form.getAll("file").filter((f) => typeof f !== "string" && f.size > 0);

@@ -85,6 +85,7 @@ AGENT_DIST = Path(os.environ["AGENT_DIST"]) if os.environ.get("AGENT_DIST") else
     REPO_ROOT / "dist" / "agent" if (REPO_ROOT / "dist" / "agent").is_dir() else Path("/srv/agent"))
 PORT = int(os.environ.get("PORT", "8080") or 8080)
 # Admin channel (CONTRACT-v3): dedicated listener + networks (default: Tailscale) that may administer.
+CLOUDFLARED_IPS = os.environ.get("CLOUDFLARED_IPS", "").strip()  # optional: peers allowed to set CF-Connecting-IP in tunnel mode
 ADMIN_PORT = int(os.environ.get("ADMIN_PORT", "").strip() or 8081)  # 0 = off
 ADMIN_HOST = os.environ.get("ADMIN_HOST", "").strip() or "127.0.0.1"
 ADMIN_NETWORKS = os.environ.get("ADMIN_NETWORKS", "").strip() or "tailscale"
