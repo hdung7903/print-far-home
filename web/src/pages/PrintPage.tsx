@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AlertTriangle, ChevronDown, ChevronUp, SlidersHorizontal, X } from "lucide-react";
-import { api, pageImageUrl, uploadFile } from "../api";
+import { api, pageImageUrl, uploadFile, uploadVersion } from "../api";
 import type { Me, PrintOptions, Printer, Upload } from "../types";
 import OptionsSheet from "../components/OptionsSheet";
 import PaperPreview from "../components/PaperPreview";
@@ -19,7 +19,6 @@ import { cn, extOf, firstUrl, formatSize, looksLikeUrl } from "../util";
 
 const LS_PRINTER = "pfh.printer";
 const LS_OPTS = "pfh.options.v2";
-const EXCEL_EXT = [".xls", ".xlsx", ".xlsm", ".ods", ".csv"];
 
 type Item = {
   uid: number; name: string; size: number; file?: File; url?: string; single: boolean; ranges: string;
@@ -335,12 +334,11 @@ export default function PrintPage({ me }: { me: Me }) {
           <div className="card">
           <ul className="divide-y divide-line" aria-label="Danh sách file">
             {items.map((it) => {
-              const ext = extOf(it.name);
               const active = current?.uid === it.uid;
               return (
                 <li key={it.uid} className={cn("flex items-center gap-3 px-3 py-2", active && items.length > 1 && "bg-sunken")}>
                   <button type="button" className="flex h-[44px] w-[44px] shrink-0 items-center justify-center" disabled={it.state !== "ready"} onClick={() => setSelUid(it.uid)} aria-label={`Xem trước ${it.name}`}>
-                    {it.upload && <img src={pageImageUrl(it.upload.id, 1, 120)} alt="" className="max-h-full max-w-full rounded-sm border border-line bg-white object-contain" loading="lazy" />}
+                    {it.upload && <img src={pageImageUrl(it.upload.id, 1, 120, uploadVersion(it.upload))} alt="" className="max-h-full max-w-full rounded-sm border border-line bg-white object-contain" loading="lazy" />}
                   </button>
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-medium" title={it.name}>{it.name}</div>
@@ -353,13 +351,6 @@ export default function PrintPage({ me }: { me: Me }) {
                       <div className="mt-1 h-1 overflow-hidden rounded-full bg-sunken" role="progressbar" aria-valuenow={it.progress} aria-valuemin={0} aria-valuemax={100} aria-label="Tiến độ tải lên">
                         <div className="h-full bg-ink transition-[width]" style={{ width: `${it.progress}%` }} />
                       </div>
-                    )}
-                    {EXCEL_EXT.includes(ext) && it.file && (
-                      <label className="mt-1 flex min-h-[32px] items-center gap-2 text-xs">
-                        <input type="checkbox" className="h-4 w-4 accent-ink" checked={it.single} disabled={it.state === "uploading"}
-                          onChange={(e) => { patchItem(it.uid, { single: e.target.checked }); void startUpload({ ...it, single: e.target.checked }, it.upload?.id); }} />
-                        Mỗi sheet vừa 1 trang
-                      </label>
                     )}
                   </div>
                   {it.state === "uploading" && <Spinner className="h-4 w-4 text-muted" />}
@@ -432,7 +423,8 @@ export default function PrintPage({ me }: { me: Me }) {
       )}
 
       <PrinterSheet open={printerOpen} onClose={() => setPrinterOpen(false)} printers={list} selected={sel} onPick={choose} isAdmin={isAdmin} />
-      <OptionsSheet open={optsOpen} onClose={() => setOptsOpen(false)} opts={view} set={setOpt} patch={patchOpts} printer={selected} current={current?.upload} summary={summary} policy={policy} />
+      <OptionsSheet open={optsOpen} onClose={() => setOptsOpen(false)} opts={view} set={setOpt} patch={patchOpts} printer={selected} current={current?.upload} summary={summary} policy={policy}
+        onOffice={current?.upload ? async (sheets, scaling) => { const u = await api.setOffice(current.upload!.id, sheets, scaling); patchItem(current.uid, { upload: u, ranges: "" }); } : undefined} />
     </div>
   );
 }

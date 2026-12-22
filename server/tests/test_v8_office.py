@@ -1,0 +1,191 @@
+import io
+import shutil
+import zipfile
+
+import openpyxl
+import pytest
+from pypdf import PdfReader
+
+from .test_v2 import _mk_agent, client, mkjob, pdf_pages, up  # noqa: F401  (sets env first)
+from app import config, convert, db, officeprep  # noqa: E402
+
+
+def make_xlsx(path, wide=False):
+    wb = openpyxl.Workbook()
+    a = wb.active
+    a.title = "Doanh thu"
+    a.append(["Tháng", "Tiền"])
+    a.append([1, 100])
+    if wide:
+        for i in range(1, 40):
+            a.cell(row=1, column=i + 2, value=f"cột {i}")
+            a.column_dimensions[openpyxl.utils.get_column_letter(i + 2)].width = 12
+    b = wb.create_sheet("Ẩn")
+    b.append(["x"])
+    b.sheet_state = "hidden"
+    wb.create_sheet("Trống")
+    c = wb.create_sheet("Chi phí")
+    c.append(["a", "b"])
+    wb.save(path)
+    return path
+
+
+def xlsx_bytes(tmp_path, **kw):
+    return make_xlsx(tmp_path / "t.xlsx", **kw).read_bytes()
+
+
+@pytest.fixture
+def fake_soffice(monkeypatch):
+    calls = []
+
+    def fake(src, fmt, out):
+        calls.append((src.name, fmt))
+        if fmt == "pdf":
+            out.write_bytes(pdf_pages(len(calls) + 1))  # page count differs per conversion
+        else:
+            shutil.copyfile(src, out)
+    monkeypatch.setattr(convert, "soffice_convert", fake)
+    monkeypatch.setattr(convert, "_office_to_pdf", lambda src, out, spp=False: out.write_bytes(pdf_pages(2)))
+    monkeypatch.setattr(config, "SOFFICE", "/fake/soffice")
+    return calls
+
+
+def test_prepare_applies_page_setup_and_hides(tmp_path):
+    src = make_xlsx(tmp_path / "a.xlsx", wide=True)
+    out = tmp_path / "o.xlsx"
+    officeprep.prepare_xlsx(src, out, ["Doanh thu", "Chi phí"], "fit_width")
+    wb = openpyxl.load_workbook(out)
+    d, hid, empty, c = wb["Doanh thu"], wb["Ẩn"], wb["Trống"], wb["Chi phí"]
+    assert d.sheet_properties.pageSetUpPr.fitToPage
+    assert (d.page_setup.fitToWidth, d.page_setup.fitToHeight) == (1, 0)
+    assert d.page_setup.orientation == "landscape" and c.page_setup.orientation == "portrait"
+    assert hid.sheet_state == "hidden" and empty.sheet_state == "hidden" and c.sheet_state == "visible"
+    officeprep.prepare_xlsx(src, out, ["Chi phí"], "one_page")
+    wb = openpyxl.load_workbook(out)
+    assert wb["Chi phí"].page_setup.fitToHeight == 1 and wb["Doanh thu"].sheet_state == "hidden"
+    assert wb.active.title == "Chi phí"
+    officeprep.prepare_xlsx(src, out, ["Doanh thu"], "actual")
+    d = openpyxl.load_workbook(out)["Doanh thu"]
+    assert not d.sheet_properties.pageSetUpPr.fitToPage and d.page_setup.scale == 100
+
+
+def test_prepare_rejects_bad_input(tmp_path):
+    src = make_xlsx(tmp_path / "a.xlsx")
+    for sel, sc in (([], "fit_width"), (["Nope"], "fit_width"), (["Chi phí"], "weird")):
+        with pytest.raises(Exception) as e:
+            officeprep.prepare_xlsx(src, tmp_path / "o.xlsx", sel, sc)
+        assert e.value.status_code == 400
+
+
+def test_inspect_and_default_selection(tmp_path):
+    sheets = officeprep.inspect_workbook(make_xlsx(tmp_path / "a.xlsx"))
+    by = {s["name"]: s for s in sheets}
+    assert by["Doanh thu"]["rows"] == 2 and by["Doanh thu"]["cols"] == 2
+    assert by["Ẩn"]["hidden"] and by["Trống"]["empty"]
+    assert officeprep.default_selection(sheets) == ["Doanh thu", "Chi phí"]
+
+
+def test_csv_to_xlsx(tmp_path):
+    src = tmp_path / "d.csv"
+    src.write_text("Tên;Số điện thoại\nAn;0912345678\nBình với tên dài hơn nhiều;0987\n", encoding="utf-8")
+    out = tmp_path / "d.xlsx"
+    officeprep.csv_to_xlsx(src, out)
+    ws = openpyxl.load_workbook(out).active
+    assert ws["B2"].value == "0912345678" and ws["A3"].value.startswith("Bình")  # leading zero kept
+    assert ws.column_dimensions["A"].width > ws.column_dimensions["B"].width - 5 and ws.column_dimensions["A"].width >= 20
+
+
+def test_zip_bomb_and_password_rejected(tmp_path, monkeypatch):
+    bomb = tmp_path / "b.xlsx"
+    with zipfile.ZipFile(bomb, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/big.xml", b"0" * (3 << 20))
+    monkeypatch.setattr(officeprep, "MAX_RATIO", 100)
+    with pytest.raises(Exception) as e:
+        officeprep.precheck(bomb, ".xlsx")
+    assert e.value.status_code == 400 and "quá lớn" in e.value.detail
+    monkeypatch.setattr(officeprep, "MAX_RATIO", 10 ** 9)
+    monkeypatch.setattr(officeprep, "MAX_UNZIPPED", 1 << 20)
+    with pytest.raises(Exception) as e:
+        officeprep.precheck(bomb, ".xlsx")
+    assert "quá lớn" in e.value.detail
+    enc = tmp_path / "e.xlsx"
+    enc.write_bytes(officeprep.OLE_MAGIC + b"\0" * 100)
+    with pytest.raises(Exception) as e:
+        officeprep.precheck(enc, ".xlsx")
+    assert e.value.detail == "File Excel có mật khẩu — không in được"
+    enc2 = tmp_path / "e.docx"
+    enc2.write_bytes(officeprep.OLE_MAGIC + b"\0" * 100)
+    with pytest.raises(Exception) as e:
+        officeprep.precheck(enc2, ".docx")
+    assert "Word" in e.value.detail
+
+
+def test_api_shape_rerender_and_cache(client, tmp_path, fake_soffice):
+    c = client
+    r = up(c, xlsx_bytes(tmp_path), "s.xlsx")
+    assert r.status_code == 200, r.text
+    u = r.json()["upload"]
+    o = u["office"]
+    assert o["kind"] == "spreadsheet" and o["scaling"] == "fit_width"
+    assert o["selected"] == ["Doanh thu", "Chi phí"]
+    assert {s["name"] for s in o["sheets"]} == {"Doanh thu", "Ẩn", "Trống", "Chi phí"}
+    assert u["pages"] == 2  # 1st fake conversion
+    n_pdf = lambda: len([x for x in fake_soffice if x[1] == "pdf"])
+    base = n_pdf()
+    r2 = c.post(f"/api/uploads/{u['id']}/office", json={"sheets": ["Chi phí"], "scaling": "one_page"})
+    assert r2.status_code == 200, r2.text
+    u2 = r2.json()["upload"]
+    assert u2["office"]["selected"] == ["Chi phí"] and u2["office"]["scaling"] == "one_page"
+    assert n_pdf() == base + 1 and u2["pages"] != u["pages"]
+    # same options again: cached derived pdf, no new conversion
+    c.post(f"/api/uploads/{u['id']}/office", json={"sheets": ["Chi phí"], "scaling": "one_page"})
+    assert n_pdf() == base + 1
+    # back to the original option set: cached too
+    r3 = c.post(f"/api/uploads/{u['id']}/office", json={"scaling": "fit_width", "sheets": ["Doanh thu", "Chi phí"]})
+    assert r3.json()["upload"]["pages"] == u["pages"] and n_pdf() == base + 1
+    assert c.get(f"/api/uploads/{u['id']}").json()["upload"]["office"]["selected"] == ["Doanh thu", "Chi phí"]
+    assert len(PdfReader(io.BytesIO(c.get(f"/api/uploads/{u['id']}/pdf").content)).pages) == u["pages"]
+    for body in ({"sheets": []}, {"sheets": ["Nope"]}, {"scaling": "x"}):
+        assert c.post(f"/api/uploads/{u['id']}/office", json=body).status_code == 400
+    c.delete(f"/api/uploads/{u['id']}")
+    assert not list(config.UPLOADS_DIR.glob(f"{u['id']}*"))
+
+
+def test_office_endpoint_rejects_non_spreadsheet(client, fake_soffice):
+    u = up(client, b"hello", "d.docx") if False else up(client, pdf_pages(2)).json()["upload"]
+    assert u["office"] is None
+    assert client.post(f"/api/uploads/{u['id']}/office", json={}).status_code == 400
+
+
+def test_password_xlsx_upload_message(client, tmp_path, fake_soffice):
+    r = up(client, officeprep.OLE_MAGIC + b"\0" * 64, "x.xlsx")
+    assert r.status_code == 400 and r.json()["detail"] == "File Excel có mật khẩu — không in được"
+
+
+def test_derived_hash_stable():
+    h = officeprep.options_hash
+    assert h(["a", "b"], "fit_width") == h(["b", "a"], "fit_width")
+    assert h(["a"], "fit_width") != h(["a"], "actual") != h(["a", "b"], "actual")
+
+
+def test_presentation_nup_page_count(client, fake_soffice):
+    c = client
+    aid, _, _ = _mk_agent(c)
+    u = up(c, pdf_pages(8, 400, 300)).json()["upload"]
+    for per, expect in ((1, 8), (2, 4), (4, 2), (6, 2)):
+        r = mkjob(c, u["id"], aid, pages_per_sheet=per)
+        assert r.status_code == 200, r.text
+        assert r.json()["job"]["pages"] == expect
+
+
+@pytest.mark.skipif(not config.SOFFICE, reason="LibreOffice not installed")
+def test_real_conversion_sheet_selection(client, tmp_path):
+    c = client
+    u = up(c, xlsx_bytes(tmp_path, wide=True), "r.xlsx").json()["upload"]
+    assert u["pages"] >= 1 and u["office"]["selected"] == ["Doanh thu", "Chi phí"]
+    full = u["pages"]
+    r = c.post(f"/api/uploads/{u['id']}/office", json={"sheets": ["Chi phí"], "scaling": "one_page"})
+    assert r.status_code == 200 and r.json()["upload"]["pages"] == 1 <= full
+    # csv through the same pipeline
+    x = up(c, b"a,b\n1,2\n", "s.csv").json()["upload"]
+    assert x["office"]["kind"] == "spreadsheet" and x["pages"] == 1

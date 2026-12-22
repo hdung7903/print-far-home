@@ -3,6 +3,8 @@ import logging
 import os
 import re
 import shutil
+import signal
+import threading
 import subprocess
 import weakref
 import tempfile
@@ -100,13 +102,69 @@ SINGLE_PAGE_FILTER = 'pdf:calc_pdf_Export:{"SinglePageSheets":{"type":"boolean",
 CALC_EXT = {".xls", ".xlsx", ".ods", ".csv"}
 
 
+MACRO_XCU = """<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="DisableMacrosExecution" oor:op="fuse"><value>true</value></prop></item>
+<item oor:path="/org.openoffice.Office.Calc/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>2</value></prop></item>
+<item oor:path="/org.openoffice.Office.Writer/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>2</value></prop></item>
+</oor:items>
+"""
+SOFFICE_TIMEOUT = float(os.environ.get("SOFFICE_TIMEOUT", "120"))
+_soffice_gate = threading.BoundedSemaphore(max(1, min(2, int(os.environ.get("SOFFICE_CONCURRENCY", "2")))))
+
+
+class SofficeTimeout(Exception):
+    pass
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except Exception:
+        pass
+
+
 def _soffice(src: Path, work: Path, fmt: str) -> subprocess.CompletedProcess:
+    """One headless soffice run with its own profile (macros off, links never updated); whole process group killed on timeout."""
     env = safe_env({"HOME": str(work), "USERPROFILE": str(work)})
-    profile = (work / "profile").as_uri()
-    return subprocess.run(
-        [config.SOFFICE, "--headless", "--norestore", f"-env:UserInstallation={profile}", "--convert-to", fmt,
-         "--outdir", str(work), str(src)],
-        capture_output=True, text=True, timeout=170, env=env)
+    prof = work / "profile"
+    (prof / "user").mkdir(parents=True, exist_ok=True)
+    (prof / "user" / "registrymodifications.xcu").write_text(MACRO_XCU, encoding="utf-8")
+    cmd = [config.SOFFICE, "--headless", "--norestore", "--nolockcheck", "--nodefault", "--nologo",
+           f"-env:UserInstallation={prof.as_uri()}", "--convert-to", fmt, "--outdir", str(work), str(src)]
+    with _soffice_gate:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+                                start_new_session=(os.name == "posix"))
+        try:
+            out, err = proc.communicate(timeout=SOFFICE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            _kill_tree(proc)
+            proc.communicate()
+            raise SofficeTimeout()
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def soffice_convert(src: Path, fmt: str, out: Path) -> None:
+    """Convert src with soffice to `fmt` (extension of `out`), result moved to out. HTTPException(400) in Vietnamese on failure."""
+    if not config.SOFFICE:
+        raise HTTPException(400, "Server chưa cài LibreOffice nên không in được file Office. Hãy xuất PDF trước.")
+    work = Path(tempfile.mkdtemp(prefix="pfh-so-", dir=config.TMP_DIR))
+    try:
+        res = work / (src.stem + out.suffix)
+        try:
+            proc = _soffice(src, work, fmt)
+        except SofficeTimeout:
+            raise HTTPException(400, "File quá lớn hoặc quá phức tạp để chuyển đổi (quá thời gian chờ)")
+        if proc.returncode != 0 or not res.exists():
+            log.error("soffice failed: %s %s", proc.stdout, proc.stderr)
+            raise HTTPException(400, "Không chuyển được file sang PDF. Nếu file có mật khẩu, hãy bỏ mật khẩu rồi tải lại")
+        shutil.move(str(res), out)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def _office_to_pdf(src: Path, out: Path, single_page_sheets: bool = False) -> None:
@@ -125,11 +183,11 @@ def _office_to_pdf(src: Path, out: Path, single_page_sheets: bool = False) -> No
                     proc = None
             if proc is None:
                 proc = _soffice(src, work, "pdf")
-        except subprocess.TimeoutExpired:
-            raise HTTPException(400, "Chuyển đổi sang PDF quá lâu")
+        except SofficeTimeout:
+            raise HTTPException(400, "File quá lớn hoặc quá phức tạp để chuyển đổi (quá thời gian chờ)")
         if proc.returncode != 0 or not res.exists():
             log.error("soffice failed: %s %s", proc.stdout, proc.stderr)
-            raise HTTPException(400, "Không chuyển được file sang PDF")
+            raise HTTPException(400, "Không chuyển được file sang PDF. Nếu file có mật khẩu, hãy bỏ mật khẩu rồi tải lại")
         shutil.move(str(res), out)
     finally:
         shutil.rmtree(work, ignore_errors=True)
