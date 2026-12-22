@@ -8,7 +8,7 @@ import uuid
 
 from fastapi import WebSocket
 
-from . import db, notify, pdfprep, webpush
+from . import db, jobqueue, notify, pdfprep, webpush
 
 log = logging.getLogger("pfh.hub")
 
@@ -112,7 +112,7 @@ def set_status(job_id: str, status: str, message: str = "", expected_updated_at:
         sql += " AND updated_at=?"
         args.append(expected_updated_at)
     n = db.x(sql, tuple(args))
-    if n > 0 and status in db.TERMINAL:
+    if n > 0 and status in db.TERMINAL and status != "failed":  # failed files stay (<= 7 days) so admin can retry
         remove_file(job_id)
     if n > 0 and status == "failed":
         _notify_failed(job_id, message)
@@ -169,6 +169,8 @@ async def dispatch(job_id: str) -> None:
     ws = conns.get(r["agent_id"])
     if ws is None:
         return
+    if r["status"] == "queued" and jobqueue.is_paused(r["agent_id"], r["printer_id"]):
+        return  # admin paused this printer: the job stays queued until resume
     frame = job_frame(r)
     if r["status"] in ("downloading", "printing"):
         frame["resume"] = True
@@ -196,8 +198,15 @@ async def _send_cancel(agent_id: str, job_id: str) -> None:
 async def deliver_pending(agent_id: str) -> None:
     for r in db.q("SELECT id FROM jobs WHERE agent_id=? AND status='canceling' ORDER BY created_at", (agent_id,)):
         await _send_cancel(agent_id, r["id"])
-    for r in db.q("SELECT id FROM jobs WHERE agent_id=? AND status IN ('queued','sent','downloading','printing') ORDER BY created_at",
-                  (agent_id,)):
+    for r in db.q("SELECT id FROM jobs WHERE agent_id=? AND status IN ('queued','sent','downloading','printing') "
+                  f"ORDER BY {jobqueue.ORDER}", (agent_id,)):
+        await dispatch(r["id"])
+
+
+async def deliver_printer(agent_id: str, printer_id: str) -> None:
+    """After resume/move: send the queued jobs of one printer in queue order."""
+    for r in db.q("SELECT id FROM jobs WHERE agent_id=? AND printer_id=? AND status='queued' "
+                  f"ORDER BY {jobqueue.ORDER}", (agent_id, printer_id)):
         await dispatch(r["id"])
 
 

@@ -1,11 +1,12 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { RotateCcw } from "lucide-react";
 import { api } from "../api";
 import { NO_CANCEL, TERMINAL } from "../components/Badges";
 import { ApprovalActions } from "../components/Approval";
-import { Empty, PageTitle, Spinner } from "../components/ui";
+import { Empty, PageTitle, Seg, Spinner } from "../components/ui";
+import HistoryView from "../components/HistoryView";
 import { cn, dayKey, dayLabel, formatSize, timeOfDay } from "../util";
 import { optionChips } from "../printopts";
 import { reprintFor, rememberJob } from "../reprint";
@@ -43,6 +44,13 @@ export default function JobsPage({ role }: { role: Role }) {
     onError: () => toast.error("File gốc đã hết hạn nên không in lại được. Hãy chọn file lại ở trang In"),
   });
 
+  const retry = useMutation({
+    mutationFn: api.queueRetry,
+    onSuccess: () => { toast.success("Đã đưa lệnh in vào hàng chờ lại"); qc.invalidateQueries({ queryKey: ["jobs"] }); },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const [tab, setTab] = useState<"recent" | "search">("recent");
+
   const groups = useMemo(() => {
     const out: { key: string; label: string; jobs: Job[] }[] = [];
     for (const j of jobs.data ?? []) {
@@ -56,6 +64,10 @@ export default function JobsPage({ role }: { role: Role }) {
   return (
     <div className="mx-auto max-w-3xl">
       <PageTitle>{role === "admin" ? "Lịch sử in" : "Lịch sử của tôi"}</PageTitle>
+      {role === "admin" && (
+        <div className="mb-4 max-w-xs"><Seg value={tab} onChange={setTab} label="Kiểu xem" options={[{ v: "recent", label: "Gần đây" }, { v: "search", label: "Tìm và xuất" }]} /></div>
+      )}
+      {role === "admin" && tab === "search" ? <HistoryView /> : <>
       {jobs.isLoading && <Spinner className="h-5 w-5 text-muted" />}
       {jobs.isError && <p role="alert" className="text-sm text-err">{(jobs.error as Error).message}</p>}
       {jobs.data?.length === 0 && <Empty title="Chưa có lệnh in nào">Các lần in sẽ hiện ở đây.</Empty>}
@@ -73,7 +85,7 @@ export default function JobsPage({ role }: { role: Role }) {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-baseline gap-2">
                         <span className="truncate font-medium">{j.kind === "test" ? "Trang in thử" : j.filename}</span>
-                        <span className={cn("shrink-0 text-xs font-medium", st.cls)}>{st.label}</span>
+                        <span className={cn("shrink-0 text-xs font-medium", st.cls)}>{st.label}{j.status === "queued" && j.queue_position ? `: thứ ${j.queue_position}` : ""}</span>
                       </div>
                       <div className="text-xs text-muted">
                         <time dateTime={new Date(j.created_at * 1000).toISOString()}>{timeOfDay(j.created_at)}</time>
@@ -86,8 +98,14 @@ export default function JobsPage({ role }: { role: Role }) {
                       {j.status === "pending_approval" && role !== "admin" && <p className="mt-0.5 text-xs text-muted">Lệnh sẽ được in sau khi chủ máy duyệt. Bạn có thể hủy nếu không cần nữa.</p>}
                       {j.status === "canceled" && j.reject_reason && <p className="mt-0.5 text-xs text-err">Chủ máy từ chối: {j.reject_reason}</p>}
                       {j.message && !(j.status === "canceled" && j.reject_reason) && <p className={cn("mt-0.5 text-xs", j.status === "failed" ? "text-err" : "text-muted")}>{j.message}</p>}
+                      {j.status === "queued" && j.printer_paused && <p className="mt-0.5 text-xs text-warn">Máy in đang tạm dừng, lệnh sẽ in khi chủ máy bật lại.</p>}
                       {j.status === "pending_approval" && role === "admin" && <ApprovalActions job={j} />}
                     </div>
+                    {role === "admin" && j.status === "failed" && !canAgain && (
+                      <button className="btn-ghost btn-sm shrink-0" onClick={() => retry.mutate(j.id)} disabled={retry.isPending && retry.variables === j.id} aria-label={`Thử in lại ${j.filename}`}>
+                        <RotateCcw className="h-4 w-4" aria-hidden strokeWidth={1.75} /> Thử lại
+                      </button>
+                    )}
                     {canAgain && (
                       <button className="btn-ghost btn-sm shrink-0" onClick={() => again.mutate(j)} disabled={again.isPending} aria-label={`In lại ${j.filename}`}>
                         <RotateCcw className="h-4 w-4" aria-hidden strokeWidth={1.75} /> In lại
@@ -103,6 +121,7 @@ export default function JobsPage({ role }: { role: Role }) {
           </section>
         ))}
       </div>
+      </>}
     </div>
   );
 }

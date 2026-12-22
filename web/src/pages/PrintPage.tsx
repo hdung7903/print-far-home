@@ -402,6 +402,11 @@ export default function PrintPage({ me }: { me: Me }) {
                   : `Hôm nay bạn còn ${remaining} trên ${limit} trang (lệnh này dùng ${estimate}).`}
               </p>
             )}
+            {selected?.paused && (
+              <p role="status" className="mb-2 flex items-start gap-2 rounded bg-warn-soft p-3 text-sm text-warn">
+                <span>Tạm dừng: chủ máy đang tạm dừng {selected.name}. Lệnh in sẽ xếp hàng và in khi máy được bật lại.</span>
+              </p>
+            )}
             {selected?.online && selected.status?.blocking && (
               <p role="status" className="mb-1 flex items-start gap-1.5 text-xs text-warn">
                 <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden strokeWidth={1.75} />

@@ -308,7 +308,7 @@ def test_timeout_sweep():
         assert _status(c, ids["sent"]) == "failed" and _status(c, ids["printing"]) == "failed"
         assert _status(c, ids["canceling"]) == "canceled"
         path = db.q1("SELECT file_path FROM jobs WHERE id=?", (ids["sent"],))["file_path"]
-        assert not Path(path).exists()
+        assert Path(path).exists()  # failed jobs keep the file for admin retry (purged after 7 days)
         db.x("UPDATE jobs SET updated_at=? WHERE id=?", (time.time() - 25 * 3600, ids["queued"]))
         hub.sweep_timeouts()
         assert _status(c, ids["queued"]) == "failed"

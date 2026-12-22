@@ -36,6 +36,8 @@ export type Printer = {
   is_default: boolean;
   capabilities: Capabilities;
   status?: PrinterReport | null;
+  /** Admin paused dispatch for this printer (docs/CONTRACT-v8.md): jobs wait in the hub queue. */
+  paused?: boolean;
 };
 
 export type Agent = {
@@ -125,6 +127,9 @@ export type Job = {
   person_name?: string | null;
   pages_estimate?: number | null;
   reject_reason?: string | null;
+  /** Own queued jobs only (admin: all): 1-based place on the printer. */
+  queue_position?: number;
+  printer_paused?: boolean;
 };
 
 export type Role = "admin" | "user";
@@ -224,4 +229,17 @@ export type Dashboard = {
   pending_pairing: number;
   alerts: { level: "error" | "warn"; text: string; since: number }[];
   top_people_30d: { name: string; pages: number }[];
+  monthly?: MonthlyStats;
 };
+
+export type PersonMonth = { name: string; jobs: number; pages: number; color_pages: number; mono_pages: number };
+export type MonthlyStats = { month: string; people: PersonMonth[] };
+
+export type QueueJob = { id: string; filename: string; person_name: string; pages_estimate: number; status: JobStatus; message: string;
+  created_at: number; kind: "file" | "test"; position?: number };
+export type PrinterQueue = {
+  agent_id: string; agent_name: string; printer_id: string; name: string; online: boolean; paused: boolean;
+  active: QueueJob[]; queued: QueueJob[];
+};
+export type HistoryFilter = { person?: string; printer?: string; agent_id?: string; status?: string; date_from?: string; date_to?: string; q?: string };
+export type HistoryPage = { items: Job[]; total: number; page: number; page_size: number; pages: number };

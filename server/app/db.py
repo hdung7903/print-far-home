@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS push_subs (
 CREATE INDEX IF NOT EXISTS push_owner ON push_subs(owner);
 CREATE TABLE IF NOT EXISTS telegram_printed (
   upload_id TEXT PRIMARY KEY, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS printer_pause (
+  agent_id TEXT NOT NULL, printer_id TEXT NOT NULL, paused_at REAL NOT NULL, PRIMARY KEY(agent_id, printer_id));
 """
 
 TERMINAL = ("completed", "failed", "canceled")
@@ -87,6 +89,7 @@ def init() -> None:
                                 ("agents", "last_update_at", "REAL"),
                                 ("agents", "last_update_error", "TEXT NOT NULL DEFAULT ''"),
                                 ("agents", "printer_status_json", "TEXT NOT NULL DEFAULT '{}'"),
+                                ("jobs", "queue_pos", "REAL NOT NULL DEFAULT 0"),
                                 ("device_tokens", "pw_fp", "TEXT")):
             if col not in {r["name"] for r in _conn.execute(f"PRAGMA table_info({table})")}:
                 _conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")

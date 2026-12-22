@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import agent_ws, audit, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, linkimport, monitor, notify, pairing, pdfprep, pdfwork, people, policy, printerstatus, uploads, webpush
+from . import agent_ws, audit, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, jobqueue, linkimport, monitor, notify, pairing, pdfprep, pdfwork, people, policy, printerstatus, uploads, webpush
 
 log = logging.getLogger("pfh.routes")
 router = APIRouter()
@@ -196,6 +196,7 @@ def _printers(row, role: str = "admin") -> list[dict]:
     except ValueError:
         plist = []
     out = []
+    paused = jobqueue.paused_set()
     for p in plist if isinstance(plist, list) else []:
         if not isinstance(p, dict):
             continue
@@ -205,7 +206,8 @@ def _printers(row, role: str = "admin") -> list[dict]:
                     "message": p.get("message", ""), "is_brother": bool(p.get("is_brother", False)),
                     "connection": p.get("connection", "other"), "is_default": bool(p.get("is_default", False)),
                     "capabilities": agent_ws.clean_caps(p.get("capabilities")),
-                    "status": printerstatus.view(row, str(p.get("id", "")), role, online)})
+                    "status": printerstatus.view(row, str(p.get("id", "")), role, online),
+                    "paused": (row["id"], str(p.get("id", ""))) in paused})
     return out
 
 
@@ -490,6 +492,7 @@ async def delete_agent(agent_id: str):
         hub.remove_file(r["id"])
     db.x("DELETE FROM jobs WHERE agent_id=?", (agent_id,))
     db.x("DELETE FROM agents WHERE id=?", (agent_id,))
+    jobqueue.forget_agent(agent_id)
     audit.log("admin", "agent_delete", agent_id)
     return {"ok": True}
 
@@ -896,7 +899,7 @@ def _create_job(kind: str, filename: str, size: int, agent, printer_id: str, opt
 
 
 def _job(r, p: dict) -> dict:
-    return {**db.job_dict(r), "mine": r["owner"] == p["owner"]}
+    return {**db.job_dict(r), "mine": r["owner"] == p["owner"], **jobqueue.annotate(r, p)}
 
 
 class TestBody(BaseModel):
@@ -1189,8 +1192,11 @@ def put_policy(body: policy.Policy):
 
 
 @admin_only.get("/api/dashboard")
-async def dashboard():
-    return await asyncio.to_thread(monitor.dashboard)
+async def dashboard(month: str | None = None):
+    try:
+        return await asyncio.to_thread(monitor.dashboard, None, month)
+    except jobqueue.QueueError as e:
+        raise HTTPException(e.code, e.msg)
 
 
 class TelegramBody(BaseModel):

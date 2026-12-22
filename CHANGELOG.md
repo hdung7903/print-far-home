@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.4.0
+- **Quản lý hàng chờ (admin)**: tạm dừng/tiếp tục từng máy in ở hub (job vẫn xếp hàng, người dùng thấy "Tạm dừng"), sắp xếp lên/xuống, hủy cả hàng chờ, chuyển job sang máy in khác tương thích, thử lại job lỗi (giữ file tối đa 7 ngày). Người dùng thấy "Đang chờ: thứ N" cho job của mình.
+- **Lịch sử có lọc và xuất CSV** (UTF-8 BOM, chống formula injection) và thống kê theo người trong tháng ở Tổng quan. Chi tiết: `docs/CONTRACT-v8.md`.
+
 ## v2.3.0
 - **Trạng thái máy in**: agent đọc mức mực/drum và trạng thái (hết giấy, kẹt giấy, nắp mở, ngoại tuyến) qua IPP của CUPS hoặc cờ win32print; trang Thiết bị hiện thanh mức, trang In cảnh báo khi máy có sự cố; thông báo Telegram khi chuyển sang trạng thái lỗi.
 - **Thông báo đẩy (Web Push)**: in xong/lỗi/được duyệt/bị từ chối báo về iPhone (PWA trên Màn hình chính, iOS 16.4+) và Android; admin nhận lệnh chờ duyệt và cảnh báo máy in. VAPID tự sinh, chỉ gửi tới dịch vụ push đã biết (chống SSRF).

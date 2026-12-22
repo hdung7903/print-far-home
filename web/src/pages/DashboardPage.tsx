@@ -116,6 +116,36 @@ export default function DashboardPage() {
 
             <Section title="Máy in"><PrinterRows d={d} /></Section>
 
+            <Section title="Theo người, tháng này" aside={<span className="text-xs text-muted">{d.monthly?.month}</span>}>
+              {!d.monthly || d.monthly.people.length === 0 ? (
+                <p className="card p-4 text-sm text-muted">Chưa có lượt in nào trong tháng.</p>
+              ) : (
+                <div className="card overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <caption className="sr-only">Số lệnh và số trang của từng người trong tháng {d.monthly.month}</caption>
+                    <thead><tr className="border-b border-line text-left text-xs text-muted">
+                      <th scope="col" className="px-4 py-2 font-medium">Người</th>
+                      <th scope="col" className="px-2 py-2 text-right font-medium">Lệnh</th>
+                      <th scope="col" className="px-2 py-2 text-right font-medium">Trang</th>
+                      <th scope="col" className="px-2 py-2 text-right font-medium">Màu</th>
+                      <th scope="col" className="px-4 py-2 text-right font-medium">Đen trắng</th>
+                    </tr></thead>
+                    <tbody className="divide-y divide-line tabular-nums">
+                      {d.monthly.people.map((p) => (
+                        <tr key={p.name}>
+                          <th scope="row" className="max-w-[10rem] truncate px-4 py-2 text-left font-normal">{p.name}</th>
+                          <td className="px-2 py-2 text-right">{nf(p.jobs)}</td>
+                          <td className="px-2 py-2 text-right font-medium">{nf(p.pages)}</td>
+                          <td className="px-2 py-2 text-right">{nf(p.color_pages)}</td>
+                          <td className="px-4 py-2 text-right">{nf(p.mono_pages)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Section>
+
             <Section title="Người in nhiều nhất" aside={<span className="text-xs text-muted">30 ngày qua</span>}>
               {d.top_people_30d.length === 0 ? (
                 <p className="card p-4 text-sm text-muted">Chưa có lượt in nào trong 30 ngày.</p>

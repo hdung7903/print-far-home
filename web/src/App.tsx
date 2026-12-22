@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Printer as PrinterIcon, History, Cpu, LogOut, Settings as SettingsIcon, LayoutDashboard, Users, Ellipsis } from "lucide-react";
+import { Printer as PrinterIcon, History, Cpu, LogOut, Settings as SettingsIcon, LayoutDashboard, Users, Ellipsis, ListOrdered } from "lucide-react";
 import { api, setUnauthHandler } from "./api";
 import { cn } from "./util";
 import { go, parseHash, useHashParams, type View } from "./route";
@@ -10,6 +10,7 @@ import JobsPage from "./pages/JobsPage";
 import DevicesPage from "./pages/DevicesPage";
 import SettingsPage from "./pages/SettingsPage";
 import DashboardPage from "./pages/DashboardPage";
+import QueuePage from "./pages/QueuePage";
 import PeoplePage from "./pages/PeoplePage";
 import IphonePage from "./pages/IphonePage";
 import InvitePage from "./pages/InvitePage";
@@ -22,6 +23,7 @@ type NavItem = { id: View; label: string; icon: typeof PrinterIcon };
 const NAV_ADMIN: NavItem[] = [
   { id: "dashboard", label: "Tổng quan", icon: LayoutDashboard },
   { id: "print", label: "In", icon: PrinterIcon },
+  { id: "queue", label: "Hàng chờ", icon: ListOrdered },
   { id: "jobs", label: "Lịch sử", icon: History },
   { id: "people", label: "Người dùng", icon: Users },
   { id: "devices", label: "Thiết bị", icon: Cpu },
@@ -182,6 +184,7 @@ export default function App() {
       <main className="p-4 pb-[calc(var(--nav-h)+var(--safe-bottom)+1rem)] md:p-8 md:pb-8">
         {isAdmin && cur === "dashboard" && <DashboardPage />}
         {isAdmin && cur === "people" && <PeoplePage />}
+        {isAdmin && cur === "queue" && <QueuePage />}
         {cur === "print" && <PrintPage me={me.data} />}
         {cur === "jobs" && <JobsPage role={role} />}
         {cur === "iphone" && <IphonePage me={me.data} />}

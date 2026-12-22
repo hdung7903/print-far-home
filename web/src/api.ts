@@ -1,4 +1,4 @@
-import type { AuditEntry, RestoreResult, CreatedInvite, Dashboard, Invite, Person, Policy, TelegramCfg, AdminToken, Agent, CreatedToken, PersonalToken, SetupStatus, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
+import type { AuditEntry, RestoreResult, CreatedInvite, Dashboard, HistoryFilter, HistoryPage, Invite, PrinterQueue, Person, Policy, TelegramCfg, AdminToken, Agent, CreatedToken, PersonalToken, SetupStatus, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
 
 type UnauthHandler = () => void;
 let onUnauth: UnauthHandler = () => {};
@@ -85,6 +85,17 @@ export const api = {
   approveJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}/approve`, { method: "POST" }),
   rejectJob: (id: string, reason?: string) => request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}/reject`, json({ reason: reason || undefined })),
   dashboard: () => request<Dashboard>("/api/dashboard"),
+  queue: () => request<{ printers: PrinterQueue[] }>("/api/queue").then((r) => r.printers),
+  queuePause: (agent_id: string, printer_id: string) => request<{ ok: boolean }>("/api/queue/pause", json({ agent_id, printer_id })),
+  queueResume: (agent_id: string, printer_id: string) => request<{ ok: boolean }>("/api/queue/resume", json({ agent_id, printer_id })),
+  queueCancelAll: (agent_id: string, printer_id: string) => request<{ ok: boolean; canceled: number }>("/api/queue/cancel-all", json({ agent_id, printer_id })),
+  queueReorder: (id: string, direction: "up" | "down" | "top" | "bottom") =>
+    request<{ ok: boolean }>(`/api/queue/jobs/${encodeURIComponent(id)}/reorder`, json({ direction })),
+  queueMove: (id: string, agent_id: string, printer_id: string) =>
+    request<{ ok: boolean }>(`/api/queue/jobs/${encodeURIComponent(id)}/move`, json({ agent_id, printer_id })),
+  queueRetry: (id: string) => request<{ ok: boolean }>(`/api/queue/jobs/${encodeURIComponent(id)}/retry`, { method: "POST" }),
+  history: (f: HistoryFilter, page: number, pageSize = 30) =>
+    request<HistoryPage>(`/api/jobs/history?${historyQuery(f, { page: String(page), page_size: String(pageSize) })}`),
   people: () => request<Person[]>("/api/people"),
   createPerson: (name: string) => request<Person>("/api/people", json({ name })),
   patchPerson: (id: string, p: { name?: string; disabled?: boolean; daily_page_limit?: number | null }) =>
@@ -115,6 +126,13 @@ export const api = {
     request<RestoreResult>("/api/backup/restore", json({ confirm: true, data, dry_run: !!opts.dryRun, accept_foreign: !!opts.acceptForeign })),
   cancelJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
+
+export function historyQuery(f: HistoryFilter, extra: Record<string, string> = {}): string {
+  const q = new URLSearchParams(extra);
+  for (const [k, v] of Object.entries(f)) if (v) q.set(k, v);
+  return q.toString();
+}
+export const historyCsvUrl = (f: HistoryFilter) => `/api/jobs/history.csv?${historyQuery(f)}`;
 
 export const pageImageUrl = (uploadId: string, n: number, w = 240) =>
   `/api/uploads/${encodeURIComponent(uploadId)}/pages/${n}.png?w=${w}`;
