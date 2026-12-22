@@ -96,6 +96,8 @@ async def agent_ws(ws: WebSocket):
                 agentupdate.on_result(aid, msg)
             elif t == "diagnostics":
                 hub.resolve_diagnostics(aid, msg)
+            elif t == "logs":
+                hub.resolve_logs(aid, msg)
             elif t == "job_status":
                 st = msg.get("status")
                 r = db.q1("SELECT * FROM jobs WHERE id=? AND agent_id=?", (msg.get("job_id"), aid))

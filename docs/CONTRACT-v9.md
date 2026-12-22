@@ -1,4 +1,4 @@
-# CONTRACT v9 — agent 1.2.1
+# CONTRACT v9 — agent 1.2.2
 
 ## Cảnh báo driver chung (tuỳ chọn, tương thích ngược)
 Mỗi phần tử máy in agent gửi trong `{"type":"printers"}` (và `hello`) có thể kèm thêm:
@@ -14,3 +14,8 @@ Agent Windows không còn báo `completed` khi SumatraPDF thoát mã 0 nhưng sp
 
 ## Log agent Windows
 `%LOCALAPPDATA%\pfh-agent\agent.log` (xoay vòng 1 MB x 3); token không bao giờ được ghi. Lỗi trước khi logging khởi động nằm ở `agent-console.log` cùng thư mục.
+
+## Xem nhật ký agent từ web (agent 1.2.2)
+- Route (chỉ kênh admin, kênh in công khai trả 404): `GET /api/agents/{id}/logs?lines=300` -> `{ok, path, text, error}`. `lines` bị kẹp 50..1000 (mặc định 300). 404 máy không tồn tại, 409 "Máy tính đang offline", 504 khi agent không trả lời trong ~20 giây. Agent báo version < 1.2.2 (hoặc rỗng / không đọc được) thì hub trả 409 "Agent cũ chưa hỗ trợ xem nhật ký, đợi tự cập nhật" mà không gửi gì. Hub không lưu nhật ký vào DB.
+- WS hub -> agent: `{"type":"logs","request_id","lines":300}`. Agent -> hub: `{"type":"logs","request_id","ok":bool,"path":str,"text":str,"error":str}`.
+- Agent ghi `agent.log` (xoay vòng 1 MB x 3) trên mọi hệ điều hành (từ 1.2.2; không ghi được thư mục trạng thái thì bỏ qua âm thầm; Linux vẫn ghi stderr cho journald). Agent đọc phần đuôi `agent.log` (+ `agent.<pid>.log` mới nhất nếu có, và `agent.log.1..3` khi file hiện tại ngắn), kèm 50 dòng cuối `agent-console.log(.1)` nếu có nội dung. Đọc trong một thread (mặc định 300 dòng, tối đa 1000; phần console có nhãn). `text` tối đa ~200 KB, decode utf-8 `errors="replace"`, mỗi dòng được lọc lại qua redaction (token agent, `Bearer`/`Basic`, userinfo và query của URL, `token/secret/password/key=...` kể cả có dấu nháy, token bot Telegram, mã ghép nối); hub lọc lại một lần nữa trước khi trả về (`server/app/logredact.py`, bản sao của `agent/pfh_agent/logtail.py`). Một request tại một thời điểm cho mỗi agent (các lời gọi đồng thời dùng chung kết quả); agent ngắt kết nối giữa chừng thì route trả 409 ngay. Không có file: `ok:false` + `error` tiếng Việt.

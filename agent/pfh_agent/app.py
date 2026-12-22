@@ -61,6 +61,25 @@ class _RedactFormatter(logging.Formatter):
         return out
 
 
+def _stderr_is(path: str) -> bool:
+    try:
+        a, b = os.fstat(sys.stderr.fileno()), os.stat(path)
+        return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+    except (OSError, AttributeError, ValueError):
+        return False
+
+
+def _unsafe_for_root(d: str) -> bool:
+    """Running as root on POSIX with a log dir another user owns: that user could swap agent.log for a symlink."""
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is None or geteuid() != 0:
+        return False
+    try:
+        return os.stat(d).st_uid != 0
+    except OSError:
+        return True
+
+
 def log_file_path() -> str:
     return os.path.join(os.path.dirname(default_state_path()), "agent.log")
 
@@ -98,8 +117,8 @@ class _SafeRotatingFileHandler(_RFH):
 
 
 def setup_logging() -> _Redact:
-    """stderr everywhere (journald on Linux). Windows additionally gets a rotating file
-    %LOCALAPPDATA%\\pfh-agent\\agent.log (1 MB x 3): pythonw has no console to read."""
+    """stderr everywhere (journald on Linux) plus a rotating file agent.log (1 MB x 3) in the state dir
+    (%LOCALAPPDATA%\\pfh-agent on Windows: pythonw has no console to read)."""
     root = logging.getLogger()
     root.setLevel(logging.INFO)
     redact = _Redact()
@@ -109,14 +128,21 @@ def setup_logging() -> _Redact:
     supervised = sys.platform == "win32" and bool(os.environ.get("PFH_SUPERVISED"))
     if sys.stderr is not None and not supervised:
         handlers.append(logging.StreamHandler(sys.stderr))
-    if sys.platform == "win32":
-        try:
-            path = log_file_path()
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            handlers.append(_SafeRotatingFileHandler(path, maxBytes=1024 * 1024, backupCount=3, encoding="utf-8"))
-        except OSError as e:
-            if sys.stderr is not None:
-                sys.stderr.write("pfh-agent: cannot open log file: %s\n" % e)
+    # Rotating file on every platform (the admin web reads it through the hub): Windows has no console, and on
+    # Linux/macOS stderr (journald / launchd) stays as well. Unwritable state dir: skip silently.
+    try:
+        path = log_file_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if _unsafe_for_root(os.path.dirname(path)):
+            raise OSError("log dir not root-owned while running as root: skipped")
+        handlers.append(_SafeRotatingFileHandler(path, maxBytes=1024 * 1024, backupCount=3, encoding="utf-8"))
+        if sys.platform == "darwin" and _stderr_is(os.path.join(os.path.dirname(path), "agent-console.log")):
+            # launchd sends stdout/stderr to agent-console.log (crashes, stray prints): don't duplicate every line.
+            # Any other stderr (the hub-spawned local agent, a terminal) keeps its stream handler.
+            handlers = [h for h in handlers if type(h) is not logging.StreamHandler]
+    except OSError as e:
+        if sys.platform == "win32" and sys.stderr is not None:
+            sys.stderr.write("pfh-agent: cannot open log file: %s\n" % e)
     for h in handlers:
         h.setFormatter(fmt)
         h.addFilter(redact)

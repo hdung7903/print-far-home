@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.5.3
+- **Xem nhật ký agent từ web** (agent 1.2.2): nút "Nhật ký" ở mỗi máy tính trong trang Thiết bị, và liên kết "Xem nhật ký" khi in thử lỗi. Hiện 300/1000 dòng cuối của `agent.log` (kèm `agent-console.log` nếu có), tô màu WARNING/ERROR, có Làm mới và Sao chép. Token và mã ghép nối được che; hub không lưu nhật ký. Xem `docs/CONTRACT-v9.md`.
+
 ## v2.5.2
 - **In ảnh HEIC/HEIF của iPhone**: hub đọc trực tiếp ảnh `.heic`/`.heif` (nhận dạng theo nội dung file, kể cả khi thiếu đuôi hoặc sai đuôi), tự xoay theo EXIF, dùng chung giới hạn kích thước/pixel như ảnh khác. Không cần bước "Chuyển đổi hình ảnh" trong phím tắt nữa.
 - **Phím tắt iPhone đơn giản hơn**: thay một phím tắt có nhiều nhánh "Nếu" bằng hai phím tắt nhỏ, mỗi cái 4 hành động ("In file" và "In link"). Viết lại `docs/ios-shortcut.md` và hướng dẫn ở trang Thêm vào iPhone cho khớp.

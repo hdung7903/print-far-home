@@ -516,6 +516,25 @@ async def diagnose_agent(agent_id: str):
     return {"report": report}
 
 
+LOGS_MIN_AGENT = (1, 2, 2)
+
+
+@admin_only.get("/api/agents/{agent_id}/logs")
+async def agent_logs(agent_id: str, lines: int = 300):
+    a = db.agent_by_id(agent_id)
+    if not a:
+        raise HTTPException(404, "Không tìm thấy máy")
+    ver = agentupdate.parse_version(a["version"] or "")
+    if not ver or ver < LOGS_MIN_AGENT:  # unknown / unparseable version = too old
+        raise HTTPException(409, "Agent cũ chưa hỗ trợ xem nhật ký, đợi tự cập nhật")
+    try:
+        return await hub.fetch_logs(agent_id, max(50, min(1000, lines)))
+    except KeyError:
+        raise HTTPException(409, "Máy tính đang offline")
+    except TimeoutError:
+        raise HTTPException(504, "Máy tính không phản hồi, thử lại sau")
+
+
 @protected.get("/api/printers")
 def list_printers(p: dict = Depends(auth.require_user)):
     out = []

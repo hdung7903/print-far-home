@@ -305,8 +305,26 @@ class Agent:
             task = asyncio.ensure_future(self._on_diagnose(str(msg.get("request_id", ""))))
             self._bg.add(task)
             task.add_done_callback(self._bg.discard)
+        elif t == "logs":
+            task = asyncio.ensure_future(self._on_logs(str(msg.get("request_id", "")), msg.get("lines")))
+            self._bg.add(task)
+            task.add_done_callback(self._bg.discard)
         else:
             log.debug("ignored message %s", t)
+
+    async def _on_logs(self, request_id: str, lines: Any) -> None:
+        """Send the redacted tail of agent.log (+ agent-console.log) read in a thread. Read-only."""
+        from . import logtail
+        from .app import log_file_path
+        path = log_file_path()
+        try:
+            res = await asyncio.wait_for(
+                asyncio.to_thread(logtail.read_logs, path, lines, [getattr(self.cfg, "token", "")]), 15)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            res = {"ok": False, "path": path, "text": "", "error": "Không đọc được nhật ký: %s" % type(e).__name__}
+        await self._send({"type": "logs", "request_id": request_id, **res})
 
     async def _on_diagnose(self, request_id: str) -> None:
         """Run the read-only diagnostics in a thread (hard cap DIAG_TIMEOUT) and send the report."""

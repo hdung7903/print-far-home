@@ -73,6 +73,8 @@ if [ "$(uname -s)" = "Darwin" ]; then
   "$DIR/venv/bin/pip" install --quiet --upgrade pip
   "$DIR/venv/bin/pip" install --quiet --upgrade "$PKG"
   mkdir -p "$HOME/Library/LaunchAgents"
+  STATE_DIR="$HOME/.local/state/pfh-agent"  # the agent's default state dir (the plist sets no XDG_STATE_HOME)
+  mkdir -p "$STATE_DIR"
   launchctl unload "$PLIST" 2>/dev/null || true
   umask 077
   cat > "$PLIST" <<PLISTEOF
@@ -90,8 +92,8 @@ $([ -n "$ALLOW_HTTP_LINE" ] && echo "    <key>PFH_ALLOW_HTTP</key><string>1</str
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>5</integer>
-  <key>StandardErrorPath</key><string>$DIR/agent.log</string>
-  <key>StandardOutPath</key><string>$DIR/agent.log</string>
+  <key>StandardErrorPath</key><string>$STATE_DIR/agent-console.log</string>
+  <key>StandardOutPath</key><string>$STATE_DIR/agent-console.log</string>
 </dict></plist>
 PLISTEOF
   chmod 600 "$PLIST"
@@ -105,7 +107,7 @@ PLISTEOF
     fi
   fi
   launchctl load "$PLIST"
-  log "Xong. Log: $DIR/agent.log (macOS: hãy thêm máy in Brother trong System Settings > Printers)"
+  log "Xong. Log: $STATE_DIR/agent.log (macOS: hãy thêm máy in Brother trong System Settings > Printers)"
   exit 0
 fi
 

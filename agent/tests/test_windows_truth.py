@@ -312,3 +312,21 @@ def test_cancel_never_deletes_untagged_jobs(monkeypatch):
     _fake_win32print(monkeypatch, deleted)
     b.cancel(job)
     assert deleted == []
+
+
+def test_other_users_document_name_is_never_logged(monkeypatch, caplog):
+    stranger = {"JobId": 77, "pDocument": "Bang-luong-thang-12.xlsx", "Status": 0}
+    b, job = make(monkeypatch, [[stranger]])
+    job.proc = Proc(0)  # exited: strangers are not adopted
+    with caplog.at_level(logging.INFO):
+        b.job_state(job)
+        b.job_state(job)
+    text = caplog.text
+    assert "Bang-luong" not in text and "xlsx" not in text
+    assert text.count("Spool job 77: document=<khác, 24 ký tự>") == 1  # id + length only, once
+    ours = {"JobId": 5, "pDocument": "pfh-j1.pdf", "Status": 0}
+    b, job = make(monkeypatch, [[ours]])
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        b.job_state(job)
+    assert "pfh-j1.pdf" in caplog.text  # tagged jobs keep the full name
