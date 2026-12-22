@@ -15,7 +15,7 @@ log = logging.getLogger("pfh.printerstatus")
 
 STATES = ("idle", "printing", "stopped", "unknown")
 REASONS = ("media-empty", "media-jam", "media-low", "toner-low", "toner-empty", "marker-supply-low",
-           "marker-supply-empty", "door-open", "cover-open", "offline", "paused", "error", "output-full", "attention")
+           "marker-supply-empty", "door-open", "cover-open", "offline", "paused", "error", "output-full", "attention", "warning")
 KINDS = ("toner", "drum", "ink", "other")
 MAX_MARKERS, MAX_REASONS, STALE_AFTER = 16, 20, 15 * 60.0
 COLOR_RE = re.compile(r"^(#[0-9a-fA-F]{3,8}|[A-Za-z]{3,20})$")
@@ -27,13 +27,16 @@ WARNINGS = (("offline", "Máy in ngoại tuyến", True), ("media-jam", "Kẹt g
             ("attention", "Máy in cần được kiểm tra", True), ("output-full", "Khay ra giấy đã đầy", True),
             ("toner-empty", "Hết mực", False), ("marker-supply-empty", "Hết mực", False),
             ("toner-low", "Sắp hết mực", False), ("marker-supply-low", "Sắp hết mực", False),
-            ("media-low", "Sắp hết giấy", False))
+            ("media-low", "Sắp hết giấy", False),
+            ("warning", "Máy in có cảnh báo", False))
 # transitions that notify: reason -> (notification subject shared with monitor.py where it overlaps, text)
 NOTIFY = {"media-empty": ("hết giấy", "Hết giấy"), "media-jam": ("kẹt giấy", "Kẹt giấy"),
           "door-open": ("đang mở nắp", "Nắp đang mở"), "cover-open": ("đang mở nắp", "Nắp đang mở"),
           "offline": ("ngoại tuyến", "Máy in ngoại tuyến"), "toner-low": ("sắp hết mực", "Sắp hết mực"),
           "toner-empty": ("hết mực", "Hết mực"), "output-full": ("đầy khay ra", "Khay ra giấy đã đầy"),
           "attention": ("cần kiểm tra", "Máy in cần được kiểm tra")}
+
+LONG_DEDUPE = {"toner-low", "media-low", "warning"}   # may flap around a threshold: alert at most every 12 h
 
 _lock = threading.Lock()   # serialises read-modify-write of one agent's status map
 _last_status: dict[tuple[str, str], float] = {}
@@ -134,7 +137,8 @@ def on_status(aid: str, agent_name: str, msg: dict, now: float | None = None) ->
         if text in sent:
             continue
         sent.add(text)
-        notify.emit("printer", f"{aid}:{pid}:{subject}", f"Print Far Home: máy in {name} ({_text(agent_name, 60)}): {text}.")
+        notify.emit("printer", f"{aid}:{pid}:{subject}", f"Print Far Home: máy in {name} ({_text(agent_name, 60)}): {text}.",
+                    dedupe=notify.LONG_DEDUPE if code in LONG_DEDUPE else notify.DEDUPE)
     return True
 
 

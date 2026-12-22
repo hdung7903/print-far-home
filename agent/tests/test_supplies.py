@@ -25,11 +25,30 @@ def test_wmi_codes():
     assert r(detected=5) == ["toner-low"] and r(detected=6) == ["toner-empty"]
     assert r(detected=7) == ["door-open"] and r(detected=8) == ["media-jam"]
     assert r(detected=9) == ["offline"] and r(detected=10) == ["attention"] and r(detected=11) == ["output-full"]
-    assert r(detected=2) == [] and r(detected=0) == [] and r(detected=None) == []
-    assert r(extended=[4, 6]) == ["media-empty", "toner-empty"]
+    assert r(detected=2) == [] and r(detected=0) == [] and r(detected=1) == [] and r(detected=None) == []
     assert r(ext_status=7) == ["offline"] and r(ext_status=8) == ["paused"] and r(ext_status=3) == []
-    assert r(printer_state=5) == ["media-empty"] and r(printer_state=19) == ["toner-empty"]
-    assert r(detected=4, printer_state=5) == ["media-empty"]   # no duplicates
+    assert r(detected=4, extended=[4]) == ["media-empty"]   # no duplicates
+
+
+def test_wmi_extended_error_enum_differs_from_detected():
+    """ExtendedDetectedErrorState: 9 Service Requested (NOT offline), 10 Output Bin Full, 11 Paper Problem, 13 User Intervention."""
+    r = ps.reasons_from_wmi
+    assert r(extended=[9]) == ["attention"] and "offline" not in r(extended=[9])
+    assert r(extended=[10]) == ["output-full"] and r(extended=[11]) == ["attention"]
+    assert r(extended=[12]) == ["attention"] and r(extended=[13]) == ["attention"] and r(extended=[14]) == ["attention"]
+    assert r(extended=[15]) == [] and r(extended=[2]) == [] and r(extended=[0, 1]) == []
+    assert r(extended=[4, 6]) == ["media-empty", "toner-empty"] and r(extended=[8]) == ["media-jam"]
+    assert r(extended=5) == ["toner-low"]          # a scalar is tolerated
+    assert r(detected=10, extended=[10]) == ["attention", "output-full"]
+
+
+def test_job_reasons_only_head_or_printing():
+    stuck_behind = [{"JobId": 1, "Position": 1, "Status": 0}, {"JobId": 2, "Position": 2, "Status": 0x40}]
+    assert ps.reasons_from_jobs(stuck_behind) == []
+    assert ps.reasons_from_jobs([{"JobId": 1, "Position": 1, "Status": 0x40}, {"JobId": 2, "Position": 2, "Status": 0}]) == ["media-empty"]
+    assert ps.reasons_from_jobs([{"JobId": 1, "Position": 1, "Status": 0}, {"JobId": 2, "Position": 2, "Status": 0x10 | 0x400}]) == ["attention"]
+    assert ps.reasons_from_jobs([{"JobId": 1, "Position": 1, "Status": 0x40 | 0x4}, {"JobId": 2, "Position": 2, "Status": 0x400}]) == ["attention"]
+    assert ps.reasons_from_jobs([]) == [] and ps.reasons_from_jobs(None) == []
 
 
 def test_parse_real_reply_and_variants():
@@ -45,11 +64,14 @@ def test_parse_real_reply_and_variants():
     (10001, "READY", []), (10002, "", []), (10003, "WARMING UP", []), (10023, "PRINTING", []),
     (35078, "SLEEP", []), (40000, "SLEEP", []),
     (10006, "Toner Low", ["toner-low"]), (30016, "", ["toner-low"]), (30016, "Replace Toner", ["toner-empty"]),
-    (41002, "", ["media-empty"]), (41100, "Load Paper", ["media-empty"]),
-    (42001, "", ["media-jam"]), (40022, "Jam Rear", ["media-jam"]),
+    (40310, "Toner Ended", ["toner-empty"]), (40310, "No Toner", ["toner-empty"]),
+    (41002, "", ["media-empty"]), (41100, "Load Paper", ["media-empty"]), (40100, "No Paper", ["media-empty"]),
+    (42001, "", ["media-jam"]),
     (40021, "Cover Open", ["door-open"]), (40021, "", ["door-open"]),
-    (40310, "", ["attention"]), (40310, "Replace Drum", ["attention"]), (40038, "", ["attention"]),
-    (45999, "Strange", ["attention"]), (30999, "Whatever", []),
+    # unverified: non-blocking, non-notifying "warning" only
+    (40022, "Jam Rear", ["warning"]), (40310, "", ["warning"]), (40310, "Replace Drum", ["warning"]),
+    (40038, "", ["warning"]), (45999, "Strange", ["warning"]), (40500, "Drum End Soon", ["warning"]),
+    (40501, "Replace Soon", ["warning"]), (30999, "Whatever", []),
 ])
 def test_pjl_code_mapping(code, disp, want):
     assert pjlusb.reasons_from_reply({"code": code, "display": disp, "online": True}) == want
@@ -76,8 +98,11 @@ def test_combine_logic():
     assert c["state"] == "idle" and c["reasons"] == ["media-low", "toner-low"]               # warnings do not stop
     c = ps.combine_status(base, ["offline"])
     assert c["accepting"] is False and c["state"] == "stopped"
-    c = ps.combine_status(ps.status_from_win(ps.ST_PRINTING), ["output-full"])
-    assert c["state"] == "stopped"
+    c = ps.combine_status(ps.status_from_win(ps.ST_PRINTING), ["output-full", "attention", "warning"])
+    assert c["state"] == "printing"            # new reasons never produce "stopped" alone (old hubs would see no reason)
+    assert ps.combine_status(base, ["warning"])["state"] == "idle"
+    for r in ("offline", "media-empty", "media-jam", "door-open", "toner-empty", "error", "paused"):
+        assert ps.combine_status(base, [r])["state"] == "stopped"
     assert ps.combine_status(base)["reasons"] == [] and base["reasons"] == []                 # input not mutated
 
 
@@ -93,7 +118,7 @@ class Clock:
 def test_probe_skipped_while_job_prints():
     calls = []
     p = pjlusb.PjlProbe(True, opener=lambda *a: calls.append(a) or REAL, busy=lambda printer: True)
-    assert p.query("HL", "USB001") is None and p.reasons("HL", "USB001") == [] and calls == []
+    assert p.preflight("HL", "USB001") is None and p.reasons("HL", "USB001") == [] and calls == []
 
 
 def test_probe_failure_falls_back_silently_with_backoff(caplog):
@@ -119,8 +144,8 @@ def test_probe_success_cached_and_resets():
     clk, n = Clock(), []
     p = pjlusb.PjlProbe(True, opener=lambda *a: n.append(1) or REAL, clock=clk)
     assert p.reasons("HL", "USB001") == ["media-empty"]
-    assert p.reasons("HL", "USB001") == ["media-empty"] and len(n) == 1   # reused within MIN_INTERVAL
-    clk.t += 31
+    assert p.reasons("HL", "USB001") == ["media-empty"] and len(n) == 1
+    clk.t += 121                                                       # problem reply: refine every 2 min
     p.reasons("HL", "USB001")
     assert len(n) == 2 and "raw" in p.last["HL"]
 
@@ -169,7 +194,7 @@ def test_backend_idle_status_zero_but_pjl_says_no_paper(monkeypatch):
 
 def test_backend_job_bits_and_wmi(monkeypatch):
     b = backend(monkeypatch, FakeWin32(0, jobs=[{"JobId": 1, "Status": 0x40}]),
-                wmi=lambda n: {"detected": 5, "extended": [], "ext_status": 3, "printer_state": 0})
+                wmi=lambda n: {"detected": 5, "extended": [], "ext_status": 3})
     st = b.printer_status("HL")
     assert st["reasons"] == ["media-empty", "toner-low"] and st["state"] == "stopped"
 
@@ -205,7 +230,7 @@ def test_backend_failures_never_break_status(monkeypatch):
     b = backend(monkeypatch, FakeWin32(ps.ST_TONER_LOW), wmi=lambda n: 1 / 0, pjl=boom)
     st = b.printer_status("HL")
     assert st["reasons"] == ["toner-low"] and st["state"] == "idle"
-    assert b._wmi_off_until > 0          # WMI failure: backed off, not retried every poll
+    assert b._wmi_off.get("HL", 0) > 0          # WMI failure: backed off per printer, not retried every poll
 
 
 def test_wmi_timeout(monkeypatch):
@@ -248,3 +273,279 @@ def test_diagnostics_pjl_line():
     def boom(*a): raise OSError("không mở được")
     bad = pjl_checks([("HL", "USB001", "B")], lambda n, p, d: pjlusb.diagnostic_line(pjlusb.PjlProbe(True, opener=boom), n, p, d))
     assert bad[0]["status"] == "info" and "không mở được" in bad[0]["detail"]
+
+
+# ---- rare / event-driven probing, stickiness, hysteresis, preflight
+
+def reply(code, disp=""):
+    return 'CODE=%d\r\nDISPLAY="%s"\r\nONLINE=TRUE\r\n\x0c' % (code, disp)
+
+
+def test_idle_ok_every_30_min_and_sleep_never():
+    clk, n = Clock(), []
+    p = pjlusb.PjlProbe(True, opener=lambda *a: n.append(1) or reply(10001, "READY"), clock=clk)
+    p.reasons("HL", "USB001")
+    clk.t += 1700
+    p.reasons("HL", "USB001")
+    assert len(n) == 1
+    clk.t += 200
+    p.reasons("HL", "USB001")
+    assert len(n) == 2
+    clk.t += 1900
+    p.reasons("HL", "USB001", problem=True)      # a known problem: at most every 2 min
+    assert len(n) == 3
+    clk.t += 60
+    p.reasons("HL", "USB001", problem=True)
+    assert len(n) == 3
+    clk.t += 70
+    p.reasons("HL", "USB001", problem=True)
+    assert len(n) == 4
+    n.clear()
+    s = pjlusb.PjlProbe(True, opener=lambda *a: n.append(1) or reply(35078, "SLEEP"), clock=clk)
+    s.reasons("HL", "USB001")
+    clk.t += 99999
+    s.reasons("HL", "USB001")
+    assert len(n) == 1                            # asleep: not touched until a job
+    s.schedule("HL")                              # job finished: look ~60 s later
+    clk.t += 30
+    s.reasons("HL", "USB001")
+    assert len(n) == 1
+    clk.t += 40
+    s.reasons("HL", "USB001")
+    assert len(n) == 2
+
+
+def test_busy_returns_sticky_reasons_for_10_min():
+    clk, busy = Clock(), [False]
+    p = pjlusb.PjlProbe(True, opener=lambda *a: reply(10006, "Toner Low"), busy=lambda _p: busy[0], clock=clk)
+    assert p.reasons("HL", "USB001") == ["toner-low"]
+    busy[0] = True
+    clk.t += 300
+    assert p.reasons("HL", "USB001") == ["toner-low"]
+    clk.t += 400
+    assert p.reasons("HL", "USB001") == []
+
+
+def test_unverified_code_logged_once_at_info(caplog):
+    p = pjlusb.PjlProbe(True, opener=lambda *a: reply(40310, "Weird"), clock=Clock())
+    with caplog.at_level("INFO", logger="pfh_agent.pjl"):
+        p._do("HL", "USB001", "", 3)
+        p._do("HL", "USB001", "", 3)
+    assert len([r for r in caplog.records if "CODE=40310" in r.getMessage()]) == 1
+
+
+def test_abandoned_call_disables_pjl_with_warning(caplog):
+    calls = []
+
+    def runner(fn, t):
+        calls.append(t)
+        return False, pjlusb.Abandoned("hang")
+    p = pjlusb.PjlProbe(True, opener=lambda *a: REAL, runner=runner, clock=Clock())
+    with caplog.at_level("WARNING", logger="pfh_agent.pjl"):
+        assert p.reasons("HL", "USB001") == []
+    assert p.disabled and any(r.levelname == "WARNING" for r in caplog.records)
+    assert p.reasons("HL", "USB001") == [] and p.preflight("HL", "USB001") is None and len(calls) == 1
+
+
+def test_hold_hysteresis():
+    t = [0.0]
+    h = ps.ReasonHold(clock=lambda: t[0])
+    assert h.apply("p", {"toner-low"}) == {"toner-low"}
+    t[0] = 30
+    assert h.apply("p", set()) == {"toner-low"}       # absent once, 30 s
+    t[0] = 50
+    assert h.apply("p", set()) == {"toner-low"}       # absent twice but < 60 s
+    t[0] = 70
+    assert h.apply("p", set()) == set()               # >= 2 polls and >= 60 s
+    assert h.apply("p", {"toner-low"}) == {"toner-low"}
+    t[0] = 71
+    assert h.apply("p", set()) == {"toner-low"}
+    assert h.apply("p", {"toner-low"}) == {"toner-low"}   # came back: counter reset
+
+
+def test_toner_low_does_not_realert_across_a_job(monkeypatch):
+    """toner-low from PJL, then a job (probe busy, GetPrinter says nothing), then idle again: the reason never drops."""
+    fake = FakeWin32(0)
+    clk = Clock()
+    b = backend(monkeypatch, fake)
+    b._pjl = pjlusb.PjlProbe(True, opener=lambda *a: reply(10006, "Toner Low"), busy=b._printing_on, clock=clk)
+    b._hold = ps.ReasonHold(clock=clk)
+    seen = [b.printer_status("HL")["reasons"]]
+    fake.jobs = [{"JobId": 1, "Status": 0x10}]       # job printing: spooler queue busy
+    for _ in range(4):
+        clk.t += 15
+        seen.append(b.printer_status("HL")["reasons"])
+    fake.jobs = []
+    for _ in range(4):
+        clk.t += 15
+        seen.append(b.printer_status("HL")["reasons"])
+    assert all(r == ["toner-low"] for r in seen)
+
+
+# ---- preflight: sequential, capped, then SumatraPDF
+
+def test_preflight_message_and_skips(monkeypatch):
+    b = backend(monkeypatch, FakeWin32(0), pjl=lambda *a: reply(41100, "No Paper"))
+    assert b.preflight("HL") == "Máy in đang hết giấy — job sẽ in khi có giấy"
+    # spool job exists -> skipped, no query
+    calls = []
+    b = backend(monkeypatch, FakeWin32(0, jobs=[{"JobId": 1, "Status": 0x10}]), pjl=lambda *a: calls.append(1) or REAL)
+    assert b.preflight("HL") == "" and calls == []
+    # backoff -> skipped
+    b = backend(monkeypatch, FakeWin32(0), pjl=lambda *a: (_ for _ in ()).throw(OSError("x")))
+    assert b.preflight("HL") == ""
+    n = []
+    b._pjl.opener = lambda *a: n.append(1) or REAL
+    assert b.preflight("HL") == "" and n == []
+    # not Brother/USB -> skipped
+    b = backend(monkeypatch, FakeWin32(0, port="IP_1"), pjl=lambda *a: n.append(1) or REAL)
+    assert b.preflight("HL") == "" and n == []
+
+
+def test_preflight_cap_and_abandon_do_not_delay(monkeypatch):
+    import time
+    b = backend(monkeypatch, FakeWin32(0))
+    b._pjl = pjlusb.PjlProbe(True, opener=lambda *a: time.sleep(5) or REAL, busy=b._printing_on)
+    t0 = time.monotonic()
+    assert b.preflight("HL") == ""
+    assert time.monotonic() - t0 < 2.5 and b._pjl.disabled
+
+
+def test_sumatra_launched_only_after_probe_returned(monkeypatch, tmp_path):
+    order = []
+    b = backend(monkeypatch, FakeWin32(0), pjl=lambda *a: order.append("probe-start") or order.append("probe-end") or REAL)
+    monkeypatch.setattr(w.WindowsBackend, "find_sumatra", lambda self: "S.exe")
+    monkeypatch.setattr(w.subprocess, "Popen", lambda *a, **k: order.append("sumatra") or SimpleNamespace(poll=lambda: None))
+    from pfh_agent import client as cl
+    from pfh_agent.state import JobStore
+    import asyncio, os
+    a = cl.Agent(SimpleNamespace(server="http://x", token="t"), b, JobStore(str(tmp_path / "s.json")))
+    a.tmpdir = str(tmp_path)
+
+    async def send(m): pass
+    a._send = send
+
+    async def dl(url, path): open(path, "wb").write(b"%PDF")
+    a._download = dl
+
+    async def mon(run): pass
+    a._monitor = mon
+    run = cl.JobRun("j1")
+    asyncio.run(a._run_job(run, {"printer_id": "HL", "download_url": "http://x/f", "filename": "a.pdf"}))
+    assert order == ["probe-start", "probe-end", "sumatra"]
+    assert run.message.startswith("Máy in đang hết giấy")
+
+
+# ---- IEEE-1284 gate, read loop, bad replies, WMI cache, diagnostics
+
+def test_ieee1284_pjl_detection():
+    f = pjlusb.ieee1284_pjl
+    hl2360 = "MFG:Brother;CMD:PJL,PCL,PCLXL,URF;MDL:HL-L2360D series;CLS:PRINTER;"
+    assert f(hl2360) is True
+    assert f("MFG:Brother;COMMAND SET:PJL,HBP;MDL:HL-1110 series;") is True
+    assert f("MFG:Brother;CMD:HBP;MDL:HL-1110 series;CLS:PRINTER;") is False      # GDI printer
+    assert f("MFG:Brother;CMD:PCL;MDL:DCP-T310;") is False
+    assert f("MFG:Brother;MDL:X;") is None and f("") is None
+    raw = b"\x00\x20" + b"MFG:B;CMD:PJL;MDL:HL-L2360D;\x00"[:30]
+    assert pjlusb.ieee1284_text(raw).startswith("MFG:B")
+    assert pjlusb.ieee1284_text(b"MFG:B;CMD:PJL;") == "MFG:B;CMD:PJL;"
+
+
+def test_no_pjl_printer_never_queried_again(caplog):
+    n = []
+
+    def op(*a):
+        n.append(1)
+        raise pjlusb.NoPjl("IEEE-1284 id không liệt kê PJL")
+    p = pjlusb.PjlProbe(True, opener=op, clock=Clock())
+    with caplog.at_level("INFO", logger="pfh_agent.pjl"):
+        assert p.reasons("HL", "USB001") == [] and p.preflight("HL", "USB001") is None
+        assert p.reasons("HL", "USB001") == []
+    assert len(n) == 1 and not p.disabled
+    assert p.diagnose("HL", "USB001")[0] == "info" and "không áp dụng" in p.diagnose("HL", "USB001")[1]
+
+
+def test_three_unparseable_replies_disable_printer():
+    clk, n = Clock(), []
+    p = pjlusb.PjlProbe(True, opener=lambda *a: n.append(1) or "garbage", clock=clk)
+    for _ in range(6):
+        clk.t += 700
+        p.reasons("HL", "USB001")
+    assert len(n) == 3 and p._state["HL"]["off"] is True and not p.disabled
+
+
+def test_force_flag_reaches_query_usb(monkeypatch):
+    seen = []
+    monkeypatch.setattr(pjlusb, "query_usb", lambda pr, po, m, t, force=False: seen.append(force) or REAL)
+    pjlusb.PjlProbe(True, force=True).reasons("HL", "USB001")
+    pjlusb.PjlProbe(True).reasons("HL2", "USB001")
+    assert seen == [True, False]
+
+
+def test_read_loop_zero_byte_partial_and_stale():
+    t = [0.0]
+    sleeps = []
+    chunks = [b"", b"", b"@PJL INFO STATUS\r\nCODE=10", b"001\r\nDISPLAY=\"READY\"\r\n\x0c", b"never"]
+
+    def read(rem):
+        return chunks.pop(0)
+
+    def sleep(s):
+        sleeps.append(s)
+        t[0] += s
+    out = pjlusb.read_loop(read, 10.0, clock=lambda: t[0], sleep=sleep)
+    assert out.endswith(b"\x0c") and b"CODE=10001" in out and sleeps == [0.1, 0.1] and chunks == [b"never"]
+    # deadline: nothing ever arrives -> returns empty at the deadline instead of spinning
+    t[0] = 0.0
+    assert pjlusb.read_loop(lambda r: b"", 0.35, clock=lambda: t[0], sleep=sleep) == b""
+    # stale input is drained before the write
+    stale = [b"old1", b"old2", b"", b"fresh"]
+    assert pjlusb.drain(lambda r: stale.pop(0)) == b"old1old2" and stale == [b"fresh"]
+
+
+def test_fatal_and_abandoned_disable_with_warning(caplog):
+    def fatal(*a): raise pjlusb.Fatal("hết giờ khi ghi vào máy in")
+    p = pjlusb.PjlProbe(True, opener=fatal, clock=Clock())
+    with caplog.at_level("WARNING", logger="pfh_agent.pjl"):
+        p.reasons("HL", "USB001")
+    assert p.disabled and any(r.levelname == "WARNING" for r in caplog.records)
+
+
+def test_wmi_cached_60s_and_dead_after_abandon(monkeypatch):
+    calls = []
+    b = backend(monkeypatch, FakeWin32(0), wmi=lambda n: calls.append(1) or {"detected": 5})
+    t = [1000.0]
+    monkeypatch.setattr(w.time, "monotonic", lambda: t[0])
+    assert b.printer_status("HL")["reasons"] == ["toner-low"]
+    t[0] += 30
+    b.printer_status("HL")
+    assert len(calls) == 1
+    t[0] += 40
+    b.printer_status("HL")
+    assert len(calls) == 2
+    b2 = backend(monkeypatch, FakeWin32(0))
+    monkeypatch.setattr(w, "run_with_timeout", lambda fn, t: (False, pjlusb.Abandoned("x")))
+    assert b2.printer_status("HL")["reasons"] == [] and b2._wmi_dead
+    monkeypatch.setattr(w, "run_with_timeout", lambda fn, t: (_ for _ in ()).throw(AssertionError("WMI used again")))
+    b2.printer_status("HL")
+
+
+def test_diagnostics_honour_flag_busy_and_probe(monkeypatch):
+    b = backend(monkeypatch, FakeWin32(0), pjl=lambda *a: REAL, pjl_status=False)
+    assert b.pjl_diagnostic("HL", "USB001", "Brother HL")[1].startswith("@PJL INFO STATUS: tắt")
+    b = backend(monkeypatch, FakeWin32(0, jobs=[{"JobId": 1, "Status": 0x10}]), pjl=lambda *a: REAL)
+    assert "bỏ qua" in b.pjl_diagnostic("HL", "USB001", "Brother HL")[1]
+    b = backend(monkeypatch, FakeWin32(0), pjl=lambda *a: REAL)
+    st, txt = b.pjl_diagnostic("HL", "USB001", "Brother HL")
+    assert st == "ok" and "41100" in txt and "No Paper" in txt
+    assert b.pjl_diagnostic("N", "IP_1", "Generic")[0] == "info"
+
+
+def test_run_diagnostics_passes_pjl_fn(monkeypatch):
+    from pfh_agent import diagnostics as d
+    from pfh_agent.diagnostics import windows as dw
+    seen = {}
+    monkeypatch.setattr(dw, "diagnose", lambda dl, pjl_fn=None: seen.setdefault("fn", pjl_fn) and ({}, [], []))
+    fn = lambda *a: ("ok", "x")
+    d.run_diagnostics(system="windows", pjl_fn=fn)
+    assert seen["fn"] is fn

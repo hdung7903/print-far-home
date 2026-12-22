@@ -94,10 +94,7 @@ def pjl_checks(queues: List[Tuple[str, str, str]], pjl_fn: Optional[Callable[[st
     """One check line per Brother USB queue with the raw `@PJL INFO STATUS` reply (or why it could not be read)."""
     out: List[Dict[str, Any]] = []
     if pjl_fn is None:
-        if platform.system().lower() != "windows":
-            return out
-        from .. import pjlusb
-        pjl_fn = lambda n, port, drv: pjlusb.diagnostic_line(None, n, port, drv)  # noqa: E731
+        return out     # no backend probe given (not the real agent): never open the USB device from diagnostics
     for name, port, driver in queues[:4]:
         if not port.upper().startswith("USB"):
             continue

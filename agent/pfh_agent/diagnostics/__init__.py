@@ -24,7 +24,7 @@ def error_report(message: str) -> Dict[str, Any]:
     return build_report(base_os(system), [], [chk("os", "fail", message, title="Chẩn đoán")])
 
 
-def run_diagnostics(deadline_s: float = DIAG_TIMEOUT, system: Optional[str] = None) -> Dict[str, Any]:
+def run_diagnostics(deadline_s: float = DIAG_TIMEOUT, system: Optional[str] = None, pjl_fn=None) -> Dict[str, Any]:
     """Collect a Report. Never raises; every collector failure becomes a check."""
     system = system or _system()
     dl = Deadline(deadline_s)
@@ -35,7 +35,7 @@ def run_diagnostics(deadline_s: float = DIAG_TIMEOUT, system: Optional[str] = No
     else:
         from . import linux as mod
     try:
-        os_info, devices, checks = mod.diagnose(dl)
+        os_info, devices, checks = mod.diagnose(dl, pjl_fn=pjl_fn) if system == "windows" else mod.diagnose(dl)
     except Exception as e:  # collector bug: still return something useful
         log.exception("diagnostics failed")
         return error_report("Chẩn đoán gặp lỗi: %s: %s" % (type(e).__name__, e))

@@ -342,7 +342,7 @@ class Agent:
         """Run the read-only diagnostics in a thread (hard cap DIAG_TIMEOUT) and send the report."""
         from . import diagnostics
         try:
-            report = await asyncio.wait_for(asyncio.to_thread(diagnostics.run_diagnostics), DIAG_TIMEOUT + 8)
+            report = await asyncio.wait_for(asyncio.to_thread(diagnostics.run_diagnostics, pjl_fn=getattr(self.backend, "pjl_diagnostic", None)), DIAG_TIMEOUT + 8)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -533,8 +533,13 @@ class Agent:
             kind = msg.get("kind", "file")
             title = msg.get("filename") or "upload.pdf"
             log.info("Job %s (%s) -> %s", run.job_id, kind, printer_id)
+            pre = ""
+            try:   # sequential and capped (~2 s): returns before anything is submitted to the printer
+                pre = await asyncio.to_thread(self.backend.preflight, printer_id) or ""
+            except Exception as e:
+                log.debug("Preflight %s: %s", printer_id, e)
             if kind == "test":
-                await self._status(run, "printing", "Đang in trang in thử")
+                await self._status(run, "printing", pre or "Đang in trang in thử")
                 run.handle = await asyncio.to_thread(self.backend.print_test_page, printer_id)
                 self._persist(run)
             else:
@@ -547,7 +552,7 @@ class Agent:
                 if run.canceled:
                     await self._status(run, "canceled", "Đã hủy")
                     return
-                await self._status(run, "printing", "Đang gửi tới máy in")
+                await self._status(run, "printing", pre or "Đang gửi tới máy in")
                 run.handle = await asyncio.to_thread(
                     self.backend.print_pdf, printer_id, path, msg.get("options") or {}, title, run.job_id,
                     preprocessed=[str(x) for x in (msg.get("preprocessed") or []) if isinstance(x, str)])

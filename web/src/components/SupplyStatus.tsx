@@ -17,9 +17,10 @@ const REASON_VI: Record<string, string> = {
   error: "Máy in báo lỗi",
   "output-full": "Khay ra giấy đã đầy",
   attention: "Máy in cần được kiểm tra",
+  warning: "Máy in có cảnh báo",
 };
 /** Reasons that only warn (amber); everything else stops the printer (red). */
-const WARN_ONLY = new Set(["media-low", "toner-low", "marker-supply-low"]);
+const WARN_ONLY = new Set(["media-low", "toner-low", "marker-supply-low", "warning"]);
 const KIND_VI: Record<PrinterSupply["kind"], string> = { toner: "Mực", drum: "Trống", ink: "Mực nước", other: "Vật tư" };
 
 /** Sentence for the print page: what is wrong with the target printer and what happens to the job. */
