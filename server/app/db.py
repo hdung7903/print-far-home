@@ -86,6 +86,7 @@ def init() -> None:
         for table, col, ddl in (("jobs", "pages", "INTEGER NOT NULL DEFAULT 1"),
                                 ("jobs", "owner", "TEXT NOT NULL DEFAULT ''"),
                                 ("uploads", "owner", "TEXT NOT NULL DEFAULT ''"),
+                                ("uploads", "office", "TEXT NOT NULL DEFAULT ''"),
                                 ("sessions", "role", "TEXT NOT NULL DEFAULT 'admin'"),
                                 ("sessions", "owner", "TEXT NOT NULL DEFAULT ''"),
                                 ("sessions", "person_id", "TEXT"),
@@ -162,7 +163,14 @@ def job_dict(r) -> dict:
             "reject_reason": r["reject_reason"]}
 
 
+def _office_json(r):
+    try:
+        return json.loads(r["office"]) if r["office"] else None
+    except (KeyError, IndexError, ValueError):
+        return None
+
+
 def upload_dict(r) -> dict:
     return {"id": r["id"], "filename": r["filename"], "size": r["size"], "source_type": r["source_type"],
             "pages": r["pages"], "first_page_orientation": r["orientation"], "created_at": r["created_at"],
-            "expires_at": r["expires_at"]}
+            "expires_at": r["expires_at"], "office": _office_json(r)}

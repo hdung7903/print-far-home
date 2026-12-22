@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { ChevronDown, Minus, Plus, RectangleHorizontal, RectangleVertical } from "lucide-react";
-import type { Policy, PrintOptions, Printer, Upload } from "../types";
-import { pageImageUrl } from "../api";
+import type { OfficeScaling, Policy, PrintOptions, Printer, Upload } from "../types";
+import { pageImageUrl, uploadVersion } from "../api";
 import { PRESETS, RANGE_RE, effectivePages, formatRanges, parseRanges } from "../printopts";
 import { cn } from "../util";
 import { Field, Seg, Sheet } from "./ui";
@@ -15,9 +15,10 @@ type Props = {
   current?: Upload;
   summary: string;
   policy?: Partial<Policy>;
+  onOffice?: (sheets: string[], scaling: OfficeScaling) => Promise<void>;
 };
 
-export default function OptionsSheet({ open, onClose, opts, set, patch, printer, current, summary, policy }: Props) {
+export default function OptionsSheet({ open, onClose, opts, set, patch, printer, current, summary, policy, onOffice }: Props) {
   const [adv, setAdv] = useState(false);
   const caps = printer?.capabilities;
   const noDuplex = caps?.duplex === false;
@@ -27,6 +28,8 @@ export default function OptionsSheet({ open, onClose, opts, set, patch, printer,
   const qualities = caps && caps.quality.length ? caps.quality : (["draft", "normal", "high"] as const);
   const forceMono = !!policy?.force_monochrome;
   const maxCopies = Math.min(99, policy?.max_copies ?? 99);
+  const office = current?.office;
+  const slides = office?.kind === "presentation";
   const rangeBad = !!opts.page_ranges && !RANGE_RE.test(opts.page_ranges);
 
   return (
@@ -45,6 +48,11 @@ export default function OptionsSheet({ open, onClose, opts, set, patch, printer,
             <button key={p.id} type="button" className="btn-ghost btn-sm" onClick={() => patch(p.patch)}>{p.label}</button>
           ))}
         </div>
+
+        {office?.kind === "spreadsheet" && office.sheets.length > 0 && current && onOffice && (
+          <SheetPanel key={current.id} info={office} onApply={onOffice} />
+        )}
+        {office?.kind === "spreadsheet" && office.note && <p className="text-xs text-muted">{office.note}</p>}
 
         <Field label="Số bản" hint={maxCopies < 99 ? `Chủ máy giới hạn tối đa ${maxCopies} bản mỗi lệnh` : undefined}>
           <div className="flex items-center gap-3">
@@ -79,12 +87,19 @@ export default function OptionsSheet({ open, onClose, opts, set, patch, printer,
               {media.map((m) => <option key={m} value={m}>{m}</option>)}
             </select>
           </Field>
-          <Field label="Số trang trên mặt">
+          {!slides && <Field label="Số trang trên mặt">
             <select className="input" aria-label="Số trang trên một mặt" value={opts.pages_per_sheet} onChange={(e) => set("pages_per_sheet", Number(e.target.value) as PrintOptions["pages_per_sheet"])}>
               {[1, 2, 4, 6, 9, 16].map((n) => <option key={n} value={n}>{n}</option>)}
             </select>
-          </Field>
+          </Field>}
         </div>
+
+        {slides && (
+          <Field label="Slide mỗi trang" hint="Nhiều slide trên một mặt giấy giúp tiết kiệm giấy; 4 hoặc 6 slide vẫn đọc được chữ lớn.">
+            <Seg label="Slide mỗi trang" value={opts.pages_per_sheet} onChange={(v) => set("pages_per_sheet", v as PrintOptions["pages_per_sheet"])}
+              options={[1, 2, 4, 6].map((n) => ({ v: n, label: String(n) }))} />
+          </Field>
+        )}
 
         <Field label="Hướng giấy">
           <Seg label="Hướng giấy" value={opts.orientation} onChange={(v) => set("orientation", v)}
@@ -162,12 +177,68 @@ function PagePicker({ upload, opts, onRanges }: { upload: Upload; opts: PrintOpt
         <li key={n}>
           <button type="button" aria-pressed={printed.has(n)} onClick={() => toggle(n)}
             className={cn("block w-full rounded border p-1", printed.has(n) ? "border-ink" : "border-line opacity-45")}>
-            <img src={pageImageUrl(upload.id, n, 160)} alt={`Trang ${n}`} loading="lazy" className="aspect-[3/4] w-full bg-white object-contain" />
+            <img src={pageImageUrl(upload.id, n, 160, uploadVersion(upload))} alt={`Trang ${n}`} loading="lazy" className="aspect-[3/4] w-full bg-white object-contain" />
             <span className="mt-0.5 block text-center text-xs">{n}</span>
           </button>
         </li>
       ))}
       {total > 60 && <li className="col-span-full text-xs text-muted">Chỉ hiện 60 trang đầu, dùng ô "Trang cần in" cho phần còn lại.</li>}
     </ul>
+  );
+}
+
+const SCALINGS: { v: OfficeScaling; label: string }[] = [
+  { v: "original", label: "Giữ nguyên file gốc" },
+  { v: "fit_width", label: "Vừa chiều ngang" },
+  { v: "one_page", label: "1 trang/sheet" },
+  { v: "actual", label: "Giữ nguyên 100%" },
+];
+
+type SheetInfo = Extract<NonNullable<Upload["office"]>, { kind: "spreadsheet" }>;
+
+function SheetPanel({ info: o, onApply }: { info: SheetInfo; onApply: (sheets: string[], scaling: OfficeScaling) => Promise<void> }) {
+  const [sel, setSel] = useState<string[]>(o.selected);
+  const [scaling, setScaling] = useState<OfficeScaling>((o.scaling || "fit_width") as OfficeScaling);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const dirty = scaling !== o.scaling || sel.length !== o.selected.length || sel.some((n) => !o.selected.includes(n));
+  const toggle = (n: string) => setSel((s) => (s.includes(n) ? s.filter((x) => x !== n) : [...s, n]));
+  const apply = async () => {
+    setBusy(true); setErr("");
+    try { await onApply(o.sheets.map((s) => s.name).filter((n) => sel.includes(n)), scaling); }
+    catch (e) { setErr((e as Error).message); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="space-y-4 rounded border border-line bg-sunken p-3">
+      {o.has_drawings && <p className="text-xs text-muted">File có biểu đồ/hình ảnh: chọn sheet hoặc co giãn có thể làm mất biểu đồ. Chọn “Giữ nguyên file gốc” để in đầy đủ.</p>}
+      <fieldset disabled={scaling === "original"} className={scaling === "original" ? "opacity-60" : ""}>
+        <legend className="label">Sheet cần in</legend>
+        <ul className="mt-1">
+          {o.sheets.map((s) => (
+            <li key={s.name}>
+              <label className="flex min-h-[44px] items-center gap-3 text-sm">
+                <input type="checkbox" className="h-5 w-5 shrink-0 accent-ink" checked={sel.includes(s.name)} onChange={() => toggle(s.name)} />
+                <span className="min-w-0 flex-1 truncate">{s.name}</span>
+                <span className="shrink-0 text-xs text-muted">
+                  {s.empty ? "trống" : `${s.rows} dòng × ${s.cols} cột`}{s.hidden ? " · đang ẩn" : ""}
+                </span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      </fieldset>
+      {scaling === "original" && <p className="text-xs text-muted">Tất cả sheet sẽ được in với thiết lập trang của file.</p>}
+      <Field label="Co giãn">
+        <Seg label="Co giãn" value={scaling} onChange={setScaling} options={SCALINGS} />
+      </Field>
+      <div className="flex items-center gap-3">
+        <button type="button" className="btn-primary btn-sm" disabled={!dirty || busy || sel.length === 0} onClick={() => void apply()}>
+          {busy ? "Đang cập nhật..." : "Cập nhật bản xem trước"}
+        </button>
+        {sel.length === 0 && <p role="alert" className="text-xs text-err">Chọn ít nhất một sheet.</p>}
+        {err && <p role="alert" className="text-xs text-err">{err}</p>}
+      </div>
+    </div>
   );
 }

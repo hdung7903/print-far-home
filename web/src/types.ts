@@ -89,7 +89,14 @@ export type Upload = {
   first_page_orientation: "portrait" | "landscape";
   created_at: number;
   expires_at: number;
+  office?: OfficeInfo | null;
 };
+
+export type OfficeScaling = "original" | "fit_width" | "one_page" | "actual";
+export type OfficeSheet = { name: string; rows: number; cols: number; hidden: boolean; empty: boolean };
+export type OfficeInfo =
+  | { kind: "spreadsheet"; sheets: OfficeSheet[]; selected: string[]; scaling: OfficeScaling | ""; has_drawings?: boolean; note?: string }
+  | { kind: "presentation" | "document" };
 
 export type CheckStatus = "ok" | "warn" | "fail" | "info";
 export type Check = { id: string; title: string; status: CheckStatus; detail: string; fix?: string; printer_id?: string };

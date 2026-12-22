@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -14,7 +15,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import agent_ws, audit, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, jobqueue, linkimport, monitor, notify, pairing, pdfprep, pdfwork, people, policy, printerstatus, uploads, webpush
+from . import agent_ws, audit, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, jobqueue, linkimport, monitor, notify, officeprep, pairing, pdfprep, pdfwork, people, policy, printerstatus, uploads, webpush
 
 log = logging.getLogger("pfh.routes")
 router = APIRouter()
@@ -568,20 +569,24 @@ async def ingest_upload(filename: str | None, owner: str, save, spp: bool = Fals
         tmp = config.TMP_DIR / f"{upload_id}{ext}"
         part.rename(tmp)
         uploads.make_room(in_size)  # enforce the cap before spending CPU on conversion
-        await convert.to_pdf(tmp, ext, out, spp)
+        office = None
+        if ext in convert.OFFICE_EXT:
+            office = await officeprep.ingest(tmp, ext, out, upload_id, spp)
+        else:
+            await convert.to_pdf(tmp, ext, out, spp)
         pages, orient = await convert.run_pdf(pdfwork.w_inspect, str(out))
         uploads.make_room(out.stat().st_size)  # real size of the converted PDF
     except BaseException:
-        out.unlink(missing_ok=True)
+        uploads.remove_upload_files(upload_id)
         raise
     finally:
         tmp.unlink(missing_ok=True)
         part.unlink(missing_ok=True)
     now = time.time()
-    db.x("INSERT INTO uploads(id,filename,size,source_type,pages,orientation,created_at,expires_at,file_path,owner) "
-         "VALUES(?,?,?,?,?,?,?,?,?,?)",
+    db.x("INSERT INTO uploads(id,filename,size,source_type,pages,orientation,created_at,expires_at,file_path,owner,office) "
+         "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
          (upload_id, filename, out.stat().st_size, _source_type(ext), pages, orient, now,
-          now + config.UPLOAD_TTL, str(out), owner))
+          now + config.UPLOAD_TTL, str(out), owner, json.dumps(office, ensure_ascii=False) if office else ""))
     return db.upload_dict(db.q1("SELECT * FROM uploads WHERE id=?", (upload_id,)))
 
 
@@ -778,6 +783,42 @@ async def get_upload_page(upload_id: str, n: int, w: int = 320, p: dict = Depend
         log.exception("render failed")
         raise HTTPException(500, "Không tạo được ảnh xem trước")
     return FileResponse(p, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+
+class OfficeBody(BaseModel):
+    sheets: list[str] | None = Field(default=None, max_length=64)
+    scaling: str = Field(default="fit_width", max_length=16)
+
+
+@protected.post("/api/uploads/{upload_id}/office")
+async def set_upload_office(upload_id: str, body: OfficeBody, p: dict = Depends(auth.require_user)):
+    """Re-render a spreadsheet upload with another sheet selection / scaling (derived PDFs cached per option set)."""
+    r = _upload_row(upload_id, p)
+    meta = db.upload_dict(r)["office"]
+    if not meta or meta.get("kind") != "spreadsheet" or not meta.get("sheets") or not officeprep.src_path(upload_id).is_file():
+        raise HTTPException(400, "File này không có tuỳ chọn sheet")
+    names = [s["name"] for s in meta["sheets"]]
+    selected = [n for n in names if n in (body.sheets if body.sheets is not None else meta["selected"])]
+    if not selected or (body.sheets is not None and len(set(body.sheets)) != len(selected)):
+        raise HTTPException(400, "Chọn ít nhất một sheet hợp lệ để in")
+    if body.scaling not in officeprep.SCALINGS:
+        raise HTTPException(400, "Kiểu co giãn không hợp lệ")
+    with uploads.in_use(upload_id):
+        uploads.make_room(r["size"] + 1024 * 1024, protect=upload_id)
+        dest = await officeprep.rerender(upload_id, selected, body.scaling)
+        try:
+            pages, orient = await convert.run_pdf(pdfwork.w_inspect, str(dest))
+        except HTTPException:
+            dest.unlink(missing_ok=True)
+            raise
+        main_pdf = uploads.pdf_path(upload_id)
+        shutil.copyfile(dest, main_pdf)
+        for f in config.UPLOADS_DIR.glob(f"{upload_id}-p*-w*.png"):
+            f.unlink(missing_ok=True)
+        meta.update(selected=selected, scaling=body.scaling)
+        db.x("UPDATE uploads SET pages=?, orientation=?, size=?, office=? WHERE id=?",
+             (pages, orient, main_pdf.stat().st_size, json.dumps(meta, ensure_ascii=False), upload_id))
+    return {"upload": db.upload_dict(db.q1("SELECT * FROM uploads WHERE id=?", (upload_id,)))}
 
 
 @protected.delete("/api/uploads/{upload_id}")

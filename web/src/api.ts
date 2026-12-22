@@ -83,6 +83,8 @@ export const api = {
     request<{ job: Job }>("/api/printers/test", json({ agent_id, printer_id })),
   jobs: (limit = 50) => request<Job[]>(`/api/jobs?limit=${limit}`),
   getUpload: (id: string) => request<{ upload: Upload }>(`/api/uploads/${encodeURIComponent(id)}`).then((r) => r.upload),
+  setOffice: (id: string, sheets: string[], scaling: string) =>
+    request<{ upload: Upload }>(`/api/uploads/${encodeURIComponent(id)}/office`, json({ sheets, scaling })).then((r) => r.upload),
   deleteUpload: (id: string) => request<{ ok: boolean }>(`/api/uploads/${encodeURIComponent(id)}`, { method: "DELETE" }),
   createJob: (v: { upload_id: string; agent_id: string; printer_id: string; options: PrintOptions }) =>
     request<{ job: Job }>("/api/jobs", json(v)).then((r) => r.job),
@@ -141,8 +143,11 @@ export function historyQuery(f: HistoryFilter, extra: Record<string, string> = {
 }
 export const historyCsvUrl = (f: HistoryFilter) => `/api/jobs/history.csv?${historyQuery(f)}`;
 
-export const pageImageUrl = (uploadId: string, n: number, w = 240) =>
-  `/api/uploads/${encodeURIComponent(uploadId)}/pages/${n}.png?w=${w}`;
+/** `v` busts the browser cache when a spreadsheet is re-rendered with other sheets / scaling (same upload id). */
+export const pageImageUrl = (uploadId: string, n: number, w = 240, v = "") =>
+  `/api/uploads/${encodeURIComponent(uploadId)}/pages/${n}.png?w=${w}${v ? `&v=${encodeURIComponent(v)}` : ""}`;
+export const uploadVersion = (u: { pages: number; office?: { kind: string; selected?: string[]; scaling?: string } | null }) =>
+  u.office?.kind === "spreadsheet" ? `${u.pages}-${u.office.scaling}-${(u.office.selected ?? []).join("|")}`.slice(0, 120) : "";
 export const pdfUrl = (uploadId: string) => `/api/uploads/${encodeURIComponent(uploadId)}/pdf`;
 
 /** Upload one file (multipart, XHR for progress). Server converts to PDF before responding. */

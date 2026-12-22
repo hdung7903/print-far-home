@@ -570,7 +570,14 @@ const handler = (channel) => async (req, res) => {
     const single = /name="single_page_sheets"\r\n\r\ntrue/.test(txt);
     await new Promise((r) => setTimeout(r, 800));
     const up = mkUpload(fn, buf.length);
-    if ([".xls", ".xlsx"].includes(fn.slice(fn.lastIndexOf(".")).toLowerCase())) { up.pages = single ? 3 : 8; if (single) up.first_page_orientation = "landscape"; }
+    const fext = fn.slice(fn.lastIndexOf(".")).toLowerCase();
+    if ([".xls", ".xlsx", ".ods", ".csv"].includes(fext)) {
+      up.office = { kind: "spreadsheet", scaling: "original", has_drawings: true, note: "", selected: ["Doanh thu", "Chi phí"],
+        sheets: [{ name: "Doanh thu", rows: 120, cols: 14, hidden: false, empty: false }, { name: "Chi phí", rows: 48, cols: 6, hidden: false, empty: false },
+          { name: "Nháp", rows: 5, cols: 3, hidden: true, empty: false }, { name: "Sheet3", rows: 0, cols: 0, hidden: false, empty: true }] };
+      up.pages = 4;
+    } else if ([".ppt", ".pptx", ".odp"].includes(fext)) up.office = { kind: "presentation" };
+    else if (up.source_type === "office") up.office = { kind: "document" };
     return send(res, 200, { upload: up });
   }
   m = p.match(/^\/api\/uploads\/([^/]+)(\/.*)?$/);
@@ -579,6 +586,16 @@ const handler = (channel) => async (req, res) => {
     if (!up) return send(res, 404, { detail: "Không tìm thấy tệp" });
     if (!m[2] && req.method === "GET") return send(res, 200, { upload: up });
     if (!m[2] && req.method === "DELETE") { uploads.delete(up.id); return send(res, 200, { ok: true }); }
+    if (m[2] === "/office" && req.method === "POST") {
+      const d = JSON.parse((await body(req)).toString());
+      if (!up.office || up.office.kind !== "spreadsheet") return send(res, 400, { detail: "File này không có tuỳ chọn sheet" });
+      const sel = up.office.sheets.map((s) => s.name).filter((n) => (d.sheets ?? []).includes(n));
+      if (!sel.length) return send(res, 400, { detail: "Chọn ít nhất một sheet hợp lệ để in" });
+      await new Promise((r) => setTimeout(r, 700));
+      up.office.selected = sel; up.office.scaling = d.scaling;
+      up.pages = (d.scaling === "one_page" ? 1 : d.scaling === "actual" ? 3 : 2) * sel.length;
+      return send(res, 200, { upload: up });
+    }
     if (m[2] === "/pdf") { res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }); return res.end("Mock PDF cho " + up.filename); }
     const pm = (m[2] ?? "").match(/^\/pages\/(\d+)\.png$/);
     if (pm) {
