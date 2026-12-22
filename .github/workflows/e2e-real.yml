@@ -1,22 +1,24 @@
 name: E2E real hub
 
 # Real hub image + real agent installed from /agent/install.sh + fake Brother printer/scanner, driven by Playwright.
-# Heavy (builds the LibreOffice image), so manual, or on a PR carrying the `e2e-real` label.
+# Heavy (builds the LibreOffice image), so manual, or once each time the `e2e-real` label is added to a PR.
 on:
   workflow_dispatch:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [labeled]
 
 permissions:
   contents: read
 
 jobs:
   e2e-real:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'e2e-real')
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'e2e-real'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 20
