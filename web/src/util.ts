@@ -57,3 +57,48 @@ export function randomPassword(groups = 4, size = 4): string {
   for (let g = 0; g < groups; g++) out.push(chars.slice(g * size, (g + 1) * size).join(""));
   return out.join("-");
 }
+
+export type Platform = "ios" | "android" | "other";
+export function detectPlatform(): Platform {
+  const ua = navigator.userAgent;
+  // iPadOS 13+ reports as Macintosh with touch points.
+  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return "ios";
+  if (/Android/.test(ua)) return "android";
+  return "other";
+}
+
+export function isStandalone(): boolean {
+  return window.matchMedia("(display-mode: standalone)").matches || (navigator as unknown as { standalone?: boolean }).standalone === true;
+}
+
+/** First http(s) URL inside arbitrary text, or "". */
+export function firstUrl(text: string): string {
+  const m = text.match(/https?:\/\/[^\s<>"']+/i);
+  return m ? m[0] : "";
+}
+
+export function looksLikeUrl(text: string): boolean {
+  return /^https?:\/\/\S+$/i.test(text.trim());
+}
+
+export const SHORTCUT_RE = /^https:\/\/www\.icloud\.com\/shortcuts\/[A-Za-z0-9]+$/;
+
+export function dayKey(ts: number): string {
+  const d = new Date(ts * 1000);
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+
+export function dayLabel(ts: number): string {
+  const d = new Date(ts * 1000);
+  const today = new Date();
+  const yest = new Date();
+  yest.setDate(today.getDate() - 1);
+  const same = (a: Date, b: Date) => a.toDateString() === b.toDateString();
+  if (same(d, today)) return "Hôm nay";
+  if (same(d, yest)) return "Hôm qua";
+  return d.toLocaleDateString("vi-VN", { weekday: "long", day: "numeric", month: "numeric", year: d.getFullYear() === today.getFullYear() ? undefined : "numeric" });
+}
+
+export function timeOfDay(ts: number): string {
+  return new Date(ts * 1000).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+}

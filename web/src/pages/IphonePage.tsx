@@ -1,0 +1,134 @@
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { Copy, ExternalLink } from "lucide-react";
+import { api } from "../api";
+import { PageTitle, Seg, Spinner } from "../components/ui";
+import { cn, copyText, detectPlatform, isStandalone, relTime } from "../util";
+import type { CreatedToken, Me } from "../types";
+
+function Step({ n, title, children, done }: { n: number; title: string; children: React.ReactNode; done?: boolean }) {
+  return (
+    <li className="flex gap-3">
+      <span className={cn("mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-sm font-medium", done ? "border-ink bg-ink text-on-ink" : "border-line-strong")} aria-hidden>{n}</span>
+      <div className="min-w-0 flex-1 space-y-2 pb-1">
+        <h2 className="text-lg">{title}</h2>
+        {children}
+      </div>
+    </li>
+  );
+}
+
+function Tokens() {
+  const qc = useQueryClient();
+  const tokens = useQuery({ queryKey: ["me-tokens"], queryFn: api.meTokens });
+  const del = useMutation({
+    mutationFn: api.deleteMeToken,
+    onSuccess: () => { toast.success("Đã thu hồi mã"); qc.invalidateQueries({ queryKey: ["me-tokens"] }); },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  if (tokens.isLoading) return <Spinner className="h-4 w-4 text-muted" />;
+  if (!tokens.data?.length) return null;
+  return (
+    <section aria-labelledby="h-tok" className="mt-8">
+      <h2 id="h-tok" className="mb-1 text-lg">Mã đã tạo</h2>
+      <p className="mb-2 text-sm text-muted">Mất điện thoại hoặc không dùng nữa thì thu hồi mã tại đây.</p>
+      <ul className="card divide-y divide-line">
+        {tokens.data.map((t) => (
+          <li key={t.id} className="flex items-center gap-3 px-3 py-2">
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-medium">{t.label}</div>
+              <div className="text-xs text-muted">Tạo {relTime(t.created_at)} · {t.last_used_at ? `dùng ${relTime(t.last_used_at)}` : "chưa dùng"}</div>
+            </div>
+            <button className="btn-danger btn-sm" onClick={() => del.mutate(t.id)} disabled={del.isPending && del.variables === t.id}>Thu hồi</button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function IosGuide({ me }: { me: Me }) {
+  const qc = useQueryClient();
+  const [created, setCreated] = useState<CreatedToken | null>(null);
+  const mk = useMutation({
+    mutationFn: () => api.createMeToken("iPhone"),
+    onSuccess: (t) => { setCreated(t); qc.invalidateQueries({ queryKey: ["me-tokens"] }); },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const copy = async () => (await copyText(created!.token)) ? toast.success("Đã sao chép mã") : toast.error("Không sao chép được. Hãy chọn và sao chép thủ công");
+
+  return (
+    <>
+      <ol className="space-y-6">
+        <Step n={1} title="Tạo mã cá nhân" done={!!created}>
+          <p className="text-sm text-muted">Mã này cho phép phím tắt gửi file tới máy in của bạn. Giữ kín như mật khẩu.</p>
+          {!created ? (
+            <button className="btn-primary" onClick={() => mk.mutate()} disabled={mk.isPending}>{mk.isPending && <Spinner />} Tạo mã cá nhân</button>
+          ) : (
+            <div className="space-y-2">
+              <code className="block break-all rounded border border-line bg-sunken px-3 py-2 text-sm" data-testid="token">{created.token}</code>
+              <div className="flex flex-wrap items-center gap-2">
+                <button className="btn-primary" onClick={copy}><Copy className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} /> Sao chép mã</button>
+                <span className="text-xs text-warn">Mã chỉ hiện một lần. Nếu lỡ mất, tạo mã mới.</span>
+              </div>
+            </div>
+          )}
+        </Step>
+        <Step n={2} title="Cài phím tắt">
+          {me.shortcut_url ? (
+            <>
+              <p className="text-sm text-muted">Mở bằng Safari trên iPhone, chọn "Thêm phím tắt".</p>
+              <a className="btn-ghost" href={me.shortcut_url} target="_blank" rel="noreferrer">Cài phím tắt <ExternalLink className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} /></a>
+            </>
+          ) : (
+            <p className="rounded bg-warn-soft px-3 py-2 text-sm text-warn">Chủ máy chưa thiết lập phím tắt. Nhờ chủ máy thêm link ở Cài đặt, rồi quay lại bước này.</p>
+          )}
+        </Step>
+        <Step n={3} title="Dán mã và dùng thử">
+          <p className="text-sm text-muted">
+            Khi phím tắt hỏi "Dán mã cá nhân", dán mã vừa sao chép. Sau đó mở file hoặc ảnh bất kỳ (Zalo, Messenger, Ảnh, Tệp),
+            bấm <strong className="font-medium text-ink">Chia sẻ</strong> rồi chọn <strong className="font-medium text-ink">In với Print Far Home</strong>.
+          </p>
+        </Step>
+      </ol>
+      <Tokens />
+    </>
+  );
+}
+
+function AndroidGuide() {
+  const standalone = isStandalone();
+  return (
+    <ol className="space-y-6">
+      <Step n={1} title="Thêm vào màn hình chính" done={standalone}>
+        {standalone ? (
+          <p className="text-sm text-ok">Ứng dụng đã được thêm vào màn hình chính.</p>
+        ) : (
+          <p className="text-sm text-muted">Mở trang này bằng Chrome, bấm menu <strong className="font-medium text-ink">⋮</strong> rồi chọn <strong className="font-medium text-ink">Thêm vào màn hình chính</strong> (hoặc <strong className="font-medium text-ink">Cài đặt ứng dụng</strong>).</p>
+        )}
+      </Step>
+      <Step n={2} title="Chia sẻ file tới ứng dụng">
+        <p className="text-sm text-muted">Trong Zalo, Messenger, Ảnh hay Tệp, bấm <strong className="font-medium text-ink">Chia sẻ</strong> rồi chọn <strong className="font-medium text-ink">In</strong>. File sẽ mở sẵn để xem trước.</p>
+      </Step>
+      <Step n={3} title="Chưa thấy mục In?">
+        <p className="text-sm text-muted">Mục chia sẻ chỉ xuất hiện sau khi ứng dụng được cài đặt. Hãy mở ứng dụng từ biểu tượng ngoài màn hình chính ít nhất một lần.</p>
+      </Step>
+    </ol>
+  );
+}
+
+export default function IphonePage({ me }: { me: Me }) {
+  const p = detectPlatform();
+  const [tab, setTab] = useState<"ios" | "android">(p === "android" ? "android" : "ios");
+  return (
+    <div className="mx-auto max-w-xl">
+      <PageTitle>{tab === "ios" ? "Thêm vào iPhone" : "Thêm vào màn hình chính"}</PageTitle>
+      <p className="mb-4 text-sm text-muted">In thẳng từ nút Chia sẻ, không cần mở trang web.</p>
+      <div className="mb-6 max-w-[260px]">
+        <Seg label="Thiết bị" value={tab} onChange={setTab} options={[{ v: "ios", label: "iPhone" }, { v: "android", label: "Android" }]} />
+      </div>
+      {tab === "ios" ? <IosGuide me={me} /> : <AndroidGuide />}
+    </div>
+  );
+}

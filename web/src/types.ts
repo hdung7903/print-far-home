@@ -132,6 +132,24 @@ export type Me = {
   max_upload_mb: number;
   office_supported: boolean;
   extensions: string[];
+  shortcut_url?: string | null;
+  public_url?: string;
+};
+
+export type PersonalToken = { id: string; label: string; created_at: number; last_used_at: number | null };
+export type AdminToken = PersonalToken & { role: Role };
+export type CreatedToken = { id: string; label: string; token: string };
+
+export type SetupStatus = {
+  done: boolean;
+  agents_online: number;
+  printers: number;
+  brother_printers: number;
+  share_enabled: boolean;
+  public_url: string;
+  public_url_https: boolean;
+  test_print_ok: boolean;
+  shortcut_url_set: boolean;
 };
 
 export type InstallCommands = { linux: string; docker: string; windows: string };

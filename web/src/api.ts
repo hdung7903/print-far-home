@@ -1,4 +1,4 @@
-import type { Agent, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
+import type { AdminToken, Agent, CreatedToken, PersonalToken, SetupStatus, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
 
 type UnauthHandler = () => void;
 let onUnauth: UnauthHandler = () => {};
@@ -43,6 +43,16 @@ export const api = {
   disableShare: () => request<{ ok: boolean }>("/api/settings/share-password", { method: "DELETE" }),
   revokeUsers: () => request<{ ok: boolean; revoked: number }>("/api/settings/revoke-users", { method: "POST" }),
   me: () => request<Me>("/api/me"),
+  uploadUrl: (url: string) => request<{ upload: Upload }>("/api/uploads/url", json({ url })).then((r) => r.upload),
+  meTokens: () => request<PersonalToken[]>("/api/me/tokens"),
+  createMeToken: (label: string) => request<CreatedToken>("/api/me/tokens", json({ label })),
+  deleteMeToken: (id: string) => request<{ ok: boolean }>(`/api/me/tokens/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  adminTokens: () => request<AdminToken[]>("/api/settings/tokens"),
+  deleteAdminToken: (id: string) => request<{ ok: boolean }>(`/api/settings/tokens/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  setShortcutUrl: (url: string) =>
+    request<{ ok: boolean }>("/api/settings/shortcut-url", { method: "PUT", body: JSON.stringify({ url }) }),
+  setupStatus: () => request<SetupStatus>("/api/setup/status"),
+  setupDone: () => request<{ ok: boolean }>("/api/setup/done", { method: "POST" }),
   agents: () => request<Agent[]>("/api/agents"),
   createAgent: (name: string, via?: Via) => request<CreateAgentResult>("/api/agents", json({ name, via })),
   installTargets: () => request<InstallTargets>("/api/agents/install-targets"),

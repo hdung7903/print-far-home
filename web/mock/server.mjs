@@ -1,4 +1,9 @@
-// Tiny mock hub implementing docs/CONTRACT.md + CONTRACT-v3.md for UI development. No deps.
+// Tiny mock hub implementing docs/CONTRACT.md + CONTRACT-v3.md + CONTRACT-v4.md for UI development. No deps.
+// v4 demo hooks:
+//   - setup wizard shows for admin until POST /api/setup/done (set SETUP_DONE=1 to start finished)
+//   - POST /api/uploads/url behaviours by URL text: "private" -> Google not shared (422), "zalo"/"zdn" -> expired (410),
+//     "page"/"html" -> web page not file (422), "local" -> internal address (400), "slow" -> 5 s, anything else -> ok (PDF)
+//   - POST /api/share (Bearer pfh_...) + GET /s/<handoff> -> 303 /#/print?upload=<id>; /s/expired -> ?share_error=expired
 // Usage: node mock/server.mjs
 // Two listeners share one state (like the real hub's two channels):
 //   ADMIN channel  http://127.0.0.1:8000  (PORT)        admin password "demo"
@@ -10,6 +15,10 @@ import zlib from "node:zlib";
 const PORT = +(process.env.PORT ?? 8000);
 const PRINT_PORT = +(process.env.PRINT_PORT ?? 8001);
 let sharePw = process.env.SHARE_PASSWORD === "-" ? "" : (process.env.SHARE_PASSWORD ?? "share1234");
+let setupDone = process.env.SETUP_DONE === "1";
+let shortcutUrl = null;
+const tokens = []; // {id,label,token,role,created_at,last_used_at}
+const handoffs = new Map(); // handoff -> {role, upload_id, exp}
 let userGen = 1; // bump to revoke every user session
 const cookieOf = (req, n) => (req.headers.cookie ?? "").split(/;\s*/).map((c) => c.split("=")).find((c) => c[0] === n)?.[1];
 const now = () => Math.floor(Date.now() / 1000);
@@ -77,6 +86,14 @@ const sample = () => ({
   ],
 });
 const upOf = (id) => uploads.get(id);
+function mkUpload(fn, size, forceType) {
+  const ext = fn.lastIndexOf(".") >= 0 ? fn.slice(fn.lastIndexOf(".")).toLowerCase() : "";
+  const st = forceType ?? (ext === ".pdf" ? "pdf" : [".png", ".jpg", ".jpeg"].includes(ext) ? "image" : ext === ".txt" ? "text" : "office");
+  const pages = st === "image" ? 1 : st === "text" ? 2 : 3 + (size % 9);
+  const up = { id: "u" + seq++, filename: fn, size, source_type: st, pages, first_page_orientation: st === "image" ? "landscape" : "portrait", created_at: now(), expires_at: now() + 86400 };
+  uploads.set(up.id, up);
+  return up;
+}
 const jobs = [];
 let userSessions = 2;
 let seq = 1;
@@ -97,10 +114,34 @@ setInterval(() => {
   }
 }, 3000);
 
+let m0;
 const handler = (channel) => async (req, res) => {
   const url = new URL(req.url, "http://x");
   const p = url.pathname;
   if (p === "/healthz") return send(res, 200, { ok: true });
+  let hm = p.match(/^\/s\/([^/]+)$/);
+  if (hm) {
+    const h = handoffs.get(hm[1]);
+    handoffs.delete(hm[1]);
+    if (!h || h.exp < now() || h.role !== (channel === "admin" ? "admin" : "user")) { res.writeHead(303, { location: "/#/print?share_error=expired" }); return res.end(); }
+    const cookie = channel === "admin" ? "pfh_admin=ok" : `pfh_session=u${userGen}`;
+    res.writeHead(303, { location: `/#/print?upload=${h.upload_id}`, "set-cookie": `${cookie}; HttpOnly; SameSite=Strict; Path=/` });
+    return res.end();
+  }
+  if (p === "/api/share" && req.method === "POST") {
+    const tok = tokens.find((t) => `Bearer ${t.token}` === req.headers.authorization);
+    if (!tok || tok.role !== (channel === "admin" ? "admin" : "user")) return send(res, 401, { detail: "Mã cá nhân không hợp lệ" });
+    tok.last_used_at = now();
+    const buf = await body(req);
+    const txt = buf.toString("latin1");
+    const fn = (txt.match(/filename="([^"]*)"/) ?? [])[1];
+    const link = (txt.match(/name="url"\r\n\r\n([^\r]+)/) ?? [])[1];
+    if (!fn && !link) return send(res, 400, { detail: "Không có file hoặc link để in" });
+    const up = mkUpload(fn ? Buffer.from(fn, "latin1").toString("utf8") : "tai-ve.pdf", buf.length, "pdf");
+    const h = Math.random().toString(36).slice(2, 12);
+    handoffs.set(h, { role: tok.role, upload_id: up.id, exp: now() + 300 });
+    return send(res, 200, { upload: up, open_url: `http://127.0.0.1:${channel === "admin" ? PORT : PRINT_PORT}/s/${h}` });
+  }
   if (p === "/api/whoami") {
     const role = roleOf(req, channel);
     return send(res, 200, { channel, authenticated: !!role, role, share_enabled: !!sharePw });
@@ -121,7 +162,7 @@ const handler = (channel) => async (req, res) => {
   if (!p.startsWith("/api/")) return send(res, 404, { detail: "Không tìm thấy" });
   const role = roleOf(req, channel);
   const owner = role === "admin" ? "admin" : "user";
-  const adminOnly = /^\/api\/(agents|settings)(\/|$)/.test(p) || p === "/api/printers/test";
+  const adminOnly = /^\/api\/(agents|settings|setup)(\/|$)/.test(p) || p === "/api/printers/test";
   if (adminOnly && channel === "print") return send(res, 404, { detail: "Không tìm thấy" });
   if (!role) return send(res, 401, { detail: "Chưa đăng nhập" });
   if (p === "/api/settings" && req.method === "GET") return send(res, 200, {
@@ -137,7 +178,47 @@ const handler = (channel) => async (req, res) => {
   }
   if (p === "/api/settings/share-password" && req.method === "DELETE") { sharePw = ""; userGen++; userSessions = 0; return send(res, 200, { ok: true }); }
   if (p === "/api/settings/revoke-users" && req.method === "POST") { const n = userSessions; userGen++; userSessions = 0; return send(res, 200, { ok: true, revoked: n }); }
-  if (p === "/api/me") return send(res, 200, { ok: true, role, max_upload_mb: 50, office_supported: true, extensions: [".pdf", ".png", ".jpg", ".jpeg", ".txt", ".docx"] });
+  if (p === "/api/me") return send(res, 200, { ok: true, role, max_upload_mb: 50, office_supported: true, extensions: [".pdf", ".png", ".jpg", ".jpeg", ".txt", ".docx", ".xlsx", ".pptx"], shortcut_url: shortcutUrl, public_url: "https://print.example.com" });
+  if (p === "/api/settings/shortcut-url" && req.method === "PUT") {
+    const d = JSON.parse((await body(req)).toString() || "{}");
+    const u = String(d.url ?? "").trim();
+    if (u && !/^https:\/\/www\.icloud\.com\/shortcuts\/[A-Za-z0-9]+$/.test(u)) return send(res, 400, { detail: "Link phím tắt phải có dạng https://www.icloud.com/shortcuts/<mã>" });
+    shortcutUrl = u || null;
+    return send(res, 200, { ok: true });
+  }
+  if (p === "/api/setup/status") return send(res, 200, {
+    done: setupDone, agents_online: agents.filter((a) => a.online).length, printers: flat().length, brother_printers: flat().filter((x) => x.is_brother).length,
+    share_enabled: !!sharePw, public_url: "https://print.example.com", public_url_https: true,
+    test_print_ok: jobs.some((j) => j.kind === "test" && j.status === "completed"), shortcut_url_set: !!shortcutUrl });
+  if (p === "/api/setup/done" && req.method === "POST") { setupDone = true; return send(res, 200, { ok: true }); }
+  if (p === "/api/settings/tokens" && req.method === "GET") return send(res, 200, tokens.map(({ token, ...t }) => t));
+  m0 = p.match(/^\/api\/settings\/tokens\/([^/]+)$/);
+  if (m0 && req.method === "DELETE") { const i = tokens.findIndex((t) => t.id === m0[1]); if (i < 0) return send(res, 404, { detail: "Không tìm thấy mã" }); tokens.splice(i, 1); return send(res, 200, { ok: true }); }
+  if (p === "/api/me/tokens" && req.method === "GET") return send(res, 200, tokens.filter((t) => t.role === role).map(({ token, role: _r, ...t }) => t));
+  if (p === "/api/me/tokens" && req.method === "POST") {
+    const d = JSON.parse((await body(req)).toString() || "{}");
+    const label = String(d.label ?? "").trim();
+    if (!label || label.length > 40) return send(res, 400, { detail: "Tên mã phải từ 1 đến 40 ký tự" });
+    if (tokens.filter((t) => t.role === role).length >= 10) return send(res, 400, { detail: "Đã đủ 10 mã. Hãy thu hồi bớt mã cũ" });
+    const t = { id: "t" + seq++, label, token: "pfh_" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2), role, created_at: now(), last_used_at: null };
+    tokens.push(t);
+    return send(res, 200, { id: t.id, label: t.label, token: t.token });
+  }
+  m0 = p.match(/^\/api\/me\/tokens\/([^/]+)$/);
+  if (m0 && req.method === "DELETE") { const i = tokens.findIndex((t) => t.id === m0[1] && t.role === role); if (i < 0) return send(res, 404, { detail: "Không tìm thấy mã" }); tokens.splice(i, 1); return send(res, 200, { ok: true }); }
+  if (p === "/api/uploads/url" && req.method === "POST") {
+    const d = JSON.parse((await body(req)).toString() || "{}");
+    const u = String(d.url ?? "");
+    if (!/^https?:\/\//i.test(u)) return send(res, 400, { detail: "Link phải bắt đầu bằng http:// hoặc https://" });
+    await new Promise((r) => setTimeout(r, /slow/.test(u) ? 5000 : 1500));
+    if (/private/.test(u)) return send(res, 422, { detail: "File Google chưa chia sẻ công khai. Mở file → Chia sẻ → 'Bất kỳ ai có đường liên kết' rồi thử lại." });
+    if (/zalo|zdn/.test(u)) return send(res, 410, { detail: "Link Zalo/Messenger đã hết hạn. Hãy dùng nút Chia sẻ → 'In với Print Far Home'." });
+    if (/page|html/.test(u)) return send(res, 422, { detail: "Link này là trang web, không phải file. Hãy dùng link tải trực tiếp." });
+    if (/local|127\.0|192\.168/.test(u)) return send(res, 400, { detail: "Link trỏ tới địa chỉ nội bộ, không được phép" });
+    const tail = decodeURIComponent(new URL(u).pathname.split("/").filter(Boolean).pop() ?? "");
+    const fn = /\.[a-z0-9]{2,4}$/i.test(tail) ? tail : "tai-ve.pdf";
+    return send(res, 200, { upload: mkUpload(fn, 180000 + u.length * 37) });
+  }
   if (p === "/api/agents" && req.method === "GET") return send(res, 200, agents);
   if (p === "/api/agents/install-targets") return send(res, 200, {
     tailscale: { available: true, url: "http://100.101.1.1:8080", reason: "" },
@@ -219,11 +300,8 @@ const handler = (channel) => async (req, res) => {
     const fn = Buffer.from((txt.match(/filename="([^"]*)"/) ?? [])[1] ?? "file", "latin1").toString("utf8");
     const single = /name="single_page_sheets"\r\n\r\ntrue/.test(txt);
     await new Promise((r) => setTimeout(r, 800));
-    const ext = fn.slice(fn.lastIndexOf(".")).toLowerCase();
-    const st = ext === ".pdf" ? "pdf" : [".png", ".jpg", ".jpeg"].includes(ext) ? "image" : ext === ".txt" ? "text" : "office";
-    const pages = st === "image" ? 1 : st === "text" ? 2 : [".xls", ".xlsx"].includes(ext) ? (single ? 3 : 8) : 3 + (buf.length % 9);
-    const up = { id: "u" + seq++, filename: fn, size: buf.length, source_type: st, pages, first_page_orientation: single || st === "image" ? "landscape" : "portrait", created_at: now(), expires_at: now() + 86400 };
-    uploads.set(up.id, up);
+    const up = mkUpload(fn, buf.length);
+    if ([".xls", ".xlsx"].includes(fn.slice(fn.lastIndexOf(".")).toLowerCase())) { up.pages = single ? 3 : 8; if (single) up.first_page_orientation = "landscape"; }
     return send(res, 200, { upload: up });
   }
   m = p.match(/^\/api\/uploads\/([^/]+)(\/.*)?$/);
