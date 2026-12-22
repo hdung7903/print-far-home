@@ -66,12 +66,13 @@ function Find-Python {
 
 function Find-Sumatra {
     if ($env:PFH_SUMATRA -and (Test-Path $env:PFH_SUMATRA -PathType Leaf) -and ([IO.Path]::GetFileName($env:PFH_SUMATRA) -like "SumatraPDF*.exe")) { return $env:PFH_SUMATRA }
-    $pathExe = Get-Command SumatraPDF.exe -ErrorAction SilentlyContinue
-    if ($pathExe) { return $pathExe.Source }
     $c = @("$env:ProgramFiles\SumatraPDF\SumatraPDF.exe", "${env:ProgramFiles(x86)}\SumatraPDF\SumatraPDF.exe",
            "$env:LOCALAPPDATA\SumatraPDF\SumatraPDF.exe", "$env:LOCALAPPDATA\Microsoft\WinGet\Links\SumatraPDF.exe")
     $hit = $c | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
     if ($hit) { return $hit }
+    # PATH last: well-known install folders win over anything a user-writable PATH entry provides.
+    $pathExe = Get-Command SumatraPDF.exe -ErrorAction SilentlyContinue
+    if ($pathExe) { return $pathExe.Source }
     $pk = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages"
     if (Test-Path $pk) {
         $f = Get-ChildItem -Path $pk -Filter "SumatraPDF*.exe" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1

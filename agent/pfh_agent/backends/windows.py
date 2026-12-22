@@ -359,6 +359,10 @@ class WindowsBackend(Backend):
             for j in jobs:
                 jid = j["JobId"]
                 if jid not in job.before_ids or (job.tag and job.tag in str(j.get("pDocument") or "")):
+                    if jid not in job.spool_ids:
+                        # Logged so real-hardware runs show whether Sumatra's spool name carries our tag
+                        # (needed before matching on the tag alone, which would ignore other users' jobs).
+                        log.info("Spool job %s for %s: document=%r tag=%r", jid, job.title, j.get("pDocument"), job.tag)
                     job.spool_ids.add(jid)
         if job.spool_ids & {j["JobId"] for j in jobs}:
             job.seen_spool = True

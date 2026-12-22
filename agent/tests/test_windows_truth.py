@@ -144,3 +144,18 @@ def test_logging_without_stderr(monkeypatch, tmp_path):
         for h in list(root.handlers):
             if h not in before:
                 root.removeHandler(h)
+
+
+def test_redaction_covers_tracebacks():
+    import logging
+    from pfh_agent import app
+    redact = app._Redact()
+    redact.secrets.append("SEKRET-TOKEN")
+    fmt = app._RedactFormatter("%(message)s", redact)
+    try:
+        raise RuntimeError("boom SEKRET-TOKEN")
+    except RuntimeError:
+        import sys
+        rec = logging.LogRecord("x", logging.ERROR, __file__, 1, "failed", None, sys.exc_info())
+    out = fmt.format(rec)
+    assert "SEKRET-TOKEN" not in out and "***" in out

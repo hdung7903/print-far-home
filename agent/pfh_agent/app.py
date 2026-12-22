@@ -48,6 +48,19 @@ class _Redact(logging.Filter):
         return True
 
 
+class _RedactFormatter(logging.Formatter):
+    """Also scrubs tracebacks (exc_info / exc_text / stack_info), which the filter cannot reach."""
+    def __init__(self, fmt: str, redact: "_Redact") -> None:
+        super().__init__(fmt)
+        self.redact = redact
+
+    def format(self, record: logging.LogRecord) -> str:
+        out = super().format(record)
+        for sec in self.redact.secrets:
+            out = out.replace(sec, "***")
+        return out
+
+
 def log_file_path() -> str:
     return os.path.join(os.path.dirname(default_state_path()), "agent.log")
 
@@ -55,10 +68,10 @@ def log_file_path() -> str:
 def setup_logging() -> _Redact:
     """stderr everywhere (journald on Linux). Windows additionally gets a rotating file
     %LOCALAPPDATA%\\pfh-agent\\agent.log (1 MB x 3): pythonw has no console to read."""
-    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
     root = logging.getLogger()
     root.setLevel(logging.INFO)
     redact = _Redact()
+    fmt = _RedactFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s", redact)
     handlers: list = []
     if sys.stderr is not None:
         handlers.append(logging.StreamHandler(sys.stderr))
