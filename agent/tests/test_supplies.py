@@ -556,3 +556,150 @@ def test_preflight_talk_timeout_plus_cancel_grace_fits_wall():
     t = pjlusb.PREFLIGHT_CAP - pjlusb.cancel_grace(1.0) - 0.15
     assert t + pjlusb.cancel_grace(t) < pjlusb.PREFLIGHT_CAP
     assert pjlusb.IO_TIMEOUT + pjlusb.cancel_grace(pjlusb.IO_TIMEOUT) < pjlusb.IO_TIMEOUT + pjlusb.cancel_grace(pjlusb.IO_TIMEOUT) + 0.5
+
+
+# ---- round 3
+
+def test_query_usb_deadline_covers_enumeration(monkeypatch):
+    import time
+    seen = {}
+    monkeypatch.setattr(pjlusb.sys, "platform", "win32")
+    monkeypatch.setattr(pjlusb, "enumerate_usbprint", lambda: time.sleep(0.3) or [
+        {"path": r"\\?\usb#vid_04f9&pid_1#a", "port": "USB001", "ids": ""}])
+    monkeypatch.setattr(pjlusb, "talk", lambda path, payload, timeout, force=False, deadline=None: seen.update(dl=deadline) or REAL)
+    t0 = time.monotonic()
+    pjlusb.query_usb("HL", "USB001", "", 1.2)
+    assert seen["dl"] <= t0 + 1.2 + 0.05           # started before enumeration, not after it
+    monkeypatch.setattr(pjlusb, "enumerate_usbprint", lambda: time.sleep(0.3) or [
+        {"path": r"\\?\usb#vid_04f9&pid_1#a", "port": "USB001", "ids": ""}])
+    with pytest.raises(OSError):
+        pjlusb.query_usb("HL", "USB001", "", 0.2)   # enumeration alone used the budget
+
+
+def test_abandoned_preflight_holds_lock_until_worker_ends():
+    import threading, time
+    lock, info = threading.Lock(), {}
+
+    def runner(fn, t):
+        def work():
+            time.sleep(0.4)
+            info["locked_at_end"] = lock.locked()
+        th = threading.Thread(target=work, daemon=True)
+        th.start()
+        ab = pjlusb.Abandoned("x")
+        ab.thread = th
+        return False, ab
+    p = pjlusb.PjlProbe(True, opener=lambda *a: REAL, runner=runner, lock=lock)
+    t0 = time.monotonic()
+    assert p.preflight("HL", "USB001") is None
+    assert info["locked_at_end"] is True                 # still holding _io_lock while the worker was finishing
+    assert time.monotonic() - t0 >= 0.35
+    assert not p.disabled                                # the worker did finish: slow, not stuck
+
+
+def test_abandoned_and_still_alive_disables():
+    import threading
+    stop = threading.Event()
+    th = threading.Thread(target=stop.wait, daemon=True)
+    th.start()
+
+    def runner(fn, t):
+        ab = pjlusb.Abandoned("x")
+        ab.thread = th
+        return False, ab
+    monkey = pjlusb.cancel_grace
+    p = pjlusb.PjlProbe(True, opener=lambda *a: REAL, runner=runner)
+    p._settle = lambda val, timeout: val.thread.join(0.05) or val.thread.is_alive()
+    p.preflight("HL", "USB001")
+    stop.set()
+    assert p.disabled
+
+
+def test_sumatra_waits_for_abandoned_preflight(monkeypatch):
+    import threading, time
+    b = backend(monkeypatch, FakeWin32(0))
+    order = []
+
+    def runner(fn, t):
+        def work():
+            time.sleep(0.3)
+            order.append("worker-end")
+        th = threading.Thread(target=work, daemon=True)
+        th.start()
+        ab = pjlusb.Abandoned("x")
+        ab.thread = th
+        return False, ab
+    b._pjl = pjlusb.PjlProbe(True, opener=lambda *a: REAL, busy=b._printing_on, runner=runner, lock=b._io_lock)
+    monkeypatch.setattr(w.WindowsBackend, "find_sumatra", lambda self: "S.exe")
+    monkeypatch.setattr(w.subprocess, "Popen", lambda *a, **k: order.append("sumatra") or SimpleNamespace(poll=lambda: None))
+    b.preflight("HL")
+    open(__import__("os").devnull).close()
+    b.print_pdf("HL", __file__, {}, "t")
+    assert order == ["worker-end", "sumatra"]
+
+
+def test_slow_supplies_keep_30_min_and_10003_quiet():
+    clk, n = Clock(), []
+    p = pjlusb.PjlProbe(True, opener=lambda *a: n.append(1) or reply(10006, "Toner Low"), clock=clk)
+    p.reasons("HL", "USB001")
+    clk.t += 125                                     # toner-low is a warning: not a 2 min refine
+    p.reasons("HL", "USB001", problem=False)
+    assert len(n) == 1
+    clk.t += 1700
+    p.reasons("HL", "USB001")
+    assert len(n) == 2
+    n.clear()
+    q = pjlusb.PjlProbe(True, opener=lambda *a: n.append(1) or reply(10003, "WARMING UP"), clock=clk)
+    q.reasons("HL", "USB001")
+    clk.t += 600
+    q.reasons("HL", "USB001")
+    assert len(n) == 1
+    n.clear()
+    r = pjlusb.PjlProbe(True, opener=lambda *a: n.append(1) or reply(41100, "No Paper"), clock=clk)
+    r.reasons("HL", "USB001")
+    clk.t += 125
+    r.reasons("HL", "USB001")
+    assert len(n) == 2                               # blocking reason: refine every 2 min
+
+
+def test_stale_sticky_media_empty_cleared_while_printing(monkeypatch):
+    fake = FakeWin32(0)
+    clk = Clock()
+    b = backend(monkeypatch, fake)
+    b._pjl = pjlusb.PjlProbe(True, opener=lambda *a: REAL, busy=b._printing_on, clock=clk)
+    b._hold = ps.ReasonHold(clock=clk)
+    assert b.printer_status("HL")["reasons"] == ["media-empty"]
+    fake.jobs = [{"JobId": 1, "Position": 1, "Status": 0x10}]    # paper was loaded, the job is now printing
+    clk.t += 15
+    st = b.printer_status("HL")
+    assert st["reasons"] == [] and st["state"] == "idle"
+    # busy but no printing evidence yet: blocking reasons are not sticky either
+    p = pjlusb.PjlProbe(True, opener=lambda *a: REAL, busy=lambda _p: False, clock=clk)
+    p.reasons("HL", "USB001")
+    p.busy = lambda _p: True
+    assert p.reasons("HL", "USB001") == []
+
+
+def test_hold_never_delays_getprinter_reasons():
+    t = [0.0]
+    h = ps.ReasonHold(clock=lambda: t[0])
+    paused = ps.status_from_win(ps.ST_PAUSED)
+    first = ps.combine_status(paused, ["toner-low"], hold=lambda r: h.apply("p", r))
+    assert first["reasons"] == ["paused", "toner-low"]
+    t[0] = 1
+    second = ps.combine_status(ps.status_from_win(0), [], hold=lambda r: h.apply("p", r))
+    assert "paused" not in second["reasons"] and second["state"] != "stopped"   # cleared at once
+    assert second["reasons"] == ["toner-low"]                                     # extra source still held
+
+
+def test_id_unreadable_three_strikes():
+    clk, n = Clock(), []
+
+    def op(*a):
+        n.append(1)
+        raise pjlusb.IdUnreadable("x")
+    p = pjlusb.PjlProbe(True, opener=op, clock=clk)
+    for _ in range(6):
+        clk.t += 700
+        p.reasons("HL", "USB001")
+    assert len(n) == 3 and p._state["HL"]["off"] and not p.disabled

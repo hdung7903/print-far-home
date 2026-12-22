@@ -285,8 +285,15 @@ class WindowsBackend(Backend):
         port, driver = str(info.get("pPortName") or ""), str(info.get("pDriverName") or "")
         base = printerstatus.status_from_win(info.get("Status", 0), info.get("Attributes", 0))
         extra = [printerstatus.reasons_from_jobs(jobs), self._wmi_reasons(printer_id)]
+        printing = bool(int(info.get("Status", 0) or 0) & printerstatus.ST_PRINTING) or any(
+            int(j.get("Status") or 0) & printerstatus.JOB_PRINTING and not int(j.get("Status") or 0) & printerstatus.JOB_PAPEROUT
+            for j in jobs)
+        if printing and "media-empty" not in base["reasons"] + extra[0] + extra[1]:
+            # the printer is printing: remembered paper / toner / jam / door reasons are stale
+            self._pjl.clear_blocking(printer_id)
+            self._hold.forget(printer_id, pjlusb.HARD)
         if self._pjl_wanted(printer_id, driver, port):
-            problem = bool(base["reasons"] or extra[0] or extra[1])
+            problem = bool(pjlusb.HARD & set(base["reasons"] + extra[0] + extra[1]))
             extra.append(self._pjl.reasons(printer_id, port, driver, problem=problem))
         return printerstatus.combine_status(base, *extra, hold=lambda rs: self._hold.apply(printer_id, rs))
 

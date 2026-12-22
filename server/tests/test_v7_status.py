@@ -116,8 +116,8 @@ def test_new_reasons_win_supplies(clean):
     db.set_setting("telegram_chat_id", "42")
     c = ps.clean(st(state="stopped", reasons=["output-full", "attention", "bogus"]))
     assert c["reasons"] == ["output-full", "attention"]
-    assert ps.summary(c) == ("Máy in cần được kiểm tra", True)
-    assert ps.summary(st(reasons=["output-full"])) == ("Khay ra giấy đã đầy", True)
+    assert ps.summary(c) == ("Máy in cần được kiểm tra", False)
+    assert ps.summary(st(reasons=["output-full"])) == ("Khay ra giấy đã đầy", False)
     assert ps.problem(st(reasons=["toner-low", "media-empty"])) == "media-empty" and ps.problem(st()) == ""
     assert ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st(state="stopped", reasons=["attention"])})
     assert len(sent) == 1 and "cần được kiểm tra" in sent[0][2]

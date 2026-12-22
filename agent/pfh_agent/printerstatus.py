@@ -271,6 +271,13 @@ class ReasonHold:
                 out.add(r)
         return out
 
+    def forget(self, key: str, reasons) -> None:
+        """Drop remembered reasons at once (the printer is seen printing)."""
+        m = self._seen.get(key, {})
+        for r in reasons:
+            m.pop(r, None)
+
+
 # EnumJobs JOB_STATUS_* (winspool.h). Note OFFLINE is 0x20 and 0x8 is SPOOLING, not offline.
 JOB_PAPEROUT, JOB_OFFLINE, JOB_BLOCKED_DEVQ, JOB_USER_INTERVENTION = 0x40, 0x20, 0x200, 0x400
 JOB_GONE = 0x4 | 0x100 | 0x80   # deleting / deleted / printed: no longer tells anything about the printer
@@ -343,15 +350,15 @@ def reasons_from_wmi(detected=None, extended=None, ext_status=None) -> List[str]
     add(WMI_EXT_STATUS, ext_status)
     return out
 
-
 def combine_status(base: Dict[str, Any], *extra: List[str], hold=None) -> Dict[str, Any]:
     """Merge extra reason lists (job bits, WMI, PJL) into a status from status_from_win. A stronger reason replaces its
     warning twin (toner-empty > toner-low, media-empty > media-low); blocking reasons force state "stopped"."""
     reasons = set(base.get("reasons") or [])
+    extras: set = set()
     for r in extra:
-        reasons.update(r or [])
-    if hold is not None:
-        reasons = set(hold(reasons))
+        extras.update(r or [])
+    # GetPrinter's own reasons (paused, offline, ...) are authoritative and never delayed; only the extra sources are held
+    reasons |= set(hold(extras)) if hold is not None else extras
     if "toner-empty" in reasons:
         reasons.discard("toner-low")
     if "media-empty" in reasons:

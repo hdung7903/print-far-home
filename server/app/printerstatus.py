@@ -24,7 +24,7 @@ _CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u
 # user-facing text, most severe first: (reason, Vietnamese warning, blocks printing)
 WARNINGS = (("offline", "Máy in ngoại tuyến", True), ("media-jam", "Kẹt giấy", True), ("media-empty", "Hết giấy", True),
             ("door-open", "Nắp đang mở", True), ("cover-open", "Nắp đang mở", True),
-            ("attention", "Máy in cần được kiểm tra", True), ("output-full", "Khay ra giấy đã đầy", True),
+            ("attention", "Máy in cần được kiểm tra", False), ("output-full", "Khay ra giấy đã đầy", False),   # non-blocking, like the agent: neither sets state "stopped"
             ("toner-empty", "Hết mực", False), ("marker-supply-empty", "Hết mực", False),
             ("toner-low", "Sắp hết mực", False), ("marker-supply-low", "Sắp hết mực", False),
             ("media-low", "Sắp hết giấy", False),

@@ -35,7 +35,7 @@ _ONLINE = re.compile(r"^\s*ONLINE\s*=\s*(\w+)", re.I | re.M)
 
 OK_CODES = {10001, 10002, 10003, 10023, 35078, 40000}   # ready / warming / printing / sleep: nothing to report
 SLEEP_CODES = {35078, 40000}
-QUIET_CODES = {10001, 10002, 35078, 40000}               # "unchanged OK or sleep" replies: query rarely
+QUIET_CODES = {10001, 10002, 10003, 35078, 40000}               # "unchanged OK or sleep" replies: query rarely
 # Only these block printing: 41xxx paper, 42xxx jam, the explicit door code, and explicit paper / toner-empty
 # DISPLAY texts. Everything else Brother-specific is unverified and only yields the non-blocking, non-notifying
 # "warning" (the DISPLAY text stays in the log / diagnostics).
@@ -116,7 +116,8 @@ def pick_interface(cands: List[Dict[str, Any]], port: str, model: str = "") -> O
 # ------------------------------------------------------------------ the probe with policy (testable)
 
 class Abandoned(TimeoutError):
-    """A worker thread did not come back in time (I/O cancel never completed)."""
+    """A worker thread did not come back within the wall limit; `.thread` lets the caller wait for it to finish."""
+    thread = None
 
 
 def cancel_grace(timeout: float) -> float:
@@ -138,7 +139,18 @@ def run_with_timeout(fn, timeout: float):
     t = threading.Thread(target=work, daemon=True, name="pfh-io")
     t.start()
     t.join(timeout)
-    return box[0] if box else (False, Abandoned("quá %.1f s" % timeout))
+    if box:
+        return box[0]
+    ab = Abandoned("quá %.1f s" % timeout)
+    ab.thread = t
+    return False, ab
+
+
+HARD = {"media-empty", "media-jam", "door-open", "toner-empty"}   # the only reasons that block / shorten the interval
+
+
+class IdUnreadable(OSError):
+    """The IEEE-1284 id could not be read (retried on later probes; 3 strikes and the printer is left alone)."""
 
 
 class NoPjl(OSError):
@@ -226,8 +238,17 @@ class PjlProbe:
         return self._state.setdefault(printer, {"fails": 0, "next": 0.0, "reply": None, "at": 0.0, "logged": False,
                                                 "reasons": [], "rs_at": 0.0, "due": 0.0, "bad": 0, "off": False})
 
-    def _sticky(self, st: Dict[str, Any]) -> List[str]:
-        return list(st["reasons"]) if st["reasons"] and self.clock() - st["rs_at"] < STICKY else []
+    def _sticky(self, st: Dict[str, Any], busy: bool = False) -> List[str]:
+        """Last PJL reasons (<= 10 min old). While busy only non-blocking ones stay: a stale media-empty must not outlive
+        the moment the printer starts printing."""
+        if not st["reasons"] or self.clock() - st["rs_at"] >= STICKY:
+            return []
+        return [r for r in st["reasons"] if not (busy and r in HARD)]
+
+    def clear_blocking(self, printer: str) -> None:
+        """The printer is seen printing (GetPrinter / head job): forget remembered paper/toner/jam/door reasons."""
+        st = self._st(printer)
+        st["reasons"] = [r for r in st["reasons"] if r not in HARD]
 
     def schedule(self, printer: str, delay: float = AFTER_JOB) -> None:
         """A job finished: look again after `delay` s (even from sleep)."""
@@ -248,7 +269,7 @@ class PjlProbe:
 
     def _reasons_locked(self, st: Dict[str, Any], printer: str, port: str, model: str, problem: bool) -> List[str]:
         if self.busy(printer):
-            return self._sticky(st)
+            return self._sticky(st, True)
         now = self.clock()
         due = bool(st["due"]) and now >= st["due"]
         rep = st["reply"]
@@ -256,7 +277,7 @@ class PjlProbe:
             code = rep.get("code")
             if code in SLEEP_CODES:
                 return self._sticky(st)            # asleep: leave it alone until a job is pending
-            quiet = code in QUIET_CODES and not problem and not st["reasons"]
+            quiet = not problem and not (set(st["reasons"]) & HARD)   # OK, sleep, warming and soft warnings are all "quiet"
             if now - st["at"] < (IDLE_INTERVAL if quiet else PROBLEM_INTERVAL):
                 return self._sticky(st)
         if now < st["next"]:
@@ -276,7 +297,9 @@ class PjlProbe:
         with self.lock:
             if self.busy(printer):
                 return "info", "@PJL INFO STATUS: bỏ qua vì đang có lệnh in / hàng đợi in"
-            ok, val = self.runner(lambda: self.opener(printer, port, model, IO_TIMEOUT), IO_TIMEOUT + 0.5)
+            ok, val = self.runner(lambda: self.opener(printer, port, model, IO_TIMEOUT), IO_TIMEOUT + cancel_grace(IO_TIMEOUT) + 0.5)
+            if not ok and isinstance(val, Abandoned) and not self._settle(val, IO_TIMEOUT):
+                val = OSError("chậm quá nhưng đã kết thúc")
         if not ok:
             if isinstance(val, (Abandoned, Fatal)):
                 self.disabled = True
@@ -303,6 +326,15 @@ class PjlProbe:
             log.debug("PJL preflight %s: %s", printer, e)
             return None
 
+    def _settle(self, val: Any, timeout: float) -> bool:
+        """After an Abandoned wall: keep the caller (who holds the I/O lock) waiting for the worker for grace + 0.5 s so a
+        submission never starts while our USB handle is open. True = the worker really is stuck (still alive)."""
+        th = getattr(val, "thread", None)
+        if th is None:
+            return True
+        th.join(cancel_grace(timeout) + 0.5)
+        return th.is_alive()
+
     def _do(self, printer: str, port: str, model: str, timeout: float, wall: Optional[float] = None) -> bool:
         """One query with a hard wall-clock limit. Updates state; True on a parsed reply."""
         st = self._st(printer)
@@ -310,6 +342,8 @@ class PjlProbe:
         ok, val = self.runner(lambda: self.opener(printer, port, model, timeout), wall if wall is not None else timeout + cancel_grace(timeout) + 0.5)
         try:
             if not ok:
+                if isinstance(val, Abandoned) and not self._settle(val, timeout):
+                    val = OSError("chậm quá %.1f s nhưng đã kết thúc" % (wall if wall is not None else timeout))   # slow, not stuck
                 if isinstance(val, (Abandoned, Fatal)):
                     self.disabled = True
                     log.warning("PJL %s: lệnh USB không kết thúc / ghi quá giờ (%s) — tắt PJL cho tới khi khởi động lại agent", printer, val)
@@ -317,6 +351,11 @@ class PjlProbe:
                     st["off"] = True
                     log.info("PJL %s: %s — không hỏi PJL máy này", printer, val)
                     return False
+                if isinstance(val, IdUnreadable):
+                    st["idfail"] = st.get("idfail", 0) + 1
+                    if st["idfail"] >= BAD_LIMIT:
+                        st["off"] = True
+                        log.info("PJL %s: không đọc được mã IEEE-1284 %d lần — không hỏi PJL máy này nữa", printer, st["idfail"])
                 raise val if isinstance(val, BaseException) else OSError(str(val))
             reply = parse_reply(val)
             if reply["code"] is None:
@@ -336,7 +375,7 @@ class PjlProbe:
                 log.debug("PJL %s: %s", printer, e)
             return False
         rs = reasons_from_reply(reply)
-        st.update(fails=0, next=0.0, reply=reply, at=now, logged=False, due=0.0, bad=0)
+        st.update(fails=0, next=0.0, reply=reply, at=now, logged=False, due=0.0, bad=0, idfail=0)
         if rs or st["reasons"]:
             st["rs_at"] = now
         st["reasons"] = rs
@@ -356,11 +395,14 @@ def query_usb(printer: str, port: str, model: str = "", timeout: float = IO_TIME
     """Send the PJL query to the printer's USBPRINT interface and return the reply text. Raises OSError / NoPjl."""
     if sys.platform != "win32":
         raise OSError("chỉ hỗ trợ Windows")
+    deadline = time.monotonic() + timeout        # started before enumeration: the whole query fits the caller's wall
     cands = enumerate_usbprint()
     pick = pick_interface(cands, port, model_token(model, printer))
     if pick is None:
         raise OSError("không tìm thấy giao diện USB của máy in (%d giao diện USBPRINT)" % len(cands))
-    return talk(pick["path"], PJL_QUERY, timeout, force)
+    if time.monotonic() >= deadline:
+        raise OSError("liệt kê thiết bị USB quá lâu")
+    return talk(pick["path"], PJL_QUERY, timeout, force, deadline)
 
 
 def enumerate_usbprint() -> List[Dict[str, Any]]:  # pragma: no cover - needs Windows
@@ -448,7 +490,7 @@ def enumerate_usbprint() -> List[Dict[str, Any]]:  # pragma: no cover - needs Wi
 _LEAKED: List[Any] = []   # kernel may still write into these (a cancel that never completed): never freed
 
 
-def talk(path: str, payload: bytes, timeout: float, force: bool = False) -> str:  # pragma: no cover - needs Windows
+def talk(path: str, payload: bytes, timeout: float, force: bool = False, deadline: Optional[float] = None) -> str:  # pragma: no cover - needs Windows
     """Open the interface, check its IEEE-1284 id lists PJL (unless `force`), drain stale input, write the query and read
     the reply, all overlapped under one hard deadline. Raises OSError / NoPjl / Fatal."""
     import ctypes
@@ -478,8 +520,8 @@ def talk(path: str, payload: bytes, timeout: float, force: bool = False) -> str:
     ERROR_IO_PENDING, WAIT_OBJECT_0 = 997, 0
     IOCTL_1284 = 0x220034          # IOCTL_USBPRINT_GET_1284_ID
     INVALID = ptr(-1).value
-    t0 = time.monotonic()
-    deadline = t0 + timeout
+    if deadline is None:
+        deadline = time.monotonic() + timeout
     grace_ms = int(cancel_grace(timeout) * 1000)
     h = k32.CreateFileW(path, GENERIC_RW, SHARE_RW, None, OPEN_EXISTING, FLAG_OVERLAPPED, None)
     if h in (None, INVALID):
@@ -508,15 +550,20 @@ def talk(path: str, payload: bytes, timeout: float, force: bool = False) -> str:
         if k32.WaitForSingleObject(ev, max(0, int(wait_s * 1000))) != WAIT_OBJECT_0:
             k32.CancelIoEx(h, ctypes.byref(ov))
             if gore is not None:
-                done = bool(gore(h, ctypes.byref(ov), ctypes.byref(n), grace_ms, False)) or ctypes.get_last_error() != 258
+                got = bool(gore(h, ctypes.byref(ov), ctypes.byref(n), grace_ms, False))
+                done = got or ctypes.get_last_error() != 258          # 258 = WAIT_TIMEOUT: still not completed
             else:
                 done = k32.WaitForSingleObject(ev, grace_ms) == WAIT_OBJECT_0
-            if not done:   # the kernel may still write into ov / buf / the handle: leak them on purpose
-                _LEAKED.append((h, ov, buf, ev))
+                got = done and bool(k32.GetOverlappedResult(h, ctypes.byref(ov), ctypes.byref(n), False))
+            if not done:   # the kernel may still write into ov / buf / ev: leak them on purpose, but free the port
+                _LEAKED.append((ov, buf, ev))
                 stuck.append(1)
+                k32.CloseHandle(h)
                 raise Fatal("hủy I/O USB không hoàn tất — để rò bộ nhớ có chủ ý và tắt PJL")
+            if got and n.value:
+                return n.value            # it completed just as we cancelled: keep the bytes
             if kind == "w":
-                raise Fatal("hết giờ khi ghi vào máy in")
+                raise OSError("hết giờ khi ghi vào máy in")
             return None
         if not k32.GetOverlappedResult(h, ctypes.byref(ov), ctypes.byref(n), False):
             raise OSError("I/O USB lỗi %d" % ctypes.get_last_error())
@@ -532,8 +579,10 @@ def talk(path: str, payload: bytes, timeout: float, force: bool = False) -> str:
             ib = ctypes.create_string_buffer(1024)
             n = op("i", ib, 1024, min(1.0, max(0.1, deadline - time.monotonic())))
             verdict = ieee1284_pjl(ieee1284_text(ib.raw[:n])) if n else None
-            if verdict is not True:
-                raise NoPjl("IEEE-1284 id %s" % ("không liệt kê PJL" if verdict is False else "không đọc được"))
+            if verdict is False:
+                raise NoPjl("IEEE-1284 id không liệt kê PJL")
+            if verdict is None:
+                raise IdUnreadable("không đọc được IEEE-1284 id")
         drain(lambda t: read(min(t, 0.1)))
         op("w", ctypes.create_string_buffer(payload, len(payload)), len(payload), max(0.1, deadline - time.monotonic()))
         data = read_loop(read, deadline)
