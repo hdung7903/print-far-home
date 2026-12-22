@@ -1,0 +1,212 @@
+"""In-memory agent connection registry + job lifecycle helpers."""
+import asyncio
+import json
+import logging
+import os
+import time
+import uuid
+
+from fastapi import WebSocket
+
+from . import db, pdfprep
+
+log = logging.getLogger("pfh.hub")
+
+conns: dict[str, WebSocket] = {}
+
+ACTIVE_TIMEOUT = 2 * 3600
+QUEUED_TIMEOUT = 24 * 3600
+
+
+DIAGNOSE_TIMEOUT = 60.0
+_diag: dict[str, tuple[str, asyncio.Future]] = {}
+
+
+def resolve_diagnostics(agent_id: str, msg: dict) -> None:
+    ent = _diag.get(str(msg.get("request_id", "")))
+    if ent and ent[0] == agent_id and not ent[1].done() and isinstance(msg.get("report"), dict):
+        ent[1].set_result(msg["report"])
+
+
+async def diagnose(agent_id: str) -> dict:
+    """Ask a connected agent for a diagnostics report. KeyError: offline, TimeoutError: no answer."""
+    ws = conns.get(agent_id)
+    if ws is None:
+        raise KeyError(agent_id)
+    rid = uuid.uuid4().hex
+    fut = asyncio.get_running_loop().create_future()
+    _diag[rid] = (agent_id, fut)
+    try:
+        try:
+            await ws.send_json({"type": "diagnose", "request_id": rid})
+        except Exception:
+            raise KeyError(agent_id)
+        return await asyncio.wait_for(fut, DIAGNOSE_TIMEOUT)
+    except asyncio.TimeoutError:
+        raise TimeoutError(agent_id)
+    finally:
+        _diag.pop(rid, None)
+
+
+def is_online(agent_id: str) -> bool:
+    return agent_id in conns
+
+
+async def register(agent_id: str, ws: WebSocket) -> None:
+    old = conns.get(agent_id)
+    conns[agent_id] = ws
+    if old is not None and old is not ws:
+        try:
+            await old.close(code=4000)
+        except Exception:
+            pass
+
+
+def unregister(agent_id: str, ws: WebSocket) -> None:
+    if conns.get(agent_id) is ws:
+        del conns[agent_id]
+
+
+async def kick(agent_id: str) -> None:
+    ws = conns.pop(agent_id, None)
+    if ws:
+        try:
+            await ws.close(code=4401)
+        except Exception:
+            pass
+
+
+RANK = {"queued": 0, "sent": 1, "downloading": 2, "printing": 3}
+
+
+def _sources(status: str) -> tuple[str, ...]:
+    """Statuses a job may legally move FROM to reach `status` (never out of a terminal state)."""
+    if status in db.TERMINAL:
+        return ("queued", "sent", "downloading", "printing", "canceling")
+    if status == "canceling":
+        return ("sent", "downloading", "printing")
+    if status in RANK:
+        return tuple(k for k, v in RANK.items() if v < RANK[status])
+    return ()
+
+
+STARTED_AT = time.time()
+AGENT_GRACE = 2 * 3600  # an agent last seen longer ago than this is not shielded by the restart grace
+STARTUP_GRACE = 15 * 60  # after a hub restart, give agents up to this long to reconnect before sweeping their jobs
+
+
+def set_status(job_id: str, status: str, message: str = "", expected_updated_at: float | None = None) -> bool:
+    """Conditional transition; returns False (and changes nothing) if it would regress or leave a terminal state."""
+    src = _sources(status)
+    if not src:
+        return False
+    ph = ",".join("?" * len(src))
+    sql = f"UPDATE jobs SET status=?, message=?, updated_at=? WHERE id=? AND status IN ({ph})"
+    args = [status, message, time.time(), job_id, *src]
+    if expected_updated_at is not None:
+        sql += " AND updated_at=?"
+        args.append(expected_updated_at)
+    n = db.x(sql, tuple(args))
+    if status in db.TERMINAL:
+        remove_file(job_id)
+    return n > 0
+
+
+def remove_file(job_id: str) -> None:
+    r = db.q1("SELECT file_path FROM jobs WHERE id=?", (job_id,))
+    if r and r["file_path"]:
+        try:
+            os.unlink(r["file_path"])
+        except FileNotFoundError:
+            pass
+        except OSError:
+            log.warning("cannot delete %s", r["file_path"])
+
+
+def job_frame(r) -> dict:
+    return {"type": "job", "job_id": r["id"], "kind": r["kind"], "printer_id": r["printer_id"],
+            "filename": r["filename"],
+            "download_url": f"/api/agent/jobs/{r['id']}/file" if r["kind"] == "file" else None,
+            "options": json.loads(r["options_json"]),
+            "preprocessed": pdfprep.preprocessed_for(json.loads(r["options_json"])) if r["kind"] == "file" else []}
+
+
+async def dispatch(job_id: str) -> None:
+    """Send a pending job to its agent if online.
+
+    Jobs already downloading/printing are re-sent with resume=true: an agent that still tracks
+    them re-reports status; an agent that restarted meanwhile marks them failed (never reprints).
+    """
+    r = db.q1("SELECT * FROM jobs WHERE id=?", (job_id,))
+    if not r or r["status"] not in ("queued", "sent", "downloading", "printing"):
+        return
+    ws = conns.get(r["agent_id"])
+    if ws is None:
+        return
+    frame = job_frame(r)
+    if r["status"] in ("downloading", "printing"):
+        frame["resume"] = True
+    try:
+        await ws.send_json(frame)
+    except Exception:
+        log.info("send to agent %s failed", r["agent_id"])
+        return
+    if r["status"] == "queued" and not set_status(job_id, "sent", ""):
+        # status changed while sending (e.g. canceled): make sure the agent drops it
+        cur = db.q1("SELECT status FROM jobs WHERE id=?", (job_id,))
+        if cur and cur["status"] in ("canceled", "canceling"):
+            await _send_cancel(r["agent_id"], job_id)
+
+
+async def _send_cancel(agent_id: str, job_id: str) -> None:
+    ws = conns.get(agent_id)
+    if ws:
+        try:
+            await ws.send_json({"type": "cancel", "job_id": job_id})
+        except Exception:
+            pass
+
+
+async def deliver_pending(agent_id: str) -> None:
+    for r in db.q("SELECT id FROM jobs WHERE agent_id=? AND status='canceling' ORDER BY created_at", (agent_id,)):
+        await _send_cancel(agent_id, r["id"])
+    for r in db.q("SELECT id FROM jobs WHERE agent_id=? AND status IN ('queued','sent','downloading','printing') ORDER BY created_at",
+                  (agent_id,)):
+        await dispatch(r["id"])
+
+
+async def cancel_job(job_id: str) -> None:
+    r = db.q1("SELECT * FROM jobs WHERE id=?", (job_id,))
+    if not r or r["status"] in db.TERMINAL:
+        return
+    if r["status"] == "queued" and set_status(job_id, "canceled", "Đã hủy"):
+        return
+    # already handed to the agent (or raced into that state): ask the agent to stop, finish on its reply
+    set_status(job_id, "canceling", "Đang hủy")
+    await _send_cancel(r["agent_id"], job_id)
+
+
+def sweep_timeouts(now: float | None = None) -> int:
+    """Fail jobs stuck in a non-terminal state. Returns number of jobs changed."""
+    now = now or time.time()
+    seen = {r["id"]: r["last_seen"] or 0 for r in db.q("SELECT id, last_seen FROM agents")}
+    n = 0
+    for r in db.q("SELECT id, agent_id, status, updated_at FROM jobs "
+                  "WHERE status IN ('queued','sent','downloading','printing','canceling')"):
+        age = now - r["updated_at"]
+        ls = seen.get(r["agent_id"], 0)
+        # Grace for an agent that hasn't reconnected since this hub started (it may just have been down with us):
+        # based on the agent's last_seen (offline longer than AGENT_GRACE is genuinely gone) and hard-capped at
+        # STARTUP_GRACE after hub start, after which every agent is swept normally.
+        if r["status"] != "queued" and ls < STARTED_AT and now < min(STARTED_AT + STARTUP_GRACE, ls + AGENT_GRACE):
+            continue
+        if r["status"] == "queued" and age > QUEUED_TIMEOUT:
+            ok = set_status(r["id"], "failed", "Máy tính chưa bật lại trong 24 giờ", r["updated_at"])
+        elif r["status"] == "canceling" and age > ACTIVE_TIMEOUT:
+            ok = set_status(r["id"], "canceled", "Đã hủy (agent không phản hồi)", r["updated_at"])
+        elif r["status"] in ("sent", "downloading", "printing") and age > ACTIVE_TIMEOUT:
+            ok = set_status(r["id"], "failed", "Quá thời gian chờ agent phản hồi", r["updated_at"])
+        else:
+            continue
+        n += int(ok)
+    return n

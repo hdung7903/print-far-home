@@ -1,0 +1,174 @@
+# Print Far Home agent installer for Windows.
+# Usage (PowerShell):  $env:PFH_SERVER="https://print.example.com"; $env:PFH_TOKEN="xxxx"; irm $env:PFH_SERVER/agent/install.ps1 | iex
+# PFH_TOKEN co the de trong: installer se chay "pfh-agent pair" (ghep noi bang ma) truoc khi bat task.
+$ErrorActionPreference = "Stop"
+if (-not $env:PFH_SERVER) { throw "Thieu PFH_SERVER" }
+$server = $env:PFH_SERVER.TrimEnd("/")
+
+# http:// chi duoc phep khi duong truyen da xac thuc: loopback, Tailscale (100.64/10, fd7a:115c:a1e0::/48, *.ts.net).
+# Noi khac (LAN thuong) can PFH_ALLOW_HTTP=1.
+function Test-HttpTrusted($u) {
+    try { $uri = [Uri]$u } catch { return $false }
+    $h = $uri.Host.Trim("[", "]").TrimEnd(".").ToLower()
+    if ($h -eq "localhost" -or $h.EndsWith(".localhost") -or $h.EndsWith(".ts.net")) { return $true }
+    $ip = $null
+    if (-not [System.Net.IPAddress]::TryParse(($h -replace "%.*$", ""), [ref]$ip)) { return $false }
+    if ([System.Net.IPAddress]::IsLoopback($ip)) { return $true }
+    $b = $ip.GetAddressBytes()
+    if ($b.Length -eq 4) { return ($b[0] -eq 100 -and $b[1] -ge 64 -and $b[1] -le 127) }
+    return ($b[0] -eq 0xfd -and $b[1] -eq 0x7a -and $b[2] -eq 0x11 -and $b[3] -eq 0x5c -and $b[4] -eq 0xa1 -and $b[5] -eq 0xe0)
+}
+if ($server -match "^https://") { }
+elseif ($server -match "^http://") {
+    if ($env:PFH_ALLOW_HTTP -ne "1" -and -not (Test-HttpTrusted $server)) {
+        throw "PFH_SERVER dung http:// qua mang khong duoc xac thuc. Hay dung https://, dia chi Tailscale (100.x / *.ts.net) hoac localhost; neu chi dung trong LAN tin cay, dat PFH_ALLOW_HTTP=1."
+    }
+} else { throw "PFH_SERVER phai bat dau bang https:// (hoac http:// tren Tailscale/localhost)" }
+
+function Refresh-Path {
+    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+    $links = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links"
+    if (Test-Path $links) { $env:Path += ";$links" }
+}
+
+function Test-Python($exe) {
+    try {
+        & $exe -c "import venv, ensurepip, sys; assert sys.version_info >= (3,9)" 2>$null
+        return ($LASTEXITCODE -eq 0)
+    } catch { return $false }
+}
+
+# Only well-known locations, never a recursive search; every candidate must pass Test-Python.
+function Find-Python {
+    $py = Get-Command py -ErrorAction SilentlyContinue
+    if ($py -and $py.Source -notmatch "WindowsApps") {
+        try {
+            $exe = (& $py.Source -3 -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1)
+            if ($LASTEXITCODE -eq 0 -and $exe -and (Test-Path $exe) -and (Test-Python $exe)) { return $exe }
+        } catch { }
+    }
+    $cmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -notmatch "WindowsApps" -and (Test-Python $cmd.Source)) { return $cmd.Source }
+    $globs = @()
+    if ($env:LOCALAPPDATA) { $globs += (Join-Path $env:LOCALAPPDATA "Programs\Python\Python3*\python.exe") }
+    if ($env:ProgramFiles) { $globs += (Join-Path $env:ProgramFiles "Python3*\python.exe") }
+    foreach ($g in $globs) {
+        foreach ($h in (Get-ChildItem -Path $g -ErrorAction SilentlyContinue | Sort-Object FullName -Descending)) {
+            if (Test-Python $h.FullName) { return $h.FullName }
+        }
+    }
+    return $null
+}
+
+function Find-Sumatra {
+    $c = @("$env:ProgramFiles\SumatraPDF\SumatraPDF.exe", "${env:ProgramFiles(x86)}\SumatraPDF\SumatraPDF.exe",
+           "$env:LOCALAPPDATA\SumatraPDF\SumatraPDF.exe", "$env:LOCALAPPDATA\Microsoft\WinGet\Links\SumatraPDF.exe")
+    $hit = $c | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if ($hit) { return $hit }
+    $pk = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages"
+    if (Test-Path $pk) {
+        $f = Get-ChildItem -Path $pk -Filter "SumatraPDF*.exe" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($f) { return $f.FullName }
+    }
+    return $null
+}
+
+# winget returns non-zero when the package is already installed / nothing to upgrade: not an error.
+$wingetOk = @(0, -1978335189, -1978335188, -1978335135)  # 0x8A15002B already installed; 0x8A15002C, 0x8A150061 no applicable upgrade
+function Install-Winget($id) {
+    winget install -e --id $id --accept-package-agreements --accept-source-agreements
+    $code = $LASTEXITCODE
+    if ($code -ne 0 -and $wingetOk -notcontains $code) {
+        Write-Warning "winget cai $id tra ve ma $code - van thu tim lai ban da cai"
+    }
+    Refresh-Path
+}
+
+Refresh-Path
+$py = Find-Python
+if (-not $py) {
+    Write-Host "==> Cai Python 3.12 bang winget"
+    Install-Winget "Python.Python.3.12"
+    $py = Find-Python
+    if (-not $py) { throw "Khong tim thay Python sau khi cai (ma winget $LASTEXITCODE). Mo lai PowerShell va chay lai." }
+}
+
+$sumatra = Find-Sumatra
+if (-not $sumatra) {
+    Write-Host "==> Cai SumatraPDF bang winget"
+    Install-Winget "SumatraPDF.SumatraPDF"
+    $sumatra = Find-Sumatra
+    if (-not $sumatra) { throw "Van khong tim thay SumatraPDF sau khi cai (ma winget $LASTEXITCODE). Hay cai thu cong (https://www.sumatrapdfreader.org) roi chay lai." }
+}
+
+$dir = Join-Path $env:LOCALAPPDATA "pfh-agent"
+Write-Host "==> Tao venv: $dir"
+& $py -m venv $dir
+if ($LASTEXITCODE -ne 0) { throw "Tao venv that bai (ma $LASTEXITCODE)" }
+$vpy = Join-Path $dir "Scripts\python.exe"
+& $vpy -m pip install --quiet --upgrade pip
+if ($LASTEXITCODE -ne 0) { throw "pip upgrade that bai (ma $LASTEXITCODE)" }
+$pkg = Join-Path $env:TEMP "pfh_agent.tar.gz"
+Invoke-WebRequest "$server/agent/pfh_agent.tar.gz" -OutFile $pkg -UseBasicParsing
+if ($env:PFH_SHA256) {
+    $got = (Get-FileHash $pkg -Algorithm SHA256).Hash.ToLower()
+    if ($got -ne $env:PFH_SHA256.ToLower()) { Remove-Item $pkg; throw "SHA-256 cua goi agent khong khop (co the bi gia mao): $got" }
+    Write-Host "==> Da kiem tra SHA-256 goi agent"
+} elseif ($env:PFH_ALLOW_UNVERIFIED -ne "1") {
+    throw "Thieu PFH_SHA256 - hay copy lai lenh cai tu giao dien web"
+}
+& $vpy -m pip install --quiet --upgrade $pkg pywin32
+if ($LASTEXITCODE -ne 0) { Remove-Item $pkg -ErrorAction SilentlyContinue; throw "pip cai agent that bai (ma $LASTEXITCODE)" }
+Remove-Item $pkg -ErrorAction SilentlyContinue
+
+$cfgPath = Join-Path $env:APPDATA "pfh-agent.json"
+$token = $env:PFH_TOKEN
+if (-not $token -and (Test-Path $cfgPath)) {
+    # Chay lai khong kem token: giu token cu trong file cau hinh.
+    try { $old = Get-Content -Raw -Path $cfgPath | ConvertFrom-Json; if ($old.token) { $token = [string]$old.token } } catch { }
+}
+$cfg = @{ server = $server; token = $(if ($token) { $token } else { "" }); only_brother = $true }
+if ($sumatra) { $cfg.sumatra = $sumatra }
+if ($env:PFH_ALLOW_HTTP -eq "1") { $cfg.allow_http = $true }
+$cfg | ConvertTo-Json | Set-Content -Path $cfgPath -Encoding UTF8
+# Chi nguoi dung hien tai, SYSTEM va Administrators duoc doc file chua token.
+$me = "$env:USERDOMAIN\$env:USERNAME"
+& icacls $cfgPath /inheritance:r /grant:r "${me}:(F)" "SYSTEM:(F)" "Administrators:(F)" 2>&1 | Out-Null
+Write-Host "==> Ghi cau hinh: $cfgPath"
+
+$taskName = "PrintFarHome Agent"
+$vpyw = Join-Path $dir "Scripts\pythonw.exe"
+$action = New-ScheduledTaskAction -Execute $vpyw -Argument "-m pfh_agent --config `"$cfgPath`""
+$settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
+    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -StartWhenAvailable
+$user = "$env:USERDOMAIN\$env:USERNAME"
+Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+# Preferred: run at startup AND logon as the current user without needing an interactive session (S4U).
+# Limitation: S4U sessions cannot see per-user (network/connection) printers; local USB printers are fine.
+try {
+    $triggers = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn -User $user))
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Limited
+    Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $triggers -Settings $settings `
+        -Principal $principal -Description "Print Far Home agent" -ErrorAction Stop | Out-Null
+    Write-Host "==> Task chay luc khoi dong + dang nhap (S4U)"
+} catch {
+    Write-Warning "Khong dang ky duoc task S4U/AtStartup ($($_.Exception.Message)) - chuyen sang chay khi dang nhap (can mo PowerShell bang quyen Administrator de bat che do chay khi khoi dong)."
+    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+    Register-ScheduledTask -TaskName $taskName -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user) `
+        -Settings $settings -Description "Print Far Home agent" | Out-Null
+}
+
+# Khong bao gio bat agent khi chua co token: ghep noi bang ma truoc.
+if (-not $token) {
+    Write-Host "==> Chua co token: ghep noi bang ma"
+    $pfh = Join-Path $dir "Scripts\pfh-agent.exe"
+    & $pfh pair --server $server --config $cfgPath --no-service
+    if ($LASTEXITCODE -ne 0) {
+        Disable-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Out-Null
+        Write-Warning "Ghep noi chua thanh cong; agent CHUA duoc bat."
+        Write-Host "Chay lai (PowerShell): & `"$pfh`" pair --config `"$cfgPath`""
+        throw "Ghep noi that bai (ma $LASTEXITCODE)"
+    }
+}
+Start-ScheduledTask -TaskName $taskName
+Write-Host "==> Xong. Agent dang chay (task '$taskName')."

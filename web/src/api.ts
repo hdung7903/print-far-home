@@ -1,0 +1,106 @@
+import type { Agent, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
+
+type UnauthHandler = () => void;
+let onUnauth: UnauthHandler = () => {};
+export function setUnauthHandler(fn: UnauthHandler) {
+  onUnauth = fn;
+}
+
+async function parseError(res: Response): Promise<string> {
+  try {
+    const data = await res.json();
+    if (data && typeof data.detail === "string") return data.detail;
+    if (data && Array.isArray(data.detail)) return data.detail.map((d: { msg?: string }) => d.msg).join("; ");
+  } catch {
+    /* ignore */
+  }
+  return `Lỗi ${res.status}`;
+}
+
+async function request<T>(path: string, init: RequestInit = {}, opts: { noUnauth?: boolean } = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body && typeof init.body === "string") headers.set("Content-Type", "application/json");
+  let res: Response;
+  try {
+    res = await fetch(path, { ...init, headers, credentials: "same-origin" });
+  } catch {
+    throw new Error("Không kết nối được tới máy chủ");
+  }
+  if (res.status === 401 && !opts.noUnauth) onUnauth();
+  if (!res.ok) throw new Error(await parseError(res));
+  return (await res.json()) as T;
+}
+
+const json = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body) });
+
+export const api = {
+  login: (password: string) => request<{ ok: boolean; role: Role }>("/api/login", json({ password }), { noUnauth: true }),
+  logout: () => request<{ ok: boolean }>("/api/logout", { method: "POST" }, { noUnauth: true }),
+  whoami: () => request<WhoAmI>("/api/whoami", {}, { noUnauth: true }),
+  settings: () => request<Settings>("/api/settings"),
+  setSharePassword: (password: string) =>
+    request<{ ok: boolean }>("/api/settings/share-password", { method: "PUT", body: JSON.stringify({ password }) }),
+  disableShare: () => request<{ ok: boolean }>("/api/settings/share-password", { method: "DELETE" }),
+  revokeUsers: () => request<{ ok: boolean; revoked: number }>("/api/settings/revoke-users", { method: "POST" }),
+  me: () => request<Me>("/api/me"),
+  agents: () => request<Agent[]>("/api/agents"),
+  createAgent: (name: string, via?: Via) => request<CreateAgentResult>("/api/agents", json({ name, via })),
+  installTargets: () => request<InstallTargets>("/api/agents/install-targets"),
+  pairing: () => request<PairingState>("/api/agents/pairing"),
+  openPairing: () => request<{ open_until: number }>("/api/agents/pairing/open", { method: "POST" }),
+  closePairing: () => request<{ open_until: null }>("/api/agents/pairing/close", { method: "POST" }),
+  lookupPairing: (code: string) => request<PairLookup>("/api/agents/pair/lookup", json({ code })),
+  pairCommand: (via?: Via) => request<PairCommand>(`/api/agents/pair-command${via ? `?via=${via}` : ""}`),
+  approvePairing: (pair_id: string, code: string, name?: string, replace_agent_id?: string) =>
+    request<{ agent: Agent }>("/api/agents/pair/approve", json({ pair_id, code, name: name || undefined, replace_agent_id: replace_agent_id || undefined })),
+  rejectPairing: (id: string) => request<{ ok: boolean }>(`/api/agents/pairing/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  deleteAgent: (id: string) => request<{ ok: boolean }>(`/api/agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  printers: () => request<Printer[]>("/api/printers"),
+  testPrint: (agent_id: string, printer_id: string) =>
+    request<{ job: Job }>("/api/printers/test", json({ agent_id, printer_id })),
+  jobs: (limit = 50) => request<Job[]>(`/api/jobs?limit=${limit}`),
+  getUpload: (id: string) => request<{ upload: Upload }>(`/api/uploads/${encodeURIComponent(id)}`).then((r) => r.upload),
+  deleteUpload: (id: string) => request<{ ok: boolean }>(`/api/uploads/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  createJob: (v: { upload_id: string; agent_id: string; printer_id: string; options: PrintOptions }) =>
+    request<{ job: Job }>("/api/jobs", json(v)).then((r) => r.job),
+  diagnose: (agentId: string) =>
+    request<{ report: Report }>(`/api/agents/${encodeURIComponent(agentId)}/diagnose`, { method: "POST" }).then((r) => r.report),
+  cancelJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
+};
+
+export const pageImageUrl = (uploadId: string, n: number, w = 240) =>
+  `/api/uploads/${encodeURIComponent(uploadId)}/pages/${n}.png?w=${w}`;
+export const pdfUrl = (uploadId: string) => `/api/uploads/${encodeURIComponent(uploadId)}/pdf`;
+
+/** Upload one file (multipart, XHR for progress). Server converts to PDF before responding. */
+export function uploadFile(
+  file: File,
+  opts: { singlePageSheets?: boolean; onProgress?: (pct: number) => void; signal?: AbortSignal } = {},
+): Promise<Upload> {
+  return new Promise((resolve, reject) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("single_page_sheets", opts.singlePageSheets ? "true" : "false");
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/uploads");
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) opts.onProgress?.(Math.round((e.loaded / e.total) * 100));
+    };
+    xhr.onerror = () => reject(new Error("Không kết nối được tới máy chủ"));
+    xhr.onabort = () => reject(new Error("Đã hủy"));
+    opts.signal?.addEventListener("abort", () => xhr.abort());
+    xhr.onload = () => {
+      let data: { upload?: Upload; detail?: unknown } = {};
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        /* ignore */
+      }
+      if (xhr.status === 401) onUnauth();
+      if (xhr.status >= 200 && xhr.status < 300 && data.upload) resolve(data.upload);
+      else reject(new Error(typeof data.detail === "string" ? data.detail : `Lỗi ${xhr.status}`));
+    };
+    xhr.send(fd);
+  });
+}

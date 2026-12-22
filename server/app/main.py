@@ -1,0 +1,114 @@
+import asyncio
+import contextlib
+import logging
+import secrets
+import time
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, PlainTextResponse
+
+from . import agent_ws, auth, channel, config, db, hub, local_agent, pairing, pdfwork, routes, uploads as uploads_mod
+from .upload_guard import UploadGuard
+
+log = logging.getLogger("pfh")
+
+
+def expire_uploads(now: float | None = None) -> None:
+    now = now or time.time()
+    for r in db.q("SELECT id FROM uploads WHERE expires_at < ?", (now,)):
+        uploads_mod.remove_upload_files(r["id"])
+    db.x("DELETE FROM uploads WHERE expires_at < ?", (now,))
+
+
+def purge_old() -> None:
+    auth.purge_sessions()
+    pairing.sweep()
+    expire_uploads()
+    cutoff = time.time() - config.RETENTION_SECONDS
+    for r in db.q("SELECT id, file_path FROM jobs WHERE created_at < ?", (cutoff,)):
+        if r["file_path"]:
+            Path(r["file_path"]).unlink(missing_ok=True)
+    db.x("DELETE FROM jobs WHERE created_at < ?", (cutoff,))
+    # orphan files / stale temp
+    for d in (config.JOBS_DIR, config.TMP_DIR, config.UPLOADS_DIR):
+        for p in d.glob("*"):
+            try:
+                if p.is_file() and p.stat().st_mtime < cutoff:
+                    p.unlink()
+            except OSError:
+                pass
+
+
+async def _purge_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(hub.sweep_timeouts)
+            await asyncio.to_thread(purge_old)
+        except Exception:
+            log.exception("purge failed")
+        await asyncio.sleep(300)
+
+
+TAILNET_REFRESH = 60
+
+
+async def _tailnet_loop() -> None:
+    """Keep the set of this host's real Tailscale IPs fresh (classify() never runs the CLI)."""
+    while True:
+        try:
+            if channel.parse_spec(config.ADMIN_NETWORKS)[1]:
+                await asyncio.to_thread(channel.refresh_known_tailnet)
+        except Exception:
+            log.exception("tailnet refresh failed")
+        await asyncio.sleep(TAILNET_REFRESH)
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_: FastAPI):
+    db.init()
+    auth.seed_share()
+    spawn = config.ENABLE_LOCAL_AGENT and config.LOCAL_AGENT_MODE == "spawn"
+    if spawn and not config.LOCAL_AGENT_TOKEN:
+        config.LOCAL_AGENT_TOKEN = secrets.token_urlsafe(32)
+    if config.ENABLE_LOCAL_AGENT and config.LOCAL_AGENT_TOKEN:
+        db.upsert_agent("local", "Máy chủ (USB)", config.LOCAL_AGENT_TOKEN)
+    if spawn:
+        local_agent.start()
+    task = asyncio.create_task(_purge_loop())
+    ts_task = asyncio.create_task(_tailnet_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+        ts_task.cancel()
+        await asyncio.to_thread(pdfwork.kill_pool)
+        if spawn:
+            await asyncio.to_thread(local_agent.stop)
+
+
+app = FastAPI(title="Print Far Home", docs_url=None, redoc_url=None, lifespan=lifespan)
+app.add_middleware(UploadGuard)
+app.include_router(agent_ws.router)
+app.include_router(routes.router)
+
+
+public_app = channel.wrap(app, None)    # channel from the socket (print unless tailnet peer+local)
+admin_app = channel.wrap(app, "admin")  # dedicated admin listener
+
+
+@app.get("/{path:path}", include_in_schema=False)
+def spa(path: str):
+    if path == "api" or path.startswith("api/") or path == "agent" or path.startswith("agent/"):
+        raise HTTPException(404, "Không tìm thấy")
+    root = config.WEB_DIST
+    if not root.is_dir():
+        return PlainTextResponse("Print Far Home: giao diện web chưa được build (thiếu WEB_DIST).")
+    if path:
+        cand = (root / path).resolve()
+        if cand.is_file() and root.resolve() in cand.parents:
+            return FileResponse(cand)
+    index = root / "index.html"
+    if index.is_file():
+        return FileResponse(index)
+    return PlainTextResponse("Print Far Home: thiếu index.html trong WEB_DIST.")

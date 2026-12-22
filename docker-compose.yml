@@ -1,0 +1,27 @@
+services:
+  print-far-home:
+    build: .
+    container_name: print-far-home
+    restart: unless-stopped
+    ports:
+      # NEVER publish 8001/8081 on 0.0.0.0, never put it behind a reverse proxy/tunnel.
+      # Localhost only: put a HTTPS reverse proxy in front (Caddy/Nginx/Cloudflare Tunnel).
+      # On Coolify, remove this block and set the domain in Coolify instead.
+      # For quick LAN-only testing change to "8080:8000".
+      - "127.0.0.1:8080:8000"
+      # Admin channel (settings, devices). NEVER publish it to the Internet or put it behind a proxy.
+      # NEVER publish 8001/8081 on 0.0.0.0, never put it behind a reverse proxy/tunnel.
+      # Localhost only: reach it with `ssh -L 8081:127.0.0.1:8081 user@server` and open http://127.0.0.1:8081.
+      # To administer over Tailscale instead, add: - "<tailscale-ip>:8081:8001"
+      - "127.0.0.1:8081:8001"
+    env_file: .env
+    volumes:
+      # Brother printer plugged into THIS machine via USB (bind whole bus so re-plugging works)
+      - /dev/bus/usb:/dev/bus/usb
+      - cups-config:/etc/cups   # auto-created printer queues
+      - ./data:/data            # SQLite DB + pending job files
+    device_cgroup_rules:
+      - "c 189:* rmw"           # allow access to USB devices (major 189)
+
+volumes:
+  cups-config:

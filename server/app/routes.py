@@ -1,0 +1,747 @@
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import secrets
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import urlparse
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+from . import agent_ws, auth, channel, config, convert, db, hub, hubchecks, pairing, pdfprep, pdfwork, uploads
+
+log = logging.getLogger("pfh.routes")
+router = APIRouter()
+protected = APIRouter(dependencies=[Depends(auth.require_user)])
+admin_only = APIRouter(dependencies=[Depends(auth.require_admin)])
+
+DUPLEX = ("one-sided", "two-sided-long-edge", "two-sided-short-edge")
+COLOR = ("auto", "monochrome", "color")
+MEDIA = ("A4", "A5", "A6", "B5", "Letter", "Legal", "Executive")
+PAGE_SET = ("all", "odd", "even")
+SCALING = ("fit", "actual", "fill", "custom")
+QUALITY = ("draft", "normal", "high")
+ORIENT = ("auto", "portrait", "landscape")
+PPS = (1, 2, 4, 6, 9, 16)
+RANGE_RE = re.compile(r"^\d+(-\d+)?(,\d+(-\d+)?)*$")
+AGENT_FILES = {"install.sh", "install.ps1", "pfh_agent.tar.gz"}
+
+
+class LoginBody(BaseModel):
+    password: str
+
+
+def _set_cookie(request: Request, response: Response, name: str, value: str, max_age: int) -> None:
+    # Secure when the request is https (after trusted proxy headers) or when forced on the print channel.
+    secure = request.url.scheme == "https" or (config.COOKIE_SECURE and channel.channel_of(request.scope) == "print")
+    response.set_cookie(name, value, max_age=max_age, httponly=True, samesite="strict", secure=secure)
+
+
+@router.get("/api/whoami")
+def whoami(request: Request):
+    ch = channel.channel_of(request.scope)
+    p = auth.current(request)
+    return {"channel": ch, "authenticated": p is not None, "role": p["role"] if p else None,
+            "share_enabled": auth.share_enabled()}
+
+
+@router.post("/api/login")
+async def login(body: LoginBody, request: Request, response: Response):
+    ch = channel.channel_of(request.scope)
+    role = auth.role_for(ch)
+    if role == "user" and not auth.share_enabled():
+        raise HTTPException(403, "Chủ máy chưa bật chia sẻ in")
+    ip = request.client.host if request.client else ""
+    if auth.login_locked(ip, role):  # public IPs only; the password is not even checked while locked
+        raise HTTPException(429, auth.LOCK_MESSAGE.format(m=auth.lock_minutes(ip, role)))
+    try:
+        ok = await asyncio.wait_for(auth.attempt_login(ip, body.password, role), 20)
+    except auth.LoginBusy:
+        raise HTTPException(429, auth.BUSY_MESSAGE)
+    except asyncio.TimeoutError:
+        raise HTTPException(429, "Máy chủ đang bận, thử lại sau")
+    if not ok:
+        raise HTTPException(401, "Sai mật khẩu")
+    if role == "admin":
+        owner = auth.ADMIN_OWNER
+    else:
+        cid = auth.new_client_id()  # rotated on every login: a shared browser never inherits the previous user's data
+        owner = db.sha(cid)
+        _set_cookie(request, response, auth.CLIENT_COOKIE, cid, 365 * 24 * 3600)
+    _set_cookie(request, response, auth.cookie_name(ch), auth.make_token(role, owner), config.SESSION_HOURS * 3600)
+    return {"ok": True, "role": role}
+
+
+@router.post("/api/logout")
+def logout(request: Request, response: Response):
+    name = auth.cookie_name(channel.channel_of(request.scope))
+    auth.revoke(request.cookies.get(name))
+    response.delete_cookie(name)
+    if channel.channel_of(request.scope) == "print":
+        response.delete_cookie(auth.CLIENT_COOKIE)
+    return {"ok": True}
+
+
+@router.get("/healthz")
+def healthz():
+    return {"ok": True}
+
+
+@protected.get("/api/me")
+def me(p: dict = Depends(auth.require_user)):
+    return {"ok": True, "role": p["role"], "max_upload_mb": config.MAX_UPLOAD_MB,
+            "office_supported": bool(config.SOFFICE), "extensions": convert.allowed_extensions()}
+
+
+# ---------------------------------------------------------------- agents / printers
+
+def _printers(row, role: str = "admin") -> list[dict]:
+    online = hub.is_online(row["id"])
+    try:
+        plist = json.loads(row["printers_json"])
+    except ValueError:
+        plist = []
+    out = []
+    for p in plist if isinstance(plist, list) else []:
+        if not isinstance(p, dict):
+            continue
+        out.append({"agent_id": row["id"], "agent_name": row["name"], "online": online,
+                    "id": str(p.get("id", "")), "name": p.get("name", ""), "model": p.get("model", ""),
+                    "uri": p.get("uri", "") if role == "admin" else "", "state": p.get("state", "unknown"),
+                    "message": p.get("message", ""), "is_brother": bool(p.get("is_brother", False)),
+                    "connection": p.get("connection", "other"), "is_default": bool(p.get("is_default", False)),
+                    "capabilities": agent_ws.clean_caps(p.get("capabilities"))})
+    return out
+
+
+def agent_dict(row) -> dict:
+    return {"id": row["id"], "name": row["name"], "hostname": row["hostname"], "os": row["os"],
+            "version": row["version"], "online": hub.is_online(row["id"]), "last_seen": row["last_seen"],
+            "created_at": row["created_at"], "printers": _printers(row)}
+
+
+def _public_target() -> dict:
+    u = config.PUBLIC_URL
+    if not u:
+        return {"available": False, "url": "", "reason": "Chưa đặt PUBLIC_URL (vd: https://print.example.com) trong .env"}
+    if not u.startswith("https://") and not config.ALLOW_HTTP_INSTALL:
+        return {"available": False, "url": u,
+                "reason": "Lệnh cài agent chạy với quyền root nên chỉ được phát qua HTTPS. Hãy dùng PUBLIC_URL=https://..., "
+                          "hoặc đặt ALLOW_HTTP_INSTALL=true nếu chỉ dùng trong mạng LAN tin cậy"}
+    return {"available": True, "url": u, "reason": ""}
+
+
+_TS_HOST = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net$")
+_URL_SAFE = re.compile(r"^[A-Za-z0-9._:/\[\]-]+$")
+
+
+def _tailnet_url_problem(u: str) -> str:
+    """'' if u may be baked into a (plain http) install command: only Tailscale IPs, *.ts.net or loopback."""
+    try:
+        p = urlparse(u)
+        host = (p.hostname or "").lower()
+        p.port  # noqa: B018 - raises ValueError when invalid
+    except ValueError:
+        return "TAILNET_URL không hợp lệ"
+    if p.scheme not in ("http", "https") or not host or not _URL_SAFE.match(u) or p.query or p.fragment or p.username or p.password:
+        return "TAILNET_URL phải có dạng http(s)://<máy>[:cổng]"
+    a = channel._addr(host)
+    ok = (a is not None and (a.is_loopback or channel.network_label(host) == "tailnet")) or \
+         (a is None and (_TS_HOST.match(host) or host == "localhost"))
+    if not ok:
+        return "TAILNET_URL chỉ được trỏ tới IP Tailscale, tên *.ts.net hoặc localhost (http thuần chỉ an toàn trong tailnet)"
+    return ""
+
+
+def _tailnet_target() -> dict:
+    """Hub URL inside the tailnet. Plain http is acceptable there: WireGuard encrypts and authenticates
+    every peer, and the tarball is still pinned by PFH_SHA256. Never derived from request headers."""
+    if config.TAILNET_URL:
+        problem = _tailnet_url_problem(config.TAILNET_URL)
+        if problem:
+            return {"available": False, "url": "", "reason": problem}
+        return {"available": True, "url": config.TAILNET_URL, "reason": ""}
+    if not channel.includes_tailscale():
+        return {"available": False, "url": "", "reason": "ADMIN_NETWORKS không gồm dải Tailscale"}
+    ips = [ip for ip in channel.tailscale_ips() if ":" not in ip]
+    if not ips:
+        return {"available": False, "url": "", "reason": "Không phát hiện Tailscale trên máy chủ (cài Tailscale và chạy `tailscale up`)"}
+    host = os.environ.get("HOST", "127.0.0.1")
+    if host not in ("0.0.0.0", "::") and _tailnet_bind_off():
+        return {"available": False, "url": "",
+                "reason": "Hub không nghe trên địa chỉ Tailscale (TAILNET_BIND=off). Đặt TAILNET_URL=http://<ip-tailscale>:<cổng> nếu đã map cổng"}
+    return {"available": True, "url": f"http://{ips[0]}:{config.PORT}", "reason": ""}
+
+
+def _tailnet_bind_off() -> bool:
+    return config.TAILNET_BIND.strip().lower() in ("off", "0", "false", "no", "none")
+
+
+def install_targets() -> dict:
+    return {"public": _public_target(), "tailscale": _tailnet_target()}
+
+
+def install_base_url(via: str | None) -> tuple[str, bool]:
+    """(url, is_tailnet) baked into agent install commands."""
+    t = install_targets()
+    if via is None:  # auto: public HTTPS first, then the tailnet
+        via = "public" if t["public"]["available"] or not t["tailscale"]["available"] else "tailscale"
+    if via not in t:
+        raise HTTPException(400, "Kiểu kết nối không hợp lệ")
+    if not t[via]["available"]:
+        raise HTTPException(400, t[via]["reason"])
+    return t[via]["url"], via == "tailscale"
+
+
+_tar_hash: tuple[float, str] | None = None
+
+
+def agent_tarball_sha256() -> str:
+    global _tar_hash
+    p = config.AGENT_DIST / "pfh_agent.tar.gz"
+    try:
+        mtime = p.stat().st_mtime
+    except OSError:
+        return ""
+    if not _tar_hash or _tar_hash[0] != mtime:
+        _tar_hash = (mtime, hashlib.sha256(p.read_bytes()).hexdigest())
+    return _tar_hash[1]
+
+
+class AgentBody(BaseModel):
+    name: str
+    via: str | None = None  # "public" | "tailscale" | None (auto)
+
+
+@admin_only.get("/api/agents/install-targets")
+async def get_install_targets():
+    return await asyncio.to_thread(install_targets)
+
+
+@admin_only.get("/api/agents")
+def list_agents():
+    return [agent_dict(r) for r in db.q("SELECT * FROM agents ORDER BY created_at")]
+
+
+@admin_only.post("/api/agents")
+async def create_agent(body: AgentBody):
+    name = body.name.strip()[:60]
+    if not name:
+        raise HTTPException(400, "Tên máy không được để trống")
+    u, tailnet = await asyncio.to_thread(install_base_url, body.via)
+    allow = " PFH_ALLOW_HTTP=1" if not tailnet and u.startswith("http://") else ""  # tailnet http is auto-allowed by the agent
+    win_allow = "$env:PFH_ALLOW_HTTP='1'; " if allow else ""
+    h = agent_tarball_sha256()
+    token = secrets.token_urlsafe(32)
+    agent_id = uuid.uuid4().hex[:12]
+    db.x("INSERT INTO agents(id,name,token_sha256,created_at) VALUES(?,?,?,?)",
+         (agent_id, name, db.sha(token), time.time()))
+    install = {
+        "linux": f"curl -fsSL {u}/agent/install.sh | sudo{allow} PFH_SERVER={u} PFH_TOKEN={token} PFH_SHA256={h} sh",
+        "docker": (f"docker run -d --name pfh-agent --restart unless-stopped -v /dev/bus/usb:/dev/bus/usb "
+                   f"--device-cgroup-rule='c 189:* rmw' -e PFH_SERVER={u} -e PFH_TOKEN={token} pfh-agent"),
+        "windows": (f"{win_allow}$env:PFH_SERVER='{u}'; $env:PFH_TOKEN='{token}'; $env:PFH_SHA256='{h}'; "
+                    f"irm {u}/agent/install.ps1 | iex"),
+    }
+    return {"agent": agent_dict(db.agent_by_id(agent_id)), "token": token, "install": install,
+            "via": "tailscale" if tailnet else "public", "server_url": u}
+
+
+# ---------------------------------------------------------------- pairing (docs/CONTRACT-v3.md s.8)
+
+class PairBody(BaseModel):
+    hostname: str = ""
+    os: str = ""
+    version: str = ""
+
+
+class LookupBody(BaseModel):
+    code: str
+
+
+class ApproveBody(BaseModel):
+    pair_id: str
+    code: str
+    name: str | None = None
+    replace_agent_id: str | None = None
+
+
+@router.post("/api/agent/pair")
+async def agent_pair(body: PairBody, request: Request):
+    admin = channel.channel_of(request.scope) == "admin"
+    if not admin and pairing.window_until() is None:
+        raise HTTPException(403, "Chủ máy chưa mở ghép nối. Vào trang quản trị → Thiết bị → Thêm máy rồi chạy lại.")
+    ip = request.client.host if request.client else ""
+    try:
+        return pairing.create(body.hostname.strip()[:100], body.os.strip()[:20], body.version.strip()[:40], ip, admin=admin)
+    except pairing.LimitError:
+        raise HTTPException(429, "Quá nhiều yêu cầu ghép nối, thử lại sau")
+
+
+@router.get("/api/agent/pair/{pair_id}")
+async def agent_pair_poll(pair_id: str, request: Request, wait: float = pairing.LONG_POLL):
+    h = request.headers.get("authorization", "")
+    secret = h[7:].strip() if h.lower().startswith("bearer ") else ""
+    res = await pairing.poll(pair_id, secret, min(max(wait, 0.0), pairing.LONG_POLL))
+    if res is None:
+        raise HTTPException(410, "Yêu cầu ghép nối đã bị từ chối hoặc hết hạn")
+    return res
+
+
+@admin_only.get("/api/agents/pairing")
+def list_pairing():
+    return {"open_until": pairing.window_until(), "requests": pairing.list_pending()}
+
+
+@admin_only.post("/api/agents/pairing/open")
+def open_pairing():
+    return {"open_until": pairing.open_window()}
+
+
+@admin_only.post("/api/agents/pairing/close")
+def close_pairing():
+    pairing.close_window()
+    return {"open_until": None}
+
+
+_BAD_CODE = "Mã không đúng hoặc đã hết hạn"
+
+
+@admin_only.post("/api/agents/pair/lookup")
+def lookup_pairing(body: LookupBody):
+    r = pairing.find_by_code(body.code)
+    if not r:
+        raise HTTPException(404, _BAD_CODE)
+    out = {k: r[k] for k in ("pair_id", "hostname", "os", "version", "ip", "created_at", "expires_at")}
+    out["network"] = channel.network_label(r["ip"])
+    if out["network"] == "tailnet" and not r.get("via_admin"):
+        out["network"] = "cgnat"  # 100.64/10 but not received on this host's real Tailscale address
+    ex = db.q1("SELECT id, name FROM agents WHERE lower(hostname)=lower(?) AND hostname!='' ORDER BY last_seen DESC LIMIT 1",
+               (r["hostname"],))
+    out["existing_agent"] = {"id": ex["id"], "name": ex["name"]} if ex else None
+    return out
+
+
+@admin_only.post("/api/agents/pair/approve")
+async def approve_pairing(body: ApproveBody):
+    r = pairing.find_by_code(body.code)
+    if not r or r["pair_id"] != body.pair_id:
+        raise HTTPException(404, _BAD_CODE)
+    token = secrets.token_urlsafe(32)
+    if body.replace_agent_id == "local":
+        raise HTTPException(400, "Không thể thay thế máy chủ cục bộ")
+    if body.replace_agent_id:
+        old = db.agent_by_id(body.replace_agent_id)
+        if not old:
+            raise HTTPException(404, "Không tìm thấy máy cần thay thế")
+        agent_id = old["id"]
+        # agent row first, THEN wake the poller (so the token it receives already works)
+        db.x("UPDATE agents SET token_sha256=?, hostname=?, os=?, version=? WHERE id=?",
+             (db.sha(token), r["hostname"], r["os"], r["version"], agent_id))
+        if not pairing.approve(r["pair_id"], agent_id, token):
+            db.x("UPDATE agents SET token_sha256=?, hostname=?, os=?, version=? WHERE id=?",
+                 (old["token_sha256"], old["hostname"], old["os"], old["version"], agent_id))
+            raise HTTPException(404, _BAD_CODE)
+        await hub.kick(agent_id)  # drop the connection that used the old token
+        return {"agent": agent_dict(db.agent_by_id(agent_id))}
+    name = (body.name or "").strip()[:60] or r["hostname"].strip()[:60] or "Máy in mới"
+    agent_id = uuid.uuid4().hex[:12]
+    db.x("INSERT INTO agents(id,name,token_sha256,hostname,os,version,created_at) VALUES(?,?,?,?,?,?,?)",
+         (agent_id, name, db.sha(token), r["hostname"], r["os"], r["version"], time.time()))
+    if not pairing.approve(r["pair_id"], agent_id, token):
+        db.x("DELETE FROM agents WHERE id=?", (agent_id,))
+        raise HTTPException(404, _BAD_CODE)
+    return {"agent": agent_dict(db.agent_by_id(agent_id))}
+
+
+@admin_only.delete("/api/agents/pairing/{pair_id}")
+def reject_pairing(pair_id: str):
+    pairing.reject(pair_id)
+    return {"ok": True}
+
+
+@admin_only.get("/api/agents/pair-command")
+async def pair_command(via: str | None = None):
+    u, tailnet = await asyncio.to_thread(install_base_url, via or None)
+    allow = " PFH_ALLOW_HTTP=1" if not tailnet and u.startswith("http://") else ""  # tailnet http is auto-allowed by the agent
+    win_allow = "$env:PFH_ALLOW_HTTP='1'; " if allow else ""
+    h = agent_tarball_sha256()
+    open_until = pairing.open_window()
+    return {"via": "tailscale" if tailnet else "public", "server_url": u, "open_until": open_until,
+            "install": {"linux": f"curl -fsSL {u}/agent/install.sh | sudo{allow} PFH_SERVER={u} PFH_SHA256={h} sh",
+                        "windows": f"{win_allow}$env:PFH_SERVER='{u}'; $env:PFH_SHA256='{h}'; irm {u}/agent/install.ps1 | iex"},
+            "repair": {"linux": "sudo pfh-agent pair",
+                       "macos": "~/.pfh-agent/venv/bin/pfh-agent pair",
+                       "windows": r'& "$env:LOCALAPPDATA\pfh-agent\Scripts\pfh-agent.exe" pair'}}
+
+
+@admin_only.delete("/api/agents/{agent_id}")
+async def delete_agent(agent_id: str):
+    if agent_id == "local":
+        raise HTTPException(400, "Không thể xóa máy chủ cục bộ")
+    if not db.agent_by_id(agent_id):
+        raise HTTPException(404, "Không tìm thấy máy")
+    await hub.kick(agent_id)
+    for r in db.q("SELECT id FROM jobs WHERE agent_id=?", (agent_id,)):
+        hub.remove_file(r["id"])
+    db.x("DELETE FROM jobs WHERE agent_id=?", (agent_id,))
+    db.x("DELETE FROM agents WHERE id=?", (agent_id,))
+    return {"ok": True}
+
+
+@admin_only.post("/api/agents/{agent_id}/diagnose")
+async def diagnose_agent(agent_id: str):
+    if not db.agent_by_id(agent_id):
+        raise HTTPException(404, "Không tìm thấy máy")
+    try:
+        report = await hub.diagnose(agent_id)
+    except KeyError:
+        raise HTTPException(409, "Máy tính đang offline")
+    except TimeoutError:
+        raise HTTPException(504, "Máy tính không phản hồi, thử lại sau")
+    if agent_id == "local":
+        report["hub_checks"] = await asyncio.to_thread(hubchecks.run)
+    return {"report": report}
+
+
+@protected.get("/api/printers")
+def list_printers(p: dict = Depends(auth.require_user)):
+    out = []
+    for r in db.q("SELECT * FROM agents ORDER BY created_at"):
+        out.extend(_printers(r, p["role"]))
+    return out
+
+
+# ---------------------------------------------------------------- uploads
+
+SOURCE_TYPES = {".pdf": "pdf", ".txt": "text"}
+
+
+def _source_type(ext: str) -> str:
+    if ext in convert.IMAGE_EXT:
+        return "image"
+    return SOURCE_TYPES.get(ext, "office")
+
+
+def _upload_row(upload_id: str, p: dict):
+    r = db.q1("SELECT * FROM uploads WHERE id=?", (upload_id,))
+    if r and p["role"] != "admin" and r["owner"] != p["owner"]:
+        r = None  # other users' uploads do not exist for you
+    if not r or r["expires_at"] < time.time() or not Path(r["file_path"]).is_file():
+        raise HTTPException(404, "Không tìm thấy file đã tải lên (có thể đã hết hạn), hãy tải lại")
+    return r
+
+
+@protected.post("/api/uploads")
+async def create_upload(file: UploadFile = File(...), single_page_sheets: str = Form("false"),
+                        paper_hint: str = Form(""), p: dict = Depends(auth.require_user)):
+    filename = convert.safe_name(file.filename)
+    ext = Path(filename).suffix.lower()
+    if ext not in convert.allowed_extensions():
+        if ext in convert.OFFICE_EXT:
+            raise HTTPException(400, "Server chưa cài LibreOffice nên không in được file này. Hãy xuất PDF trước.")
+        raise HTTPException(400, f"Không hỗ trợ định dạng {ext or '(không có đuôi)'}")
+    spp = single_page_sheets.strip().lower() in ("true", "1", "yes", "on")
+    upload_id = uuid.uuid4().hex[:16]
+    tmp = config.TMP_DIR / f"{upload_id}{ext}"
+    out = uploads.pdf_path(upload_id)
+    try:
+        in_size = await convert.save_upload(file, tmp)
+        uploads.make_room(in_size)  # enforce the cap before spending CPU on conversion
+        await convert.to_pdf(tmp, ext, out, spp)
+        pages, orient = await convert.run_pdf(pdfwork.w_inspect, str(out))
+        uploads.make_room(out.stat().st_size)  # real size of the converted PDF
+    except BaseException:
+        out.unlink(missing_ok=True)
+        raise
+    finally:
+        tmp.unlink(missing_ok=True)
+    now = time.time()
+    db.x("INSERT INTO uploads(id,filename,size,source_type,pages,orientation,created_at,expires_at,file_path,owner) "
+         "VALUES(?,?,?,?,?,?,?,?,?,?)",
+         (upload_id, filename, out.stat().st_size, _source_type(ext), pages, orient, now,
+          now + config.UPLOAD_TTL, str(out), p["owner"]))
+    return {"upload": db.upload_dict(db.q1("SELECT * FROM uploads WHERE id=?", (upload_id,)))}
+
+
+@protected.get("/api/uploads/{upload_id}")
+def get_upload(upload_id: str, p: dict = Depends(auth.require_user)):
+    return {"upload": db.upload_dict(_upload_row(upload_id, p))}
+
+
+@protected.get("/api/uploads/{upload_id}/pdf")
+def get_upload_pdf(upload_id: str, p: dict = Depends(auth.require_user)):
+    r = _upload_row(upload_id, p)
+    return FileResponse(r["file_path"], media_type="application/pdf", content_disposition_type="inline",
+                        filename=Path(r["filename"]).stem + ".pdf")
+
+
+@protected.get("/api/uploads/{upload_id}/pages/{n}.png")
+async def get_upload_page(upload_id: str, n: int, w: int = 320, p: dict = Depends(auth.require_user)):
+    r = _upload_row(upload_id, p)
+    if not 1 <= n <= r["pages"]:
+        raise HTTPException(404, "Không có trang này")
+    if not 80 <= w <= 1200:
+        raise HTTPException(400, "Độ rộng ảnh phải từ 80 đến 1200")
+    try:
+        p = await uploads.render_page(upload_id, n, w)
+    except Exception:
+        log.exception("render failed")
+        raise HTTPException(500, "Không tạo được ảnh xem trước")
+    return FileResponse(p, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+
+@protected.delete("/api/uploads/{upload_id}")
+def delete_upload(upload_id: str, p: dict = Depends(auth.require_user)):
+    r = db.q1("SELECT owner FROM uploads WHERE id=?", (upload_id,))
+    if not r or (p["role"] != "admin" and r["owner"] != p["owner"]):
+        raise HTTPException(404, "Không tìm thấy file đã tải lên")
+    uploads.remove_upload_files(upload_id)
+    db.x("DELETE FROM uploads WHERE id=?", (upload_id,))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- jobs
+
+MAX_SCALE = (10, 400)
+DEFAULT_OPTS = {"copies": 1, "collate": True, "duplex": "one-sided", "color": "auto", "media": "A4",
+                "orientation": "auto", "page_ranges": "", "page_set": "all", "reverse": False,
+                "pages_per_sheet": 1, "scaling": "fit", "scale_percent": 100, "quality": "normal", "tray": ""}
+
+
+def _int(v, label: str) -> int:
+    if isinstance(v, bool):
+        raise HTTPException(400, f"Giá trị {label} không hợp lệ")
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    if isinstance(v, str) and v.strip().lstrip("-").isdigit():
+        v = int(v)
+    if not isinstance(v, int):
+        raise HTTPException(400, f"Giá trị {label} không hợp lệ")
+    return v
+
+
+def _bool(v, label: str) -> bool:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, str) and v.strip().lower() in ("true", "false"):
+        return v.strip().lower() == "true"
+    raise HTTPException(400, f"Giá trị {label} không hợp lệ")
+
+
+def normalize_options(raw) -> dict:
+    """Validate PrintOptions v2; missing fields get defaults; deprecated fit_to_page=false -> scaling actual."""
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise HTTPException(400, "Tùy chọn in không hợp lệ")
+    o = dict(DEFAULT_OPTS)
+    if "copies" in raw:
+        o["copies"] = _int(raw["copies"], "số bản in")
+    if not 1 <= o["copies"] <= 99:
+        raise HTTPException(400, "Số bản in phải từ 1 đến 99")
+    for key, allowed, label in (("duplex", DUPLEX, "duplex"), ("color", COLOR, "màu"), ("media", MEDIA, "khổ giấy"),
+                                ("orientation", ORIENT, "hướng giấy"), ("page_set", PAGE_SET, "tập trang"),
+                                ("scaling", SCALING, "tỷ lệ in"), ("quality", QUALITY, "chất lượng")):
+        if key in raw:
+            if raw[key] not in allowed:
+                raise HTTPException(400, f"Giá trị {label} không hợp lệ")
+            o[key] = raw[key]
+    if "scaling" not in raw and "fit_to_page" in raw and _bool(raw["fit_to_page"], "fit_to_page") is False:
+        o["scaling"] = "actual"
+    for key, label in (("collate", "collate"), ("reverse", "đảo thứ tự")):
+        if key in raw:
+            o[key] = _bool(raw[key], label)
+    if "page_ranges" in raw:
+        pr = raw["page_ranges"]
+        if not isinstance(pr, str):
+            raise HTTPException(400, "Khoảng trang không hợp lệ (ví dụ: 1-3,5)")
+        pr = re.sub(r"\s+", "", pr)
+        if pr and not RANGE_RE.match(pr):
+            raise HTTPException(400, "Khoảng trang không hợp lệ (ví dụ: 1-3,5)")
+        o["page_ranges"] = pr
+    if "pages_per_sheet" in raw:
+        o["pages_per_sheet"] = _int(raw["pages_per_sheet"], "số trang trên mỗi tờ")
+        if o["pages_per_sheet"] not in PPS:
+            raise HTTPException(400, "Số trang trên mỗi tờ không hợp lệ")
+    if "scale_percent" in raw:
+        o["scale_percent"] = _int(raw["scale_percent"], "phần trăm tỷ lệ")
+    if not MAX_SCALE[0] <= o["scale_percent"] <= MAX_SCALE[1]:
+        raise HTTPException(400, "Tỷ lệ phải từ 10% đến 400%")
+    if "tray" in raw:
+        if not isinstance(raw["tray"], str) or len(raw["tray"]) > 100:
+            raise HTTPException(400, "Khay giấy không hợp lệ")
+        o["tray"] = raw["tray"]
+    return o
+
+
+def _printer_caps(agent, printer_id: str) -> dict | None:
+    """Capabilities of printer_id from the agent's last report; None if the printer isn't known."""
+    for p in _printers(agent):
+        if p["id"] == printer_id:
+            return p["capabilities"]
+    return None
+
+
+def check_capabilities(caps: dict | None, o: dict) -> None:
+    if not caps:
+        return
+    if caps["duplex"] is False and o["duplex"] != "one-sided":
+        raise HTTPException(400, "Máy in này không hỗ trợ in 2 mặt")
+    if caps["color"] is False and o["color"] == "color":
+        raise HTTPException(400, "Máy in này không in màu")
+    if caps["media"] and o["media"] not in caps["media"]:
+        raise HTTPException(400, f"Máy in này không hỗ trợ khổ giấy {o['media']}")
+    if o["tray"] and caps["trays"] and o["tray"] not in [t["id"] for t in caps["trays"]]:
+        raise HTTPException(400, "Máy in này không có khay giấy đã chọn")
+
+
+def _create_job(kind: str, filename: str, size: int, agent, printer_id: str, opts: dict,
+                job_id: str | None = None, file_path: str | None = None, pages: int = 1,
+                owner: str = auth.ADMIN_OWNER) -> str:
+    job_id = job_id or uuid.uuid4().hex[:16]
+    now = time.time()
+    db.x("INSERT INTO jobs(id,kind,filename,size,agent_id,agent_name,printer_id,options_json,status,message,"
+         "created_at,updated_at,file_path,pages,owner) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+         (job_id, kind, filename, size, agent["id"], agent["name"], printer_id, json.dumps(opts),
+          "queued", "", now, now, file_path, pages, owner))
+    return job_id
+
+
+def _job(r, p: dict) -> dict:
+    return {**db.job_dict(r), "mine": r["owner"] == p["owner"]}
+
+
+class TestBody(BaseModel):
+    agent_id: str
+    printer_id: str
+
+
+@admin_only.post("/api/printers/test")
+async def test_print(body: TestBody):
+    agent = db.agent_by_id(body.agent_id)
+    if not agent:
+        raise HTTPException(404, "Không tìm thấy máy")
+    jid = _create_job("test", "Trang in thử", 0, agent, body.printer_id, dict(DEFAULT_OPTS))
+    await hub.dispatch(jid)
+    return {"job": _job(db.q1("SELECT * FROM jobs WHERE id=?", (jid,)), {"owner": auth.ADMIN_OWNER})}
+
+
+class JobBody(BaseModel):
+    upload_id: str
+    agent_id: str
+    printer_id: str
+    options: dict | None = None
+
+
+@protected.post("/api/jobs")
+async def create_job(body: JobBody, p: dict = Depends(auth.require_user)):
+    agent = db.agent_by_id(body.agent_id)
+    if not agent:
+        raise HTTPException(404, "Không tìm thấy máy")
+    if not body.printer_id.strip():
+        raise HTTPException(400, "Chưa chọn máy in")
+    up = _upload_row(body.upload_id, p)
+    opts = normalize_options(body.options)
+    check_capabilities(_printer_caps(agent, body.printer_id), opts)
+
+    job_id = uuid.uuid4().hex[:16]
+    out = config.JOBS_DIR / f"{job_id}.pdf"
+    try:
+        with uploads.in_use(body.upload_id):
+            pages = await convert.run_pdf(pdfwork.w_build, up["file_path"], str(out), opts)
+    except BaseException:
+        out.unlink(missing_ok=True)
+        raise
+    _create_job("file", up["filename"], out.stat().st_size, agent, body.printer_id, opts, job_id, str(out), pages, p["owner"])
+    await hub.dispatch(job_id)
+    return {"job": _job(db.q1("SELECT * FROM jobs WHERE id=?", (job_id,)), p)}
+
+
+@protected.get("/api/jobs")
+def list_jobs(limit: int = 50, p: dict = Depends(auth.require_user)):
+    limit = max(1, min(limit, 500))
+    if p["role"] == "admin":
+        rows = db.q("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,))
+    else:
+        rows = db.q("SELECT * FROM jobs WHERE owner=? ORDER BY created_at DESC LIMIT ?", (p["owner"], limit))
+    return [_job(r, p) for r in rows]
+
+
+@protected.delete("/api/jobs/{job_id}")
+async def cancel_job(job_id: str, p: dict = Depends(auth.require_user)):
+    r = db.q1("SELECT owner FROM jobs WHERE id=?", (job_id,))
+    if not r or (p["role"] != "admin" and r["owner"] != p["owner"]):
+        raise HTTPException(404, "Không tìm thấy tác vụ")
+    await hub.cancel_job(job_id)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- settings (admin only)
+
+class ShareBody(BaseModel):
+    password: str
+
+
+@admin_only.get("/api/settings")
+async def get_settings():
+    info = await asyncio.to_thread(channel.tailscale_info) if channel.includes_tailscale() else \
+        {"ips": [], "dns_name": None}
+    return {"share_enabled": auth.share_enabled(), "public_url": config.PUBLIC_URL,
+            "admin_port": config.ADMIN_PORT,
+            "admin_networks": [str(n) for n in channel.networks()],
+            "tailscale": {"detected": bool(info["ips"]), "ips": info["ips"], "dns_name": info["dns_name"]},
+            "admin_urls": channel.admin_urls(info), "user_sessions": auth.user_session_count()}
+
+
+@admin_only.put("/api/settings/share-password")
+async def put_share_password(body: ShareBody):
+    pw = body.password
+    if not auth.SHARE_MIN <= len(pw) <= auth.SHARE_MAX:
+        raise HTTPException(400, f"Mật khẩu chia sẻ phải dài từ {auth.SHARE_MIN} đến {auth.SHARE_MAX} ký tự")
+    if auth.check_password(pw):
+        raise HTTPException(400, "Mật khẩu chia sẻ phải khác mật khẩu quản trị")
+    await asyncio.to_thread(auth.set_share, pw)
+    return {"ok": True}
+
+
+@admin_only.delete("/api/settings/share-password")
+def delete_share_password():
+    auth.clear_share()
+    return {"ok": True}
+
+
+@admin_only.post("/api/settings/revoke-users")
+def revoke_users():
+    return {"ok": True, "revoked": auth.revoke_users()}
+
+
+# ---------------------------------------------------------------- agent HTTP
+
+@router.get("/api/agent/jobs/{job_id}/file")
+def agent_job_file(job_id: str, request: Request):
+    agent = auth.agent_from_request(request)
+    r = db.q1("SELECT * FROM jobs WHERE id=? AND agent_id=?", (job_id, agent["id"]))
+    if not r or not r["file_path"] or not Path(r["file_path"]).is_file():
+        raise HTTPException(404, "Không tìm thấy file")
+    return FileResponse(r["file_path"], media_type="application/pdf", filename=r["filename"])
+
+
+@router.get("/agent/{filename}")
+def agent_dist(filename: str):
+    if filename not in AGENT_FILES:
+        raise HTTPException(404, "Không tìm thấy")
+    p = config.AGENT_DIST / filename
+    if not p.is_file():
+        raise HTTPException(404, "Không tìm thấy")
+    return FileResponse(p)
+
+
+router.include_router(protected)
+router.include_router(admin_only)

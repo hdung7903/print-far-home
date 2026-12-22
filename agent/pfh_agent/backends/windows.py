@@ -1,0 +1,372 @@
+"""Windows backend: win32print for listing/tracking, SumatraPDF for printing."""
+from __future__ import annotations
+
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from ..capabilities import capabilities_from_win, empty_capabilities
+from .base import Backend, BackendError, make_test_pdf, normalize_options, preprocessed_set
+
+try:  # guarded so the module imports on Linux/macOS (tests)
+    import win32print  # type: ignore
+except Exception:  # pragma: no cover
+    win32print = None
+
+log = logging.getLogger("pfh_agent.windows")
+
+SUMATRA_MISSING = ("Chưa cài SumatraPDF — chạy lại install.ps1 hoặc cài: "
+                   "winget install SumatraPDF.SumatraPDF")
+TRACK_TIMEOUT = 120.0
+CAPS_TTL = 5 * 60.0
+# DeviceCapabilities ids
+DC_BINS, DC_DUPLEX, DC_BINNAMES, DC_ENUMRESOLUTIONS, DC_PAPERNAMES, DC_COLORDEVICE = 6, 7, 12, 13, 16, 32
+
+# PRINTER_STATUS_* bits
+ST_PAUSED, ST_ERROR, ST_OFFLINE, ST_PRINTING = 0x1, 0x2, 0x80, 0x400
+ST_PAPER_OUT, ST_PAPER_JAM, ST_NOT_AVAILABLE, ST_DOOR_OPEN = 0x10, 0x8, 0x1000, 0x400000
+
+
+SUMATRA_PAPER = ("A4", "A5", "A6", "Letter", "Legal")
+
+
+def build_sumatra_settings(options: Dict[str, Any], preprocessed: Optional[List[str]] = None,
+                           tray_ids: Optional[List[str]] = None) -> str:
+    """SumatraPDF -print-settings per CONTRACT-v2 section 3. Options in `preprocessed` were applied by
+    the hub; `bin=<id>` is only emitted when the id is in the printer's capabilities (`tray_ids`)."""
+    o = normalize_options(options)
+    skip = preprocessed_set(preprocessed)
+    parts: List[str] = []
+    if o["copies"] > 1:
+        parts.append("%dx" % o["copies"])
+    parts.append({"two-sided-long-edge": "duplexlong",
+                  "two-sided-short-edge": "duplexshort"}.get(o["duplex"], "simplex"))
+    if o["color"] in ("monochrome", "color"):
+        parts.append(o["color"])
+    if o["page_ranges"] and "page_ranges" not in skip:
+        parts.append(o["page_ranges"])
+    if o["page_set"] in ("odd", "even") and "page_set" not in skip:
+        parts.append(o["page_set"])
+    if o["media"] in SUMATRA_PAPER:
+        parts.append("paper=" + o["media"])
+    else:
+        log.warning("SumatraPDF không hỗ trợ khổ %s — bỏ qua, dùng khổ mặc định của máy in", o["media"])
+    if o["tray"]:
+        if o["tray"] in (tray_ids or []):
+            parts.append("bin=" + o["tray"])
+        else:
+            log.warning("Khay %r không có trong khả năng của máy in — bỏ qua", o["tray"])
+    if o["pages_per_sheet"] > 1 and "pages_per_sheet" not in skip:
+        log.warning("Windows chưa hỗ trợ in %d trang/tờ — bỏ qua tùy chọn này", o["pages_per_sheet"])
+    if o["reverse"] and "reverse" not in skip:
+        log.warning("Windows chưa hỗ trợ in ngược thứ tự — bỏ qua tùy chọn này")
+    if o["orientation"] in ("portrait", "landscape") and "orientation" not in skip:
+        parts.append(o["orientation"])
+    if o["scaling"] == "custom" and "scaling" not in skip:
+        log.warning("Windows chưa hỗ trợ tỷ lệ tùy chỉnh — dùng kích thước thật")
+    parts.append("noscale" if o["scaling"] in ("actual", "custom") else "fit")
+    return ",".join(parts)
+
+
+def connection_of_port(port: str) -> str:
+    p = (port or "").upper()
+    if p.startswith("USB"):
+        return "usb"
+    if p.startswith(("IP_", "WSD", "HTTP", "\\\\")) or p[:1].isdigit():
+        return "network"
+    return "other"
+
+
+def state_of(status: int):
+    if status & (ST_OFFLINE | ST_NOT_AVAILABLE):
+        return "stopped", "Máy in offline / chưa sẵn sàng"
+    if status & ST_PAPER_OUT:
+        return "stopped", "Hết giấy"
+    if status & ST_PAPER_JAM:
+        return "stopped", "Kẹt giấy"
+    if status & ST_DOOR_OPEN:
+        return "stopped", "Nắp máy in đang mở"
+    if status & ST_ERROR:
+        return "stopped", "Máy in báo lỗi"
+    if status & ST_PAUSED:
+        return "stopped", "Máy in đang tạm dừng"
+    if status & ST_PRINTING:
+        return "printing", ""
+    return "idle", ""
+
+
+class WinJob:
+    def __init__(self, printer: str, title: str, proc, before_ids: set, cleanup: Optional[str] = None,
+                 errfile=None, tag: str = ""):
+        self.printer, self.title, self.proc = printer, title, proc
+        self.errfile = errfile
+        self.before_ids = before_ids
+        self.cleanup = cleanup
+        self.started = time.time()
+        self.exited_at: Optional[float] = None
+        self.spool_ids: set = set()
+        self.state = "printing"
+        self.warned = False
+        self.message = ""
+        self.resumed = False
+        self.tag = tag                      # substring of the spool pDocument that identifies our job
+        self.submitted_at = time.time()
+        self.copy: Optional[str] = None     # temp pfh-<job_id>.pdf handed to Sumatra
+
+
+class WindowsBackend(Backend):
+    def __init__(self, only_brother: bool = True, sumatra: str = ""):
+        self.only_brother = only_brother
+        self.sumatra_cfg = sumatra
+        self._caps_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
+    # ---- capabilities
+    def capabilities(self, printer: str, port: str = "") -> Dict[str, Any]:
+        """win32print.DeviceCapabilities, cached 5 min per printer."""
+        hit = self._caps_cache.get(printer)
+        if hit and hit[0] > time.time():
+            return hit[1]
+        caps = empty_capabilities()
+        if win32print is not None:
+            def dc(cap: int):
+                try:
+                    return win32print.DeviceCapabilities(printer, port, cap)
+                except Exception:
+                    return None
+            try:
+                caps = capabilities_from_win(
+                    duplex=dc(DC_DUPLEX), color=dc(DC_COLORDEVICE),
+                    paper_names=[str(x) for x in (dc(DC_PAPERNAMES) or [])],
+                    bin_names=[str(x) for x in (dc(DC_BINNAMES) or [])],
+                    bin_ids=[int(x) for x in (dc(DC_BINS) or [])],
+                    resolutions=list(dc(DC_ENUMRESOLUTIONS) or []))
+            except Exception as e:
+                log.debug("DeviceCapabilities %s: %s", printer, e)
+        self._caps_cache[printer] = (time.time() + CAPS_TTL, caps)
+        return caps
+
+    # ---- listing
+    def list_printers(self) -> List[Dict[str, Any]]:
+        if win32print is None:
+            raise BackendError("Thiếu pywin32 (pip install pywin32)")
+        flags = win32print.PRINTER_ENUM_LOCAL | win32print.PRINTER_ENUM_CONNECTIONS
+        try:
+            default = win32print.GetDefaultPrinter()
+        except Exception:
+            default = ""
+        out = []
+        for p in win32print.EnumPrinters(flags, None, 2):
+            name = p.get("pPrinterName", "")
+            driver = p.get("pDriverName", "") or ""
+            port = p.get("pPortName", "") or ""
+            brother = "brother" in name.lower() or "brother" in driver.lower()
+            if self.only_brother and not brother:
+                continue
+            state, msg = state_of(int(p.get("Status", 0) or 0))
+            out.append({"id": name, "name": name, "model": driver, "uri": port, "state": state,
+                        "message": msg, "is_brother": brother,
+                        "connection": connection_of_port(port), "is_default": name == default,
+                        "capabilities": self.capabilities(name, port)})
+        return out
+
+    # ---- sumatra
+    def find_sumatra(self) -> Optional[str]:
+        cands = []
+        if self.sumatra_cfg:
+            cands.append(self.sumatra_cfg)
+        w = shutil.which("SumatraPDF")
+        if w:
+            cands.append(w)
+        for env in ("ProgramFiles", "ProgramFiles(x86)"):
+            if os.environ.get(env):
+                cands.append(os.path.join(os.environ[env], "SumatraPDF", "SumatraPDF.exe"))
+        cands.append(os.path.join(os.path.dirname(sys.executable), "SumatraPDF.exe"))
+        if os.environ.get("LOCALAPPDATA"):
+            cands.append(os.path.join(os.environ["LOCALAPPDATA"], "SumatraPDF", "SumatraPDF.exe"))
+        for c in cands:
+            if c and os.path.isfile(c):
+                return c
+        return None
+
+    def _enum_jobs(self, printer: str) -> List[Dict[str, Any]]:
+        if win32print is None:
+            return []
+        try:
+            h = win32print.OpenPrinter(printer)
+            try:
+                return list(win32print.EnumJobs(h, 0, 999, 1))
+            finally:
+                win32print.ClosePrinter(h)
+        except Exception:
+            return []
+
+    def _spool_ids(self, printer: str) -> set:
+        return {j["JobId"] for j in self._enum_jobs(printer)}
+
+    # ---- printing
+    def print_pdf(self, printer_id: str, path: str, options: Dict[str, Any], title: str, job_id: str = "",
+                  preprocessed: Optional[List[str]] = None) -> WinJob:
+        exe = self.find_sumatra()
+        if not exe:
+            raise BackendError(SUMATRA_MISSING)
+        tray_ids = [t["id"] for t in (self._caps_cache.get(printer_id, (0, {}))[1].get("trays") or [])]
+        # Deterministic spool document name: Sumatra names the spool job after the file, so the
+        # copy 'pfh-<job_id>.pdf' lets us recognise our spool jobs after a restart/reboot.
+        copy = None
+        if job_id:
+            safe = "".join(c for c in job_id if c.isalnum() or c in "-_") or "job"
+            tag = "pfh-%s" % safe
+            copy = os.path.join(tempfile.mkdtemp(prefix="pfh-"), tag + ".pdf")
+            try:
+                shutil.copyfile(path, copy)
+            except OSError as e:
+                raise BackendError("Không chép file để in: %s" % e)
+            path = copy
+        else:
+            tag = os.path.splitext(os.path.basename(path))[0]
+        args = [exe, "-print-to", printer_id, "-print-settings",
+                build_sumatra_settings(options, preprocessed, tray_ids),
+                "-silent", "-exit-when-done", path]
+        log.info("Sumatra: %s", args)
+        before = self._spool_ids(printer_id)
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        errfile = tempfile.TemporaryFile()  # a file (not a pipe) can never fill up and block Sumatra
+        try:
+            proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=errfile, creationflags=flags)
+        except OSError as e:
+            errfile.close()
+            self._rm_copy(copy)
+            raise BackendError("Không chạy được SumatraPDF: %s" % e)
+        job = WinJob(printer_id, title, proc, before, errfile=errfile, tag=tag)
+        job.copy = copy
+        return job
+
+    @staticmethod
+    def _rm_copy(copy: Optional[str]) -> None:
+        if not copy:
+            return
+        try:
+            os.unlink(copy)
+        except OSError:
+            pass
+        try:
+            os.rmdir(os.path.dirname(copy))
+        except OSError:
+            pass
+
+    def export_handle(self, job: WinJob) -> Any:
+        return {"printer": job.printer, "spool_ids": sorted(job.spool_ids), "title": job.title,
+                "tag": job.tag, "submitted_at": job.submitted_at}
+
+    def import_handle(self, record: Any) -> Optional[WinJob]:
+        """Re-attach after an agent restart: no Sumatra process any more, only spool job ids."""
+        if not isinstance(record, dict) or not record.get("printer"):
+            return None
+        tag = str(record.get("tag") or "")
+        try:
+            recorded = {int(i) for i in record.get("spool_ids") or []}
+        except (TypeError, ValueError):
+            return None
+        if not tag or not recorded:
+            return None  # agent died before recording spool ids: outcome unknown, never guess
+        job = WinJob(str(record["printer"]), str(record.get("title") or ""), None, set(), tag=tag)
+        job.resumed = True  # never adopt unknown spool jobs (could belong to someone else)
+        # Spool ids are reused after a reboot: keep only those whose document is ours. Ids no longer
+        # in the spooler are finished (nothing left to act on).
+        job.spool_ids = {int(j["JobId"]) for j in self._enum_jobs(job.printer)
+                         if int(j["JobId"]) in recorded and tag in str(j.get("pDocument") or "")}
+        job.submitted_at = float(record.get("submitted_at") or time.time())
+        job.exited_at = time.time()
+        return job
+
+    def print_test_page(self, printer_id: str) -> WinJob:
+        fd, tmp = tempfile.mkstemp(suffix=".pdf", prefix="pfh-test-")
+        with os.fdopen(fd, "wb") as f:
+            f.write(make_test_pdf())
+        try:
+            job = self.print_pdf(printer_id, tmp, {"fit_to_page": True}, "Trang in thử")
+        except BackendError:
+            os.unlink(tmp)
+            raise
+        job.cleanup = tmp
+        return job
+
+    def _finish(self, job: WinJob, state: str, msg: str = "") -> str:
+        job.state, job.message = state, msg
+        if job.errfile is not None:
+            try:
+                job.errfile.close()
+            except OSError:
+                pass
+            job.errfile = None
+        if job.cleanup:
+            try:
+                os.unlink(job.cleanup)
+            except OSError:
+                pass
+            job.cleanup = None
+        self._rm_copy(job.copy)
+        job.copy = None
+        return state
+
+    def job_state(self, job: WinJob) -> str:
+        if job.state != "printing":
+            return job.state
+        rc = job.proc.poll() if job.proc is not None else 0
+        if rc is None:
+            if time.time() - job.started > 300:
+                job.proc.kill()
+                return self._finish(job, "failed", "SumatraPDF treo quá lâu")
+            return "printing"
+        if rc != 0:
+            err = ""
+            try:
+                job.errfile.seek(0)
+                err = job.errfile.read(2000).decode("utf-8", "replace").strip()
+            except Exception:
+                pass
+            return self._finish(job, "failed", "SumatraPDF lỗi (mã %s) %s" % (rc, err))
+        if job.exited_at is None:
+            job.exited_at = time.time()
+        current = self._spool_ids(job.printer)
+        if not job.resumed:
+            job.spool_ids |= (current - job.before_ids)
+        ours_left = job.spool_ids & current
+        if ours_left:
+            # Still in the spooler: keep "printing" (no premature "completed"). The client's
+            # job timeout cancels the job (SetJob delete) if it never drains.
+            if time.time() - job.exited_at > TRACK_TIMEOUT and not job.warned:
+                job.warned = True
+                log.warning("Job %s vẫn còn trong hàng đợi in sau %.0fs — tiếp tục chờ", job.title, TRACK_TIMEOUT)
+            return "printing"
+        if not job.spool_ids and time.time() - job.exited_at < 5:
+            return "printing"  # give the spooler a moment to register the job
+        return self._finish(job, "completed")
+
+    def job_message(self, job: WinJob) -> str:
+        return job.message
+
+    def cancel(self, job: WinJob) -> None:
+        if job.proc is not None and job.proc.poll() is None:
+            job.proc.kill()
+        if not job.resumed:
+            job.spool_ids |= (self._spool_ids(job.printer) - job.before_ids)
+        if win32print is not None and job.spool_ids:
+            try:
+                h = win32print.OpenPrinter(job.printer)
+                try:
+                    for jid in job.spool_ids:
+                        try:
+                            win32print.SetJob(h, jid, 0, None, win32print.JOB_CONTROL_DELETE)
+                        except Exception:
+                            pass
+                finally:
+                    win32print.ClosePrinter(h)
+            except Exception:
+                pass
+        self._finish(job, "failed", "canceled")

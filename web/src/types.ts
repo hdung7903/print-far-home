@@ -1,0 +1,147 @@
+export type PrinterState = "idle" | "printing" | "stopped" | "no_driver" | "offline" | "unknown";
+
+export type Capabilities = {
+  duplex: boolean | null;
+  color: boolean | null;
+  media: string[];
+  trays: { id: string; name: string }[];
+  quality: ("draft" | "normal" | "high")[];
+};
+
+export type Printer = {
+  agent_id: string;
+  agent_name: string;
+  online: boolean;
+  id: string;
+  name: string;
+  model: string;
+  uri: string;
+  state: PrinterState;
+  message: string;
+  is_brother: boolean;
+  connection: "usb" | "network" | "other";
+  is_default: boolean;
+  capabilities: Capabilities;
+};
+
+export type Agent = {
+  id: string;
+  name: string;
+  hostname: string;
+  os: string;
+  version: string;
+  online: boolean;
+  last_seen: number | null;
+  created_at: number;
+  printers: Printer[];
+};
+
+export type Duplex = "one-sided" | "two-sided-long-edge" | "two-sided-short-edge";
+export type ColorMode = "auto" | "monochrome" | "color";
+export type Orientation = "auto" | "portrait" | "landscape";
+export type PageSet = "all" | "odd" | "even";
+export type Scaling = "fit" | "actual" | "fill" | "custom";
+export type Quality = "draft" | "normal" | "high";
+
+export type PrintOptions = {
+  copies: number;
+  collate: boolean;
+  duplex: Duplex;
+  color: ColorMode;
+  media: string;
+  orientation: Orientation;
+  page_ranges: string;
+  page_set: PageSet;
+  reverse: boolean;
+  pages_per_sheet: 1 | 2 | 4 | 6 | 9 | 16;
+  scaling: Scaling;
+  scale_percent: number;
+  quality: Quality;
+  tray: string;
+};
+
+export type Upload = {
+  id: string;
+  filename: string;
+  size: number;
+  source_type: "pdf" | "image" | "office" | "text";
+  pages: number;
+  first_page_orientation: "portrait" | "landscape";
+  created_at: number;
+  expires_at: number;
+};
+
+export type CheckStatus = "ok" | "warn" | "fail" | "info";
+export type Check = { id: string; title: string; status: CheckStatus; detail: string; fix?: string; printer_id?: string };
+export type UsbDevice = {
+  vendor_id: string; product_id: string; manufacturer: string; product: string; serial: string;
+  port: string; speed: string; is_printer_class: boolean;
+  queue: string | null; driver: string | null; driver_matches_model: boolean | null;
+};
+export type Report = {
+  generated_at: number;
+  agent_version: string;
+  os: { system: "linux" | "darwin" | "windows"; release: string; version: string; arch: string; distro?: string };
+  devices: UsbDevice[];
+  checks: Check[];
+  hub_checks?: Check[];
+};
+
+export type JobStatus = "queued" | "sent" | "downloading" | "printing" | "canceling" | "completed" | "failed" | "canceled";
+
+export type Job = {
+  id: string;
+  kind: "file" | "test";
+  filename: string;
+  size: number;
+  agent_id: string;
+  agent_name: string;
+  printer_id: string;
+  options: Partial<PrintOptions> & Record<string, unknown>;
+  pages?: number;
+  status: JobStatus;
+  message: string;
+  created_at: number;
+  updated_at: number;
+  mine: boolean;
+};
+
+export type Role = "admin" | "user";
+export type Channel = "admin" | "print";
+
+export type WhoAmI = {
+  channel: Channel;
+  authenticated: boolean;
+  role: Role | null;
+  share_enabled: boolean;
+};
+
+export type Settings = {
+  share_enabled: boolean;
+  public_url: string;
+  admin_port: number;
+  admin_networks: string[];
+  tailscale: { detected: boolean; ips: string[]; dns_name: string | null };
+  admin_urls: string[];
+  user_sessions: number;
+};
+
+export type Me = {
+  ok: boolean;
+  role: Role;
+  max_upload_mb: number;
+  office_supported: boolean;
+  extensions: string[];
+};
+
+export type InstallCommands = { linux: string; docker: string; windows: string };
+export type Via = "public" | "tailscale";
+export type CreateAgentResult = { agent: Agent; token: string; install: InstallCommands; via: Via; server_url: string };
+export type InstallTarget = { available: boolean; url: string; reason: string };
+export type InstallTargets = Record<Via, InstallTarget>;
+
+export type PairingRequest = { pair_id: string; hostname: string; os: string; version: string; ip: string; created_at: number; expires_at: number };
+export type PairingState = { open_until: number | null; requests: PairingRequest[] };
+export type PairNetwork = "tailnet" | "cgnat" | "loopback" | "lan" | "public";
+export type PairLookup = PairingRequest & { network: PairNetwork; existing_agent: { id: string; name: string } | null };
+export type PairCommand = { via: Via; server_url: string; open_until?: number; install: { linux: string; windows: string }; repair: { linux: string; macos: string; windows: string } };
