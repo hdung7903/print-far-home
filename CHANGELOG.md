@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased
+## v2.5.1
+- **Bộ cài agent Windows không cần winget**: thiếu winget thì tự tải SumatraPDF 3.6.1 portable chính thức (kiểm tra SHA-256); chỉ đường dẫn có sẵn bằng `$env:PFH_SUMATRA` / `$env:PFH_PYTHON`; thông báo lỗi rõ cách khắc phục.
 - **Agent 1.2.1, Windows không còn báo "thành công" giả**: SumatraPDF thoát mã 0 nhưng spooler không bao giờ thấy job thì in thử/in thường báo **lỗi** ("SumatraPDF không gửi được trang nào vào hàng đợi in của Windows - kiểm tra driver máy in"), thay vì "hoàn tất" sau 5 giây. Agent lấy mẫu spooler dày hơn ngay sau khi Sumatra thoát (job rất ngắn vẫn được thấy); job kẹt trong spooler vì lỗi / offline / hết giấy / cần xử lý hiện lý do ở trạng thái job.
 - **Log agent Windows**: `%LOCALAPPDATA%\pfh-agent\agent.log` (xoay vòng 1 MB x 3, không ghi token), hiện đường dẫn trong Chẩn đoán.
 - **Cảnh báo "Driver chung" (admin)**: máy in dùng class/generic driver (vd. "Brother Laser Type1 Class Driver") hiện nhãn vàng ở trang Thiết bị và Tổng quan kèm hướng dẫn cài driver chính hãng. Người dùng thường không thấy. Trường mới tuỳ chọn `driver_generic`/`driver_hint` (xem `docs/CONTRACT-v9.md`).
@@ -24,7 +25,6 @@
 - CI GitHub Actions (server, agent, web, shell); hướng dẫn sử dụng `docs/huong-dan.md`; HEAD cho `/`, `/sw.js`, manifest.
 
 ## Unreleased (v2) — sửa lỗi bảo mật
-- **Bộ cài agent Windows**: hỗ trợ cài SumatraPDF portable khi thiếu winget và tùy chọn `PFH_SUMATRA` / `PFH_PYTHON`.
 - Review PR #3 (v2.2): installer Linux không để root chạy mã user dịch vụ ghi được (dựng lại venv bằng root, launcher root-owned, `PFH_NO_AUTO_UPDATE=1` lúc cài thì không chown);
   bot token không còn lọt vào log httpx; sao lưu có chữ ký HMAC, allowlist settings, dry-run và xác nhận file ngoài; kiểm tra số trong file sao lưu;
   offset Telegram lưu bền và nút "In ngay" idempotent; giới hạn tốc độ token cá nhân / nút Telegram; audit giới hạn 50 000 dòng.
