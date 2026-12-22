@@ -26,7 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         cups cups-client cups-bsd cups-filters ghostscript poppler-utils \
         printer-driver-brlaser printer-driver-ptouch printer-driver-gutenprint \
         foomatic-db-compressed-ppds openprinting-ppds \
-        usbutils fonts-dejavu-core fonts-liberation fonts-noto-core \
+        usbutils curl fonts-dejavu-core fonts-liberation fonts-noto-core \
     && if [ "$INSTALL_LIBREOFFICE" = "true" ]; then \
         apt-get install -y --no-install-recommends \
             libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui ; \
@@ -57,5 +57,6 @@ RUN useradd --system --create-home --home-dir /home/pfh --shell /usr/sbin/nologi
 
 # 8001 (admin listener) is deliberately NOT exposed: publish it only as 127.0.0.1:8081:8001, never to the network.
 EXPOSE 8000
+HEALTHCHECK --interval=15s --timeout=5s --start-period=40s --retries=3 CMD curl -fsS http://127.0.0.1:8000/healthz || exit 1
 HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/healthz')" || exit 1
 ENTRYPOINT ["/entrypoint.sh"]
