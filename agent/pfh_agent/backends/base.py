@@ -92,6 +92,10 @@ class Backend(abc.ABC):
     def list_printers(self) -> List[Dict[str, Any]]:
         """AgentPrinter dicts: id,name,model,uri,state,message,is_brother,connection,is_default."""
 
+    def printer_status(self, printer_id: str) -> Optional[Dict[str, Any]]:
+        """Normalised supply/state (printerstatus.status_*); None when the backend cannot tell."""
+        return None
+
     @abc.abstractmethod
     def print_pdf(self, printer_id: str, path: str, options: Dict[str, Any], title: str, job_id: str = "",
                   preprocessed: Optional[List[str]] = None) -> Any:

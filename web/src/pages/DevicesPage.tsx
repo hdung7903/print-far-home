@@ -7,6 +7,7 @@ import type { Agent, CreateAgentResult, PairLookup, PairNetwork, PairingRequest,
 import { Sheet } from "../components/ui";
 import DiagnosticsView from "../components/DiagnosticsView";
 import { CapsSummary } from "../components/CapsSummary";
+import { SupplyStatus } from "../components/SupplyStatus";
 import { ConnIcon, OnlineDot, PrinterBadge } from "../components/Badges";
 import { cn, copyText, relTime } from "../util";
 
@@ -151,6 +152,7 @@ export default function DevicesPage() {
                   </div>
                   <div className="mt-1 text-xs text-muted">{p.model}</div>
                   <div className="mt-1"><CapsSummary caps={p.capabilities} /></div>
+                  <SupplyStatus report={p.status} />
                   {p.state === "no_driver" && (
                     <p className="mt-2 flex items-start gap-2 text-sm text-warn">
                       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
