@@ -87,7 +87,7 @@ export type Report = {
   hub_checks?: Check[];
 };
 
-export type JobStatus = "queued" | "sent" | "downloading" | "printing" | "canceling" | "completed" | "failed" | "canceled";
+export type JobStatus = "pending_approval" | "queued" | "sent" | "downloading" | "printing" | "canceling" | "completed" | "failed" | "canceled";
 
 export type Job = {
   id: string;
@@ -104,6 +104,9 @@ export type Job = {
   created_at: number;
   updated_at: number;
   mine: boolean;
+  person_name?: string | null;
+  pages_estimate?: number | null;
+  reject_reason?: string | null;
 };
 
 export type Role = "admin" | "user";
@@ -134,6 +137,9 @@ export type Me = {
   extensions: string[];
   shortcut_url?: string | null;
   public_url?: string;
+  person?: { id: string; name: string } | null;
+  limits?: { daily_page_limit: number | null; pages_today: number };
+  policy?: Partial<Policy>;
 };
 
 export type PersonalToken = { id: string; label: string; created_at: number; last_used_at: number | null };
@@ -163,3 +169,34 @@ export type PairingState = { open_until: number | null; requests: PairingRequest
 export type PairNetwork = "tailnet" | "cgnat" | "loopback" | "lan" | "public";
 export type PairLookup = PairingRequest & { network: PairNetwork; existing_agent: { id: string; name: string } | null };
 export type PairCommand = { via: Via; server_url: string; open_until?: number; install: { linux: string; windows: string }; repair: { linux: string; macos: string; windows: string } };
+
+export type Person = {
+  id: string; name: string; disabled: boolean; daily_page_limit: number | null; last_seen: number | null;
+  pages_today: number; pages_30d: number; jobs_30d: number;
+};
+export type Invite = {
+  id: string; name: string; person_id: string | null; max_uses: number; uses: number;
+  expires_at: number | null; created_at: number; revoked?: boolean;
+};
+export type CreatedInvite = { invite: Invite; url: string };
+
+export type Policy = {
+  force_monochrome: boolean;
+  default_duplex: Duplex | null;
+  max_copies: number;
+  max_pages_per_job: number | null;
+  approval_over_pages: number | null;
+  allowed_hours: { start: string; end: string; tz: string } | null;
+  guest_daily_page_limit: number | null;
+};
+export type TelegramCfg = { configured: boolean; chat_id: string; bot_token_hint: string };
+
+export type DashboardPrinter = { agent_id: string; agent_name: string; printer_id: string; name: string; state: PrinterState; message: string; online: boolean };
+export type Dashboard = {
+  printers: DashboardPrinter[];
+  today: { jobs: number; pages: number; failed: number };
+  pending_approval: number;
+  pending_pairing: number;
+  alerts: { level: "error" | "warn"; text: string; since: number }[];
+  top_people_30d: { name: string; pages: number }[];
+};

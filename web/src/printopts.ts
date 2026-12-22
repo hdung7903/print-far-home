@@ -1,4 +1,4 @@
-import type { Capabilities, PrintOptions } from "./types";
+import type { Capabilities, Policy, PrintOptions } from "./types";
 
 export const DEFAULT_OPTS: PrintOptions = {
   copies: 1, collate: true, duplex: "one-sided", color: "auto", media: "A4", orientation: "auto",
@@ -139,4 +139,26 @@ export function summaryLine(pagesPerDoc: number[], o: PrintOptions, c: Capabilit
   parts.push(o.duplex === "one-sided" ? "1 mặt" : "2 mặt");
   parts.push(colorLabel(o, c));
   return parts.join(" · ");
+}
+
+/** Apply the owner's print policy (the parts the server enforces for non-admin users) to the options. */
+export function applyPolicy(o: PrintOptions, p: Partial<Policy> | undefined): PrintOptions {
+  if (!p) return o;
+  const n = { ...o };
+  if (p.force_monochrome) n.color = "monochrome";
+  if (p.max_copies && n.copies > p.max_copies) n.copies = p.max_copies;
+  return n;
+}
+
+/** Printed sides the server will count against the daily quota: ceil(pages / n-up) x copies. */
+export function pageEstimate(pagesPerDoc: number[], o: PrintOptions): number {
+  return pagesPerDoc.reduce((a, p) => a + Math.ceil(p / o.pages_per_sheet), 0) * o.copies;
+}
+
+/** Whether "now" (Asia/Ho_Chi_Minh) falls inside the allowed printing window. */
+export function inAllowedHours(h: Policy["allowed_hours"] | undefined, now = new Date()): boolean {
+  if (!h) return true;
+  const parts = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: h.tz || "Asia/Ho_Chi_Minh" }).format(now);
+  const cur = parts.replace(/^24/, "00");
+  return h.start <= h.end ? cur >= h.start && cur < h.end : cur >= h.start || cur < h.end;
 }

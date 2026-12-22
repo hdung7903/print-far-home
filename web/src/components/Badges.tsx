@@ -3,6 +3,7 @@ import type { JobStatus, Printer } from "../types";
 import { cn } from "../util";
 
 const JOB: Record<JobStatus, { label: string; cls: string }> = {
+  pending_approval: { label: "Chờ chủ máy duyệt", cls: "tone-warn" },
   queued: { label: "Đang chờ máy", cls: "tone-warn" },
   sent: { label: "Đã gửi", cls: "tone-mute" },
   downloading: { label: "Đang tải", cls: "tone-mute" },

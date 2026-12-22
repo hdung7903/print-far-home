@@ -4,7 +4,7 @@ import time
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from . import auth, db, hub
+from . import auth, db, hub, monitor
 
 log = logging.getLogger("pfh.ws")
 router = APIRouter()
@@ -67,8 +67,13 @@ async def agent_ws(ws: WebSocket):
                                  for k, v in p.items() if k != "capabilities"},
                               "capabilities": clean_caps(p.get("capabilities"))}
                              for p in plist[:100] if isinstance(p, dict)]
+                    old = db.agent_by_id(aid)
                     db.x("UPDATE agents SET printers_json=?, last_seen=? WHERE id=?",
                          (json.dumps(plist, ensure_ascii=False), now, aid))
+                    try:
+                        monitor.on_printers(aid, old["name"] if old else aid, old["printers_json"] if old else "[]", plist)
+                    except Exception:
+                        log.exception("printer monitor failed")
             elif t == "diagnostics":
                 hub.resolve_diagnostics(aid, msg)
             elif t == "job_status":

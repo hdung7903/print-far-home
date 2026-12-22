@@ -392,7 +392,7 @@ def test_purge_sessions_both_fingerprints():
     _set_share_via_db()
     user = auth.make_token("user", "o1")
     adm = auth.make_token("admin")
-    assert auth.principal(user, "print") == {"role": "user", "owner": "o1"}
+    assert auth.principal(user, "print") == {"role": "user", "owner": "o1", "person": None}
     assert auth.principal(user, "admin") is None and auth.principal(adm, "print") is None
     db.set_setting(auth.SHARE_KEY, "scrypt$00$00")  # fingerprint changed behind our back
     auth.purge_sessions()

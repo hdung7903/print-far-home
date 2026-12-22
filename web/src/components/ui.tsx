@@ -103,3 +103,16 @@ export function PageTitle({ children, aside }: { children: ReactNode; aside?: Re
     </div>
   );
 }
+
+export function Switch({ checked, onChange, label, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
+  return (
+    <button
+      type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)}
+      className="group flex h-[44px] w-[52px] shrink-0 items-center justify-center disabled:opacity-45"
+    >
+      <span className={cn("relative h-6 w-10 rounded-full border transition-colors", checked ? "border-ink bg-ink" : "border-line-strong bg-sunken")}>
+        <span className={cn("absolute top-[3px] h-4 w-4 rounded-full transition-all", checked ? "left-[19px] bg-on-ink" : "left-[3px] bg-muted")} />
+      </span>
+    </button>
+  );
+}

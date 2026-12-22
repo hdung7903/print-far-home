@@ -102,3 +102,6 @@ export function dayLabel(ts: number): string {
 export function timeOfDay(ts: number): string {
   return new Date(ts * 1000).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
 }
+
+/** "12 trang" style number formatting with a thousands separator. */
+export const nf = (n: number) => new Intl.NumberFormat("vi-VN").format(n);

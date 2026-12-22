@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { ChevronDown, Minus, Plus, RectangleHorizontal, RectangleVertical } from "lucide-react";
-import type { PrintOptions, Printer, Upload } from "../types";
+import type { Policy, PrintOptions, Printer, Upload } from "../types";
 import { pageImageUrl } from "../api";
 import { PRESETS, RANGE_RE, effectivePages, formatRanges, parseRanges } from "../printopts";
 import { cn } from "../util";
@@ -14,9 +14,10 @@ type Props = {
   printer?: Printer;
   current?: Upload;
   summary: string;
+  policy?: Partial<Policy>;
 };
 
-export default function OptionsSheet({ open, onClose, opts, set, patch, printer, current, summary }: Props) {
+export default function OptionsSheet({ open, onClose, opts, set, patch, printer, current, summary, policy }: Props) {
   const [adv, setAdv] = useState(false);
   const caps = printer?.capabilities;
   const noDuplex = caps?.duplex === false;
@@ -24,6 +25,8 @@ export default function OptionsSheet({ open, onClose, opts, set, patch, printer,
   const media = caps && caps.media.length ? caps.media : ["A4", "A5", "A6", "B5", "Letter", "Legal", "Executive"];
   const trays = caps?.trays ?? [];
   const qualities = caps && caps.quality.length ? caps.quality : (["draft", "normal", "high"] as const);
+  const forceMono = !!policy?.force_monochrome;
+  const maxCopies = Math.min(99, policy?.max_copies ?? 99);
   const rangeBad = !!opts.page_ranges && !RANGE_RE.test(opts.page_ranges);
 
   return (
@@ -43,14 +46,14 @@ export default function OptionsSheet({ open, onClose, opts, set, patch, printer,
           ))}
         </div>
 
-        <Field label="Số bản">
+        <Field label="Số bản" hint={maxCopies < 99 ? `Chủ máy giới hạn tối đa ${maxCopies} bản mỗi lệnh` : undefined}>
           <div className="flex items-center gap-3">
             <div className="flex items-center rounded border border-line-strong">
               <button className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0" aria-label="Giảm số bản" disabled={opts.copies <= 1} onClick={() => set("copies", Math.max(1, opts.copies - 1))}><Minus className="h-4 w-4" aria-hidden strokeWidth={1.75} /></button>
-              <input type="number" inputMode="numeric" min={1} max={99} aria-label="Số bản" value={opts.copies}
+              <input type="number" inputMode="numeric" min={1} max={maxCopies} aria-label="Số bản" value={opts.copies}
                 className="h-[44px] w-14 bg-transparent text-center text-base outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
-                onChange={(e) => set("copies", Math.min(99, Math.max(1, Number(e.target.value) || 1)))} />
-              <button className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0" aria-label="Tăng số bản" disabled={opts.copies >= 99} onClick={() => set("copies", Math.min(99, opts.copies + 1))}><Plus className="h-4 w-4" aria-hidden strokeWidth={1.75} /></button>
+                onChange={(e) => set("copies", Math.min(maxCopies, Math.max(1, Number(e.target.value) || 1)))} />
+              <button className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0" aria-label="Tăng số bản" disabled={opts.copies >= maxCopies} onClick={() => set("copies", Math.min(maxCopies, opts.copies + 1))}><Plus className="h-4 w-4" aria-hidden strokeWidth={1.75} /></button>
             </div>
             <label className={cn("flex min-h-[44px] items-center gap-2 text-sm", opts.copies < 2 && "opacity-50")}>
               <input type="checkbox" className="h-5 w-5 accent-ink" checked={opts.collate} disabled={opts.copies < 2} onChange={(e) => set("collate", e.target.checked)} />
@@ -64,8 +67,8 @@ export default function OptionsSheet({ open, onClose, opts, set, patch, printer,
             options={[{ v: "one-sided", label: "Một mặt" }, { v: "two-sided-long-edge", label: "2 mặt dài" }, { v: "two-sided-short-edge", label: "2 mặt ngắn" }]} />
         </Field>
 
-        <Field label="Màu" hint={noColor ? "Máy in này chỉ in đen trắng" : undefined}>
-          <Seg label="Màu" value={opts.color} onChange={(v) => set("color", v)}
+        <Field label="Màu" hint={forceMono ? "Chủ máy chỉ cho in đen trắng" : noColor ? "Máy in này chỉ in đen trắng" : undefined}>
+          <Seg label="Màu" value={opts.color} onChange={(v) => set("color", v)} disabled={forceMono}
             options={[{ v: "auto", label: "Tự động" }, { v: "monochrome", label: "Đen trắng" },
               { v: "color", label: "Màu", disabled: noColor, title: noColor ? "Máy in không hỗ trợ in màu" : undefined }]} />
         </Field>

@@ -10,6 +10,7 @@ export default defineConfig({
       "/api": { target, changeOrigin: true, ws: true },
       "/agent": { target, changeOrigin: true },
       "^/s/": { target, changeOrigin: true },
+      "^/i/": { target, changeOrigin: true },
     },
   },
   build: { outDir: "dist", sourcemap: false },

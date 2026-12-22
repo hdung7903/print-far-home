@@ -8,6 +8,8 @@ import { Seg } from "./ui";
 
 type Sheet = { front: number[]; back?: number[] };
 
+const sheet0 = (s: Sheet | undefined) => s?.front[0] ?? s?.back?.[0];
+
 /** Paper-accurate preview: real aspect ratio of the media, margins, orientation, n-up and a back side for duplex. */
 export default function PaperPreview({ upload, opts }: { upload: Upload; opts: PrintOptions }) {
   const eff = useMemo(() => effectivePages(opts, upload.pages), [opts, upload.pages]);
@@ -39,13 +41,17 @@ export default function PaperPreview({ upload, opts }: { upload: Upload; opts: P
     if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.5) go(dx < 0 ? 1 : -1);
   };
 
-  const orient = paperOrientation(opts, upload.first_page_orientation);
+  // Real aspect of each rendered page (learned from the image) so mixed-orientation PDFs preview correctly.
+  const [land, setLand] = useState<Record<number, boolean>>({});
+  useEffect(() => { setLand({}); }, [upload.id]);
+  const pageLand = (n: number | undefined) => (n === undefined ? upload.first_page_orientation === "landscape" : land[n] ?? upload.first_page_orientation === "landscape");
+  const lead = sheet0(sheets[idx]);
+  const orient = paperOrientation(opts, pageLand(lead) ? "landscape" : "portrait");
   const [pw, ph] = PAPER_MM[opts.media] ?? PAPER_MM.A4;
   const [w, h] = orient === "portrait" ? [pw, ph] : [ph, pw];
   const ratio = w / h;
   const margin = (PAPER_MARGIN_MM / w) * 100;
   const { cols, rows } = nupGrid(pps, orient);
-  const rotate = orient !== upload.first_page_orientation;
   const sheet = sheets[idx];
   const pages = side === "back" ? sheet?.back ?? [] : sheet?.front ?? [];
   const lo = sheet?.front[0];
@@ -85,11 +91,13 @@ export default function PaperPreview({ upload, opts }: { upload: Upload; opts: P
             <div className="grid h-full w-full" style={{ gridTemplateColumns: `repeat(${cols}, 1fr)`, gridTemplateRows: `repeat(${rows}, 1fr)`, gap: pps > 1 ? "2%" : 0 }}>
               {Array.from({ length: cols * rows }, (_, i) => {
                 const n = pages[i];
+                const rotate = n !== undefined && pageLand(n) !== (orient === "landscape");
                 return (
                   <div key={i} className="relative min-h-0 min-w-0 overflow-hidden" style={{ containerType: "size" }}>
                     {n && (
                       <img
                         src={pageImageUrl(upload.id, n, imgW)} alt={`Trang ${n}`} decoding="async" draggable={false}
+                        onLoad={(e) => { const im = e.currentTarget; const l = im.naturalWidth > im.naturalHeight; setLand((m) => (m[n] === l ? m : { ...m, [n]: l })); }}
                         className={cn("absolute left-1/2 top-1/2 object-contain", pps > 1 && "outline outline-1 outline-line")}
                         style={rotate
                           ? { width: "100cqh", height: "100cqw", transform: "translate(-50%,-50%) rotate(90deg)" }

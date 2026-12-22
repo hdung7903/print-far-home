@@ -1,4 +1,4 @@
-import type { AdminToken, Agent, CreatedToken, PersonalToken, SetupStatus, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
+import type { CreatedInvite, Dashboard, Invite, Person, Policy, TelegramCfg, AdminToken, Agent, CreatedToken, PersonalToken, SetupStatus, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
 
 type UnauthHandler = () => void;
 let onUnauth: UnauthHandler = () => {};
@@ -75,6 +75,24 @@ export const api = {
     request<{ job: Job }>("/api/jobs", json(v)).then((r) => r.job),
   diagnose: (agentId: string) =>
     request<{ report: Report }>(`/api/agents/${encodeURIComponent(agentId)}/diagnose`, { method: "POST" }).then((r) => r.report),
+  pendingJobs: () => request<Job[]>("/api/jobs?status=pending_approval&limit=50"),
+  approveJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}/approve`, { method: "POST" }),
+  rejectJob: (id: string, reason?: string) => request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}/reject`, json({ reason: reason || undefined })),
+  dashboard: () => request<Dashboard>("/api/dashboard"),
+  people: () => request<Person[]>("/api/people"),
+  createPerson: (name: string) => request<Person>("/api/people", json({ name })),
+  patchPerson: (id: string, p: { name?: string; disabled?: boolean; daily_page_limit?: number | null }) =>
+    request<Person>(`/api/people/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(p) }),
+  deletePerson: (id: string) => request<{ ok: boolean }>(`/api/people/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  revokePersonSessions: (id: string) => request<{ ok: boolean; revoked?: number }>(`/api/people/${encodeURIComponent(id)}/sessions/revoke`, { method: "POST" }),
+  invites: () => request<Invite[]>("/api/invites"),
+  createInvite: (v: { name: string; person_id?: string; max_uses: number; expires_hours: number }) => request<CreatedInvite>("/api/invites", json(v)),
+  revokeInvite: (id: string) => request<{ ok: boolean }>(`/api/invites/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  policy: () => request<Policy>("/api/settings/policy"),
+  setPolicy: (p: Policy) => request<Policy>("/api/settings/policy", { method: "PUT", body: JSON.stringify(p) }),
+  telegram: () => request<TelegramCfg>("/api/settings/telegram"),
+  setTelegram: (v: { bot_token?: string; chat_id: string }) => request<TelegramCfg>("/api/settings/telegram", { method: "PUT", body: JSON.stringify(v) }),
+  testTelegram: () => request<{ ok: boolean }>("/api/settings/telegram/test", { method: "POST" }),
   cancelJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 

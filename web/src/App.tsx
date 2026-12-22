@@ -1,24 +1,28 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Printer as PrinterIcon, History, Cpu, LogOut, Settings as SettingsIcon } from "lucide-react";
+import { Printer as PrinterIcon, History, Cpu, LogOut, Settings as SettingsIcon, LayoutDashboard, Users, Ellipsis } from "lucide-react";
 import { api, setUnauthHandler } from "./api";
 import { cn } from "./util";
-import { go, parseHash, type View } from "./route";
+import { go, parseHash, useHashParams, type View } from "./route";
 import Login, { ShareDisabled } from "./pages/Login";
 import PrintPage from "./pages/PrintPage";
 import JobsPage from "./pages/JobsPage";
 import DevicesPage from "./pages/DevicesPage";
 import SettingsPage from "./pages/SettingsPage";
+import DashboardPage from "./pages/DashboardPage";
+import PeoplePage from "./pages/PeoplePage";
 import IphonePage from "./pages/IphonePage";
 import SetupWizard from "./pages/SetupWizard";
 import Wordmark from "./components/Wordmark";
-import { Spinner } from "./components/ui";
+import { Sheet, Spinner } from "./components/ui";
 import type { Role } from "./types";
 
 type NavItem = { id: View; label: string; icon: typeof PrinterIcon };
 const NAV_ADMIN: NavItem[] = [
+  { id: "dashboard", label: "Tổng quan", icon: LayoutDashboard },
   { id: "print", label: "In", icon: PrinterIcon },
   { id: "jobs", label: "Lịch sử", icon: History },
+  { id: "people", label: "Người dùng", icon: Users },
   { id: "devices", label: "Thiết bị", icon: Cpu },
   { id: "settings", label: "Cài đặt", icon: SettingsIcon },
 ];
@@ -29,7 +33,7 @@ const NAV_USER: NavItem[] = [
 
 function viewFromHash(role: Role | null): View {
   const v = parseHash().view;
-  if (!v) return "print";
+  if (!v) return role === "admin" ? "dashboard" : "print";
   if (v === "print" || v === "jobs" || v === "iphone") return v;
   return role === "admin" ? v : "print";
 }
@@ -45,6 +49,10 @@ export default function App() {
   const me = useQuery({ queryKey: ["me"], queryFn: api.me, enabled: !!role });
   const setup = useQuery({ queryKey: ["setup"], queryFn: api.setupStatus, enabled: role === "admin", retry: false });
   const [skipSetup, setSkipSetup] = useState(() => sessionStorage.getItem("pfh.setup.skip") === "1");
+  const hashParams = useHashParams();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const dash = useQuery({ queryKey: ["dashboard"], queryFn: api.dashboard, enabled: role === "admin", refetchInterval: 10000, retry: false });
+  const pendingCount = dash.data?.pending_approval ?? 0;
   const [view, setViewState] = useState<View>(() => viewFromHash(role));
 
   useEffect(() => {
@@ -88,8 +96,9 @@ export default function App() {
   }
   const isAdminChannel = who.data.channel === "admin";
   if (!role) {
-    if (!isAdminChannel && !who.data.share_enabled) return <ShareDisabled />;
-    return <Login admin={isAdminChannel} onDone={() => qc.invalidateQueries({ queryKey: ["whoami"] })} />;
+    const inviteInvalid = hashParams.get("invite") === "invalid";
+    if (!isAdminChannel && !who.data.share_enabled) return <ShareDisabled inviteInvalid={inviteInvalid} />;
+    return <Login admin={isAdminChannel} inviteInvalid={inviteInvalid} onDone={() => qc.invalidateQueries({ queryKey: ["whoami"] })} />;
   }
   if (me.isLoading || !me.data) {
     return <Centered><Spinner className="h-6 w-6 text-muted" /></Centered>;
@@ -107,22 +116,30 @@ export default function App() {
   }
 
   const NAV = isAdmin ? NAV_ADMIN : NAV_USER;
-  const cur: View = view === "iphone" || NAV.some((n) => n.id === view) ? view : "print";
+  const cur: View = view === "iphone" || NAV.some((n) => n.id === view) ? view : isAdmin ? "dashboard" : "print";
+  const home: View = isAdmin ? "dashboard" : "print";
+  const MOBILE_MAIN = NAV.length > 2 ? NAV.slice(0, 3) : NAV;
+  const MORE = NAV.length > 2 ? NAV.slice(3) : [];
+  const moreActive = MORE.some((n) => n.id === cur);
+  const badge = (id: View) => (id === "dashboard" && pendingCount > 0 ? (
+    <span className="absolute right-[calc(50%-26px)] top-1 min-w-[18px] rounded-full bg-ink px-1 text-center text-[11px] font-semibold leading-[18px] text-on-ink" aria-label={`${pendingCount} lệnh chờ duyệt`}>{pendingCount}</span>
+  ) : null);
 
   return (
     <div className="min-h-[100dvh] md:pl-rail">
       <aside className="fixed inset-y-0 left-0 z-20 hidden w-rail flex-col items-center border-r border-line bg-paper py-4 md:flex">
-        <a href="#/print" aria-label="Print Far Home" className="mb-6 flex h-10 w-10 items-center justify-center rounded bg-ink text-on-ink">
+        <a href={`#/${home}`} aria-label="Print Far Home" className="mb-6 flex h-10 w-10 items-center justify-center rounded bg-ink text-on-ink">
           <PrinterIcon className="h-5 w-5" aria-hidden strokeWidth={1.75} />
         </a>
         <nav aria-label="Điều hướng chính" className="flex flex-1 flex-col gap-1">
           {NAV.map((n) => (
             <button
               key={n.id} onClick={() => go(n.id)} aria-current={cur === n.id ? "page" : undefined}
-              className={cn("flex w-[64px] flex-col items-center gap-1 rounded py-2 text-xs font-medium", cur === n.id ? "bg-sunken text-ink" : "text-muted hover:bg-sunken hover:text-ink")}
+              className={cn("relative flex w-[64px] flex-col items-center gap-1 rounded py-2 text-xs font-medium", cur === n.id ? "bg-sunken text-ink" : "text-muted hover:bg-sunken hover:text-ink")}
             >
               <n.icon className="h-5 w-5" aria-hidden strokeWidth={1.75} />
               {n.label}
+              {badge(n.id)}
             </button>
           ))}
         </nav>
@@ -136,6 +153,7 @@ export default function App() {
         <div className="flex items-center gap-2">
           <Wordmark />
           {isAdmin && <span className="badge tone-mute">Quản trị</span>}
+          {!isAdmin && me.data.person && <span className="text-sm text-muted">{me.data.person.name}</span>}
         </div>
         <button onClick={logout} className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0 text-muted" aria-label="Đăng xuất">
           <LogOut className="h-5 w-5" aria-hidden strokeWidth={1.75} />
@@ -150,6 +168,8 @@ export default function App() {
       )}
 
       <main className="p-4 pb-[calc(var(--nav-h)+var(--safe-bottom)+1rem)] md:p-8 md:pb-8">
+        {isAdmin && cur === "dashboard" && <DashboardPage />}
+        {isAdmin && cur === "people" && <PeoplePage />}
         {cur === "print" && <PrintPage me={me.data} />}
         {cur === "jobs" && <JobsPage role={role} />}
         {cur === "iphone" && <IphonePage me={me.data} />}
@@ -159,9 +179,9 @@ export default function App() {
 
       <nav
         aria-label="Điều hướng chính"
-        className={cn("fixed inset-x-0 bottom-0 z-20 grid border-t border-line bg-surface pb-safe md:hidden", NAV.length === 4 ? "grid-cols-4" : "grid-cols-2")}
+        className={cn("fixed inset-x-0 bottom-0 z-20 grid border-t border-line bg-surface pb-safe md:hidden", MORE.length ? "grid-cols-4" : "grid-cols-2")}
       >
-        {NAV.map((n) => (
+        {MOBILE_MAIN.map((n) => (
           <button
             key={n.id} onClick={() => go(n.id)} aria-current={cur === n.id ? "page" : undefined}
             className={cn("relative flex h-nav flex-col items-center justify-center gap-0.5 text-xs font-medium", cur === n.id ? "text-ink" : "text-muted")}
@@ -169,9 +189,34 @@ export default function App() {
             {cur === n.id && <span className="absolute inset-x-6 top-0 h-0.5 bg-ink" aria-hidden />}
             <n.icon className="h-5 w-5" aria-hidden strokeWidth={1.75} />
             {n.label}
+            {badge(n.id)}
           </button>
         ))}
+        {MORE.length > 0 && (
+          <button
+            onClick={() => setMoreOpen(true)} aria-haspopup="dialog"
+            className={cn("relative flex h-nav flex-col items-center justify-center gap-0.5 text-xs font-medium", moreActive ? "text-ink" : "text-muted")}
+          >
+            {moreActive && <span className="absolute inset-x-6 top-0 h-0.5 bg-ink" aria-hidden />}
+            <Ellipsis className="h-5 w-5" aria-hidden strokeWidth={1.75} />
+            Thêm
+          </button>
+        )}
       </nav>
+
+      <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} title="Thêm">
+        <ul className="-my-2 divide-y divide-line">
+          {MORE.map((n) => (
+            <li key={n.id}>
+              <button className="flex min-h-[52px] w-full items-center gap-3 text-left" aria-current={cur === n.id ? "page" : undefined}
+                onClick={() => { setMoreOpen(false); go(n.id); }}>
+                <n.icon className="h-5 w-5 text-muted" aria-hidden strokeWidth={1.75} />
+                <span className={cn(cur === n.id && "font-semibold")}>{n.label}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </Sheet>
     </div>
   );
 }

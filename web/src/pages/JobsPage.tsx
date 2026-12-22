@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { RotateCcw } from "lucide-react";
 import { api } from "../api";
 import { NO_CANCEL, TERMINAL } from "../components/Badges";
+import { ApprovalActions } from "../components/Approval";
 import { Empty, PageTitle, Spinner } from "../components/ui";
 import { cn, dayKey, dayLabel, formatSize, timeOfDay } from "../util";
 import { optionChips } from "../printopts";
@@ -11,6 +12,7 @@ import { reprintFor, rememberJob } from "../reprint";
 import type { Job, JobStatus, Role } from "../types";
 
 const STATUS: Record<JobStatus, { label: string; cls: string }> = {
+  pending_approval: { label: "Chờ chủ máy duyệt", cls: "text-warn" },
   queued: { label: "Đang chờ máy", cls: "text-warn" },
   sent: { label: "Đã gửi", cls: "text-muted" },
   downloading: { label: "Đang tải", cls: "text-muted" },
@@ -77,10 +79,14 @@ export default function JobsPage({ role }: { role: Role }) {
                         <time dateTime={new Date(j.created_at * 1000).toISOString()}>{timeOfDay(j.created_at)}</time>
                         {" · "}{j.printer_id}
                         {j.kind === "file" && <> · {j.pages ? `${j.pages} trang` : formatSize(j.size)}{(j.options.copies ?? 1) > 1 && ` × ${j.options.copies} bản`}</>}
-                        {role === "admin" && j.mine && " · của tôi"}
+                        {role === "admin" && j.person_name && ` · ${j.person_name}`}
+                        {role === "admin" && !j.person_name && j.mine && " · của tôi"}
                       </div>
                       {chips.length > 0 && <div className="mt-0.5 text-xs text-muted">{chips.join(" · ")}</div>}
-                      {j.message && <p className={cn("mt-0.5 text-xs", j.status === "failed" ? "text-err" : "text-muted")}>{j.message}</p>}
+                      {j.status === "pending_approval" && role !== "admin" && <p className="mt-0.5 text-xs text-muted">Lệnh sẽ được in sau khi chủ máy duyệt. Bạn có thể hủy nếu không cần nữa.</p>}
+                      {j.status === "canceled" && j.reject_reason && <p className="mt-0.5 text-xs text-err">Chủ máy từ chối: {j.reject_reason}</p>}
+                      {j.message && !(j.status === "canceled" && j.reject_reason) && <p className={cn("mt-0.5 text-xs", j.status === "failed" ? "text-err" : "text-muted")}>{j.message}</p>}
+                      {j.status === "pending_approval" && role === "admin" && <ApprovalActions job={j} />}
                     </div>
                     {canAgain && (
                       <button className="btn-ghost btn-sm shrink-0" onClick={() => again.mutate(j)} disabled={again.isPending} aria-label={`In lại ${j.filename}`}>

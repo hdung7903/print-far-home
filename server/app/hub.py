@@ -8,7 +8,7 @@ import uuid
 
 from fastapi import WebSocket
 
-from . import db, pdfprep
+from . import db, notify, pdfprep
 
 log = logging.getLogger("pfh.hub")
 
@@ -16,6 +16,7 @@ conns: dict[str, WebSocket] = {}
 
 ACTIVE_TIMEOUT = 2 * 3600
 QUEUED_TIMEOUT = 24 * 3600
+PENDING_TIMEOUT = 24 * 3600
 
 
 DIAGNOSE_TIMEOUT = 60.0
@@ -81,6 +82,10 @@ RANK = {"queued": 0, "sent": 1, "downloading": 2, "printing": 3}
 
 def _sources(status: str) -> tuple[str, ...]:
     """Statuses a job may legally move FROM to reach `status` (never out of a terminal state)."""
+    if status == "queued":
+        return (db.PENDING,)  # approval; also the only way out of pending_approval besides cancel
+    if status == "canceled":
+        return ("queued", "sent", "downloading", "printing", "canceling", db.PENDING)
     if status in db.TERMINAL:
         return ("queued", "sent", "downloading", "printing", "canceling")
     if status == "canceling":
@@ -108,6 +113,24 @@ def set_status(job_id: str, status: str, message: str = "", expected_updated_at:
         args.append(expected_updated_at)
     n = db.x(sql, tuple(args))
     if status in db.TERMINAL:
+        remove_file(job_id)
+    if n > 0 and status == "failed":
+        _notify_failed(job_id, message)
+    return n > 0
+
+
+def _notify_failed(job_id: str, message: str) -> None:
+    r = db.q1("SELECT filename, person_name, agent_name FROM jobs WHERE id=?", (job_id,))
+    if r:
+        notify.emit("job_failed", job_id, f"Print Far Home: in lỗi \"{r['filename']}\" ({r['person_name'] or 'Khách'}, "
+                                           f"{r['agent_name']}): {message or 'không rõ lý do'}"[:500], "/#/jobs")
+
+
+def reject(job_id: str, reason: str = "") -> bool:
+    """pending_approval -> canceled (admin rejected)."""
+    n = db.x("UPDATE jobs SET status='canceled', message=?, reject_reason=?, updated_at=? WHERE id=? AND status=?",
+             ("Bị từ chối" + (f": {reason}" if reason else ""), reason, time.time(), job_id, db.PENDING))
+    if n:
         remove_file(job_id)
     return n > 0
 
@@ -179,7 +202,7 @@ async def cancel_job(job_id: str) -> None:
     r = db.q1("SELECT * FROM jobs WHERE id=?", (job_id,))
     if not r or r["status"] in db.TERMINAL:
         return
-    if r["status"] == "queued" and set_status(job_id, "canceled", "Đã hủy"):
+    if r["status"] in ("queued", db.PENDING) and set_status(job_id, "canceled", "Đã hủy"):
         return
     # already handed to the agent (or raced into that state): ask the agent to stop, finish on its reply
     set_status(job_id, "canceling", "Đang hủy")
@@ -192,15 +215,19 @@ def sweep_timeouts(now: float | None = None) -> int:
     seen = {r["id"]: r["last_seen"] or 0 for r in db.q("SELECT id, last_seen FROM agents")}
     n = 0
     for r in db.q("SELECT id, agent_id, status, updated_at FROM jobs "
-                  "WHERE status IN ('queued','sent','downloading','printing','canceling')"):
+                  "WHERE status IN ('queued','sent','downloading','printing','canceling','pending_approval')"):
         age = now - r["updated_at"]
         ls = seen.get(r["agent_id"], 0)
         # Grace for an agent that hasn't reconnected since this hub started (it may just have been down with us):
         # based on the agent's last_seen (offline longer than AGENT_GRACE is genuinely gone) and hard-capped at
         # STARTUP_GRACE after hub start, after which every agent is swept normally.
-        if r["status"] != "queued" and ls < STARTED_AT and now < min(STARTED_AT + STARTUP_GRACE, ls + AGENT_GRACE):
+        if r["status"] not in ("queued", db.PENDING) and ls < STARTED_AT and now < min(STARTED_AT + STARTUP_GRACE, ls + AGENT_GRACE):
             continue
-        if r["status"] == "queued" and age > QUEUED_TIMEOUT:
+        if r["status"] == db.PENDING:
+            if age <= PENDING_TIMEOUT:
+                continue
+            ok = set_status(r["id"], "canceled", "Không được duyệt kịp", r["updated_at"])
+        elif r["status"] == "queued" and age > QUEUED_TIMEOUT:
             ok = set_status(r["id"], "failed", "Máy tính chưa bật lại trong 24 giờ", r["updated_at"])
         elif r["status"] == "canceling" and age > ACTIVE_TIMEOUT:
             ok = set_status(r["id"], "canceled", "Đã hủy (agent không phản hồi)", r["updated_at"])

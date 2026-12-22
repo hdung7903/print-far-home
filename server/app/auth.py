@@ -19,7 +19,8 @@ SHARE_KEY = "share_password"
 ADMIN_OWNER = "admin"
 NOT_FOUND = "Không tìm thấy"
 # Endpoints only an admin may use; on the print channel they do not exist (404).
-ADMIN_ONLY = re.compile(r"^/api/(agents(/|$)|printers/test$|setup(/|$)|settings(/|$))")
+ADMIN_ONLY = re.compile(r"^/api/(agents(/|$)|printers/test$|setup(/|$)|settings(/|$)|people(/|$)|invites(/|$)|dashboard$"
+                        r"|jobs/[^/]+/(approve|reject)$)")
 
 
 def cookie_name(channel: str) -> str:
@@ -50,24 +51,33 @@ def _fp(role: str) -> str | None:
 
 
 def make_token(role: str = "admin", owner: str = ADMIN_OWNER) -> str:
-    """Opaque random session id; only its sha256 is stored server-side (revocable on logout)."""
+    """Opaque random session id; only its sha256 is stored server-side (revocable on logout).
+    Owners of the form p:<id> are named people: their sessions do not depend on the share password."""
     token = secrets.token_urlsafe(32)
-    db.x("INSERT INTO sessions(token_sha256, pw_fp, expires, role, owner) VALUES(?,?,?,?,?)",
-         (db.sha(token), _fp(role) or "", time.time() + config.SESSION_HOURS * 3600, role, owner))
+    pid = owner[2:] if role == "user" and owner.startswith("p:") else None
+    db.x("INSERT INTO sessions(token_sha256, pw_fp, expires, role, owner, person_id) VALUES(?,?,?,?,?,?)",
+         (db.sha(token), "person" if pid else (_fp(role) or ""), time.time() + config.SESSION_HOURS * 3600, role, owner, pid))
     return token
 
 
 def principal(token: str | None, channel: str) -> dict | None:
-    """{"role", "owner"} if the token is a live session of the role this channel accepts."""
+    """{"role", "owner", "person"} if the token is a live session of the role this channel accepts."""
     if not token or len(token) > 200:
         return None
-    row = db.q1("SELECT pw_fp, expires, role, owner FROM sessions WHERE token_sha256=?", (db.sha(token),))
+    row = db.q1("SELECT pw_fp, expires, role, owner, person_id FROM sessions WHERE token_sha256=?", (db.sha(token),))
     if not row or row["role"] != role_for(channel) or row["expires"] <= time.time():
         return None
+    if row["person_id"]:
+        who = db.q1("SELECT id, name, disabled, last_seen FROM people WHERE id=?", (row["person_id"],))
+        if not who or who["disabled"] or row["owner"] != f"p:{who['id']}":
+            return None
+        if who["last_seen"] is None or time.time() - who["last_seen"] > 60:
+            db.x("UPDATE people SET last_seen=? WHERE id=?", (time.time(), who["id"]))
+        return {"role": "user", "owner": row["owner"], "person": {"id": who["id"], "name": who["name"]}}
     fp = _fp(row["role"])
     if fp is None or not hmac.compare_digest(row["pw_fp"], fp):
         return None
-    return {"role": row["role"], "owner": row["owner"]}
+    return {"role": row["role"], "owner": row["owner"], "person": None}
 
 
 def token_valid(token: str | None, channel: str = "admin") -> bool:
@@ -79,10 +89,12 @@ def revoke(token: str | None) -> None:
         db.x("DELETE FROM sessions WHERE token_sha256=?", (db.sha(token),))
 
 
-def revoke_users() -> int:
-    """Delete every user session and every role=user personal token."""
-    devicetokens.revoke_users()
-    return db.x("DELETE FROM sessions WHERE role='user'")
+def revoke_users(include_people: bool = False) -> int:
+    """Delete guest (share-password) user sessions and personal tokens; named people only when include_people."""
+    devicetokens.revoke_users(include_people)
+    if include_people:
+        return db.x("DELETE FROM sessions WHERE role='user'")
+    return db.x("DELETE FROM sessions WHERE role='user' AND person_id IS NULL")
 
 
 def user_session_count() -> int:
@@ -97,7 +109,8 @@ def purge_sessions() -> None:
     if sfp is None:
         revoke_users()
     else:
-        db.x("DELETE FROM sessions WHERE role='user' AND pw_fp != ?", (sfp,))
+        db.x("DELETE FROM sessions WHERE role='user' AND person_id IS NULL AND pw_fp != ?", (sfp,))
+    db.x("DELETE FROM sessions WHERE person_id IS NOT NULL AND person_id NOT IN (SELECT id FROM people WHERE disabled=0)")
 
 
 def current(request: Request) -> dict | None:

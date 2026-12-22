@@ -17,10 +17,10 @@ RATE_WINDOW = 60.0
 
 
 def create(role: str, created_by: str, label: str) -> tuple[str, str]:
-    """(id, plaintext token). Owner is fixed: tok:<id> for users, 'admin' for admins."""
+    """(id, plaintext token). Owner is fixed: p:<id> for a named person's tokens, tok:<id> for guests, 'admin' for admins."""
     tid = uuid.uuid4().hex[:12]
     token = PREFIX + secrets.token_urlsafe(32)
-    owner = "admin" if role == "admin" else f"tok:{tid}"
+    owner = "admin" if role == "admin" else (created_by if created_by.startswith("p:") else f"tok:{tid}")
     db.x("INSERT INTO device_tokens(id,token_sha256,owner,role,label,created_at,created_by_owner) VALUES(?,?,?,?,?,?,?)",
          (tid, db.sha(token), owner, role, label, time.time(), created_by))
     return tid, token
@@ -39,6 +39,10 @@ def lookup(token: str | None, role: str, touch: bool = False) -> dict | None:
         return None
     if touch:
         db.x("UPDATE device_tokens SET last_used_at=? WHERE id=?", (time.time(), r["id"]))
+    if r["owner"].startswith("p:"):
+        who = db.q1("SELECT disabled FROM people WHERE id=?", (r["owner"][2:],))
+        if not who or who["disabled"]:
+            return None
     return {"id": r["id"], "owner": r["owner"], "role": r["role"]}
 
 
@@ -61,13 +65,15 @@ def delete(tid: str, role: str | None = None, created_by: str | None = None) -> 
     if not r:
         return False
     db.x("DELETE FROM device_tokens WHERE id=?", (tid,))
-    if r["owner"] != "admin":
+    if r["owner"].startswith("tok:"):
         db.x("DELETE FROM sessions WHERE owner=?", (r["owner"],))  # sessions opened through this token's handoffs
     return True
 
 
-def revoke_users() -> int:
-    return db.x("DELETE FROM device_tokens WHERE role='user'")
+def revoke_users(include_people: bool = False) -> int:
+    if include_people:
+        return db.x("DELETE FROM device_tokens WHERE role='user'")
+    return db.x("DELETE FROM device_tokens WHERE role='user' AND owner NOT LIKE 'p:%'")
 
 
 # ---- handoffs (in memory, single use)

@@ -31,9 +31,17 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS device_tokens (
   id TEXT PRIMARY KEY, token_sha256 TEXT NOT NULL UNIQUE, owner TEXT NOT NULL, role TEXT NOT NULL,
   label TEXT NOT NULL, created_at REAL NOT NULL, last_used_at REAL, created_by_owner TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS people (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at REAL NOT NULL, disabled INTEGER NOT NULL DEFAULT 0,
+  daily_page_limit INTEGER, last_seen REAL);
+CREATE TABLE IF NOT EXISTS invites (
+  id TEXT PRIMARY KEY, token_sha256 TEXT NOT NULL UNIQUE, person_id TEXT, name TEXT NOT NULL,
+  max_uses INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, expires_at REAL, created_at REAL NOT NULL,
+  revoked INTEGER NOT NULL DEFAULT 0);
 """
 
 TERMINAL = ("completed", "failed", "canceled")
+PENDING = "pending_approval"
 
 
 def sha(token: str) -> str:
@@ -57,9 +65,17 @@ def init() -> None:
                                 ("jobs", "owner", "TEXT NOT NULL DEFAULT ''"),
                                 ("uploads", "owner", "TEXT NOT NULL DEFAULT ''"),
                                 ("sessions", "role", "TEXT NOT NULL DEFAULT 'admin'"),
-                                ("sessions", "owner", "TEXT NOT NULL DEFAULT ''")):
+                                ("sessions", "owner", "TEXT NOT NULL DEFAULT ''"),
+                                ("sessions", "person_id", "TEXT"),
+                                ("jobs", "person_name", "TEXT NOT NULL DEFAULT ''"),
+                                ("jobs", "pages_estimate", "INTEGER NOT NULL DEFAULT 0"),
+                                ("jobs", "reject_reason", "TEXT NOT NULL DEFAULT ''")):
             if col not in {r["name"] for r in _conn.execute(f"PRAGMA table_info({table})")}:
                 _conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+        _conn.execute("UPDATE jobs SET person_name='Quản trị' WHERE person_name='' AND owner='admin'")
+        _conn.execute("UPDATE jobs SET person_name='Khách' WHERE person_name='' AND owner NOT IN ('admin','') AND owner NOT LIKE 'p:%'")
+        _conn.execute("UPDATE jobs SET pages_estimate=pages WHERE pages_estimate=0")
+        _conn.execute("CREATE INDEX IF NOT EXISTS jobs_owner ON jobs(owner, created_at)")
 
 
 def q(sql: str, args: tuple = ()) -> list[sqlite3.Row]:
@@ -114,7 +130,8 @@ def job_dict(r) -> dict:
             "agent_id": r["agent_id"], "agent_name": r["agent_name"], "printer_id": r["printer_id"],
             "options": json.loads(r["options_json"]), "status": r["status"], "message": r["message"],
             "created_at": r["created_at"], "updated_at": r["updated_at"],
-            "pages": r["pages"]}
+            "pages": r["pages"], "person_name": r["person_name"], "pages_estimate": r["pages_estimate"],
+            "reject_reason": r["reject_reason"]}
 
 
 def upload_dict(r) -> dict:

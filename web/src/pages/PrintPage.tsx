@@ -11,7 +11,7 @@ import JobStatusView from "../components/JobStatusView";
 import PrinterSheet, { pkey } from "../components/PrinterSheet";
 import { TONE_DOT, printerStatus } from "../components/Badges";
 import { Spinner } from "../components/ui";
-import { DEFAULT_OPTS, RANGE_RE, clampToCaps, effectivePages, smartDefaults, summaryLine } from "../printopts";
+import { DEFAULT_OPTS, RANGE_RE, applyPolicy, clampToCaps, effectivePages, inAllowedHours, pageEstimate, smartDefaults, summaryLine } from "../printopts";
 import { clearHashParams, go, parseHash } from "../route";
 import { rememberJob } from "../reprint";
 import { takeShared } from "../shareInbox";
@@ -42,6 +42,8 @@ function isEditable(t: EventTarget | null): boolean {
 export default function PrintPage({ me }: { me: Me }) {
   const qc = useQueryClient();
   const isAdmin = me.role === "admin";
+  const policy = isAdmin ? undefined : me.policy;
+  const limit = me.limits?.daily_page_limit ?? null;
   const printers = useQuery({ queryKey: ["printers"], queryFn: api.printers, refetchInterval: 5000 });
   const stored = useRef(loadOpts());
   const touched = useRef(!!stored.current);
@@ -55,6 +57,7 @@ export default function PrintPage({ me }: { me: Me }) {
   const [printerOpen, setPrinterOpen] = useState(false);
   const [linkValue, setLinkValue] = useState("");
   const [linkBusy, setLinkBusy] = useState(false);
+  const [welcome, setWelcome] = useState(false);
   const [linkError, setLinkError] = useState("");
   const uid = useRef(0);
 
@@ -74,10 +77,12 @@ export default function PrintPage({ me }: { me: Me }) {
   useEffect(() => {
     if (!selected) return;
     setOpts((o) => {
-      const n = touched.current ? clampToCaps(o, selected.capabilities) : smartDefaults(selected.capabilities);
+      const base = smartDefaults(selected.capabilities);
+      if (policy?.default_duplex && selected.capabilities.duplex !== false) base.duplex = policy.default_duplex;
+      const n = touched.current ? clampToCaps(o, selected.capabilities) : base;
       return JSON.stringify(n) === JSON.stringify(o) ? o : n;
     });
-  }, [selected]);
+  }, [selected, policy?.default_duplex]);
 
   const exts = useMemo(() => me.extensions.map((e) => e.toLowerCase()), [me.extensions]);
   const maxBytes = me.max_upload_mb * 1024 * 1024;
@@ -149,6 +154,7 @@ export default function PrintPage({ me }: { me: Me }) {
     const consume = () => {
       const { view, params } = parseHash();
       if (view !== "print" || ![...params.keys()].length) return;
+      if (params.get("welcome")) setWelcome(true);
       const shared = params.get("shared"), upId = params.get("upload"), err = params.get("share_error");
       clearHashParams("print");
       if (err) toast.error(err === "expired" ? "Liên kết chia sẻ đã hết hạn. Hãy chia sẻ lại file từ ứng dụng." : "Không nhận được file chia sẻ");
@@ -177,7 +183,7 @@ export default function PrintPage({ me }: { me: Me }) {
   };
 
   const current = items.find((i) => i.uid === selUid && i.state === "ready") ?? items.find((i) => i.state === "ready");
-  const view: PrintOptions = { ...opts, page_ranges: current?.ranges ?? "" };
+  const view: PrintOptions = applyPolicy({ ...opts, page_ranges: current?.ranges ?? "" }, policy);
 
   const setOpt = <K extends keyof PrintOptions>(k: K, v: PrintOptions[K]) => {
     touched.current = true;
@@ -199,15 +205,23 @@ export default function PrintPage({ me }: { me: Me }) {
 
   const ready = items.filter((i) => i.state === "ready" && i.upload);
   const uploading = items.some((i) => i.state === "uploading");
-  const summary = ready.length
-    ? summaryLine(ready.map((i) => effectivePages({ ...opts, page_ranges: i.ranges }, i.upload!.pages).length), opts, selected?.capabilities)
-    : "";
+  const eff = applyPolicy(opts, policy);
+  const pagesPerDoc = ready.map((i) => effectivePages({ ...eff, page_ranges: i.ranges }, i.upload!.pages).length);
+  const summary = ready.length ? summaryLine(pagesPerDoc, eff, selected?.capabilities) : "";
+  const estimate = ready.length ? pageEstimate(pagesPerDoc, eff) : 0;
+  const remaining = limit === null ? null : Math.max(0, limit - (me.limits?.pages_today ?? 0));
+  const overQuota = remaining !== null && estimate > remaining;
+  const overJob = !!policy?.max_pages_per_job && pagesPerDoc.some((n) => Math.ceil(n / eff.pages_per_sheet) * eff.copies > policy.max_pages_per_job!);
+  const needsApproval = !!policy?.approval_over_pages && !overJob && pagesPerDoc.some((n) => Math.ceil(n / eff.pages_per_sheet) * eff.copies > policy.approval_over_pages!);
+  const outsideHours = !inAllowedHours(policy?.allowed_hours);
+  const blocked = overQuota || overJob || outsideHours;
+  const hoursText = policy?.allowed_hours ? `${policy.allowed_hours.start}–${policy.allowed_hours.end}` : "";
 
   const submit = async () => {
-    if (!selected || !ready.length) return;
+    if (!selected || !ready.length || blocked) return;
     const bad = ready.find((i) => i.ranges && !RANGE_RE.test(i.ranges));
     if (bad) { toast.error(`"${bad.name}": trang in không hợp lệ. Ví dụ: 1-3,5`); return; }
-    const empty = ready.find((i) => effectivePages({ ...opts, page_ranges: i.ranges }, i.upload!.pages).length === 0);
+    const empty = ready.find((i) => effectivePages({ ...eff, page_ranges: i.ranges }, i.upload!.pages).length === 0);
     if (empty) { toast.error(`"${empty.name}": không có trang nào để in. Kiểm tra mục Trang cần in`); return; }
     localStorage.setItem(LS_OPTS, JSON.stringify({ ...opts, page_ranges: "" }));
     localStorage.setItem(LS_PRINTER, sel);
@@ -215,7 +229,7 @@ export default function PrintPage({ me }: { me: Me }) {
     const created: { id: string; name: string }[] = [];
     for (const it of ready) {
       try {
-        const o = { ...opts, page_ranges: it.ranges.trim() };
+        const o = { ...eff, page_ranges: it.ranges.trim() };
         const job = await api.createJob({ upload_id: it.upload!.id, agent_id: selected.agent_id, printer_id: selected.id, options: o });
         rememberJob(job.id, { upload_id: it.upload!.id, agent_id: selected.agent_id, printer_id: selected.id, options: o, expires_at: it.upload!.expires_at });
         created.push({ id: job.id, name: it.name });
@@ -226,6 +240,7 @@ export default function PrintPage({ me }: { me: Me }) {
     }
     setBusy(false);
     qc.invalidateQueries({ queryKey: ["jobs"] });
+    qc.invalidateQueries({ queryKey: ["me"] });
     if (created.length) setSent(created);
   };
 
@@ -238,6 +253,24 @@ export default function PrintPage({ me }: { me: Me }) {
 
   return (
     <div className={cn("mx-auto w-full max-w-3xl", hasItems && "pb-[200px] md:pb-32")}>
+      {welcome && (
+        <div role="status" className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-line bg-surface p-4">
+          <div>
+            <p className="font-medium">Chào {me.person?.name ?? "bạn"}, bạn đã vào được rồi.</p>
+            <p className="mt-0.5 text-sm text-muted">Chọn file hoặc dán link bên dưới để in. Lần sau chỉ cần mở lại link này trên máy của bạn.</p>
+          </div>
+          <button className="btn-quiet !min-h-[44px] !min-w-[44px] shrink-0 !px-0 text-muted" onClick={() => setWelcome(false)} aria-label="Đóng lời chào">
+            <X className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} />
+          </button>
+        </div>
+      )}
+      {!hasItems && limit !== null && (
+        <p className="mb-3 text-sm text-muted">Hôm nay bạn còn <strong className="font-semibold text-ink">{remaining}</strong> trên {limit} trang.</p>
+      )}
+      {!hasItems && outsideHours && (
+        <p role="status" className="mb-3 rounded bg-warn-soft p-3 text-sm text-warn">Ngoài giờ cho phép in ({hoursText}). Hãy quay lại trong khung giờ này.</p>
+      )}
+
       {!hasItems && (
         <IntakeZone
         onFiles={addFiles} onLink={importLink} maxMb={me.max_upload_mb} exts={exts} officeSupported={me.office_supported}
@@ -255,8 +288,8 @@ export default function PrintPage({ me }: { me: Me }) {
               const active = current?.uid === it.uid;
               return (
                 <li key={it.uid} className={cn("flex items-center gap-3 px-3 py-2", active && items.length > 1 && "bg-sunken")}>
-                  <button type="button" className="h-[44px] w-8 shrink-0 overflow-hidden rounded-sm border border-line bg-white" disabled={it.state !== "ready"} onClick={() => setSelUid(it.uid)} aria-label={`Xem trước ${it.name}`}>
-                    {it.upload && <img src={pageImageUrl(it.upload.id, 1, 120)} alt="" className="h-full w-full object-cover object-top" loading="lazy" />}
+                  <button type="button" className="flex h-[44px] w-[44px] shrink-0 items-center justify-center" disabled={it.state !== "ready"} onClick={() => setSelUid(it.uid)} aria-label={`Xem trước ${it.name}`}>
+                    {it.upload && <img src={pageImageUrl(it.upload.id, 1, 120)} alt="" className="max-h-full max-w-full rounded-sm border border-line bg-white object-contain" loading="lazy" />}
                   </button>
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-medium" title={it.name}>{it.name}</div>
@@ -309,6 +342,15 @@ export default function PrintPage({ me }: { me: Me }) {
       {hasItems && (
         <div className="fixed inset-x-0 bottom-[calc(var(--nav-h)+var(--safe-bottom))] z-30 border-t border-line bg-surface md:bottom-0 md:left-rail">
           <div className="mx-auto max-w-3xl px-4 pb-3 pt-2 md:pb-4">
+            {(blocked || needsApproval || remaining !== null) && (
+              <p role="status" className={cn("mb-1 text-xs", blocked ? "text-err" : needsApproval ? "text-warn" : "text-muted")}>
+                {overQuota ? `Vượt hạn mức hôm nay: cần ${estimate} trang, còn ${remaining}.`
+                  : overJob ? `Quá số trang tối đa cho một lệnh (${policy!.max_pages_per_job} trang).`
+                  : outsideHours ? `Ngoài giờ cho phép in (${hoursText}).`
+                  : needsApproval ? "Lệnh này lớn nên cần chủ máy duyệt trước khi in."
+                  : `Hôm nay bạn còn ${remaining} trên ${limit} trang (lệnh này dùng ${estimate}).`}
+              </p>
+            )}
             <p className="mb-2 min-h-[20px] truncate text-sm" aria-live="polite">
               {uploading ? <span className="text-muted">Đang chuẩn bị file...</span> : summary ? <span className="font-medium">{summary}</span> : <span className="text-muted">Chưa có file nào sẵn sàng</span>}
             </p>
@@ -324,7 +366,7 @@ export default function PrintPage({ me }: { me: Me }) {
                 <SlidersHorizontal className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} />
                 <span className="max-[400px]:hidden">Tùy chọn</span>
               </button>
-              <button className="btn-primary min-w-[88px] !px-6 text-lg" disabled={busy || uploading || !selected || !ready.length} onClick={submit}>
+              <button className="btn-primary min-w-[88px] !px-6 text-lg" disabled={busy || uploading || !selected || !ready.length || blocked} onClick={submit}>
                 {busy ? <Spinner /> : null}{busy ? "Đang gửi" : "In"}
               </button>
             </div>
@@ -333,7 +375,7 @@ export default function PrintPage({ me }: { me: Me }) {
       )}
 
       <PrinterSheet open={printerOpen} onClose={() => setPrinterOpen(false)} printers={list} selected={sel} onPick={choose} isAdmin={isAdmin} />
-      <OptionsSheet open={optsOpen} onClose={() => setOptsOpen(false)} opts={view} set={setOpt} patch={patchOpts} printer={selected} current={current?.upload} summary={summary} />
+      <OptionsSheet open={optsOpen} onClose={() => setOptsOpen(false)} opts={view} set={setOpt} patch={patchOpts} printer={selected} current={current?.upload} summary={summary} policy={policy} />
     </div>
   );
 }

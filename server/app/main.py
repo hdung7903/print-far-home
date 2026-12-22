@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 
-from . import agent_ws, auth, channel, config, db, hub, local_agent, pairing, pdfwork, routes, uploads as uploads_mod
+from . import agent_ws, auth, channel, config, db, hub, local_agent, monitor, pairing, pdfwork, routes, uploads as uploads_mod
 from .upload_guard import UploadGuard
 
 log = logging.getLogger("pfh")
@@ -26,10 +26,10 @@ def purge_old() -> None:
     pairing.sweep()
     expire_uploads()
     cutoff = time.time() - config.RETENTION_SECONDS
-    for r in db.q("SELECT id, file_path FROM jobs WHERE created_at < ?", (cutoff,)):
-        if r["file_path"]:
-            Path(r["file_path"]).unlink(missing_ok=True)
-    db.x("DELETE FROM jobs WHERE created_at < ?", (cutoff,))
+    for r in db.q("SELECT id, file_path FROM jobs WHERE created_at < ? AND file_path != ''", (cutoff,)):
+        Path(r["file_path"]).unlink(missing_ok=True)
+    db.x("UPDATE jobs SET file_path='' WHERE created_at < ? AND file_path != ''", (cutoff,))
+    db.x("DELETE FROM jobs WHERE created_at < ?", (time.time() - config.JOB_HISTORY_SECONDS,))
     # orphan files / stale temp
     for d in (config.JOBS_DIR, config.TMP_DIR, config.UPLOADS_DIR):
         for p in d.glob("*"):
@@ -64,6 +64,15 @@ async def _tailnet_loop() -> None:
         await asyncio.sleep(TAILNET_REFRESH)
 
 
+async def _monitor_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(monitor.tick)
+        except Exception:
+            log.exception("monitor failed")
+        await asyncio.sleep(60)
+
+
 @contextlib.asynccontextmanager
 async def lifespan(_: FastAPI):
     db.init()
@@ -77,11 +86,13 @@ async def lifespan(_: FastAPI):
         local_agent.start()
     task = asyncio.create_task(_purge_loop())
     ts_task = asyncio.create_task(_tailnet_loop())
+    mon_task = asyncio.create_task(_monitor_loop())
     try:
         yield
     finally:
         task.cancel()
         ts_task.cancel()
+        mon_task.cancel()
         await asyncio.to_thread(pdfwork.kill_pool)
         if spawn:
             await asyncio.to_thread(local_agent.stop)
