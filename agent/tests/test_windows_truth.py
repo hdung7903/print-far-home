@@ -269,3 +269,46 @@ def test_rotation_failure_falls_back_once(monkeypatch, tmp_path):
         lg.warning("line %d %s", i, "x" * 40)         # must not raise / print tracebacks
     h.close()
     assert (tmp_path / ("agent.%d.log" % os.getpid())).exists()
+
+
+def test_transient_problem_then_vanish_counts_as_printed(monkeypatch):
+    # paper out, user refills, the page prints between two polls: not a failure (no duplicate reprint)
+    b, job = make(monkeypatch, [[{"JobId": 5, "pDocument": "pfh-j1.pdf", "Status": 0x40}], []])
+    assert b.job_state(job) == "printing"
+    assert b.job_state(job) == "completed"
+
+
+def _fake_win32print(monkeypatch, deleted):
+    class FW:
+        JOB_CONTROL_DELETE = 5
+        @staticmethod
+        def OpenPrinter(n): return 1
+        @staticmethod
+        def ClosePrinter(h): pass
+        @staticmethod
+        def SetJob(h, jid, *a): deleted.append(jid)
+    monkeypatch.setattr(w, "win32print", FW)
+
+
+def test_cancel_while_running_does_not_adopt_strangers(monkeypatch):
+    ours = {"JobId": 5, "pDocument": "pfh-j1.pdf", "Status": 0}
+    other = {"JobId": 6, "pDocument": "Word - report.docx", "Status": 0}
+    b, job = make(monkeypatch, [[ours, other]])
+    job.proc = Proc(None)  # Sumatra still running
+    deleted = []
+    _fake_win32print(monkeypatch, deleted)
+    b.cancel(job)
+    assert deleted == [5]
+
+
+def test_cancel_falls_back_to_untagged_when_tag_never_seen(monkeypatch):
+    # machine where Sumatra's spool name lacks the tag: the job adopted while Sumatra ran is still deletable
+    untagged = {"JobId": 7, "pDocument": "Trang in thu", "Status": 0}
+    b, job = make(monkeypatch, [[untagged], [untagged]])
+    job.proc = Proc(None)
+    b.job_state(job)
+    assert 7 in job.spool_ids
+    deleted = []
+    _fake_win32print(monkeypatch, deleted)
+    b.cancel(job)
+    assert deleted == [7]
