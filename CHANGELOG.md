@@ -1,6 +1,6 @@
 # Changelog
 
-## Chưa phát hành
+## v2.5.4
 - **Agent 1.2.3, in Windows nhanh và dễ chẩn đoán hơn**:
   - Job đang xếp sau lệnh in của người khác trong hàng đợi Windows hiện "Đang chờ N lệnh in khác trong hàng đợi Windows" (chỉ đếm số lệnh, không ghi tên tài liệu của người khác); khi tới lượt thì về "Đang in". Việc vào/ra trạng thái chờ gửi lên hub ngay, số N thay đổi mới bị giãn 10 giây.
   - Mỗi job ghi một dòng nhật ký `Job <tên> timing: sumatra_start→exit …, spool_seen …, left_queue …, total …` để xem trong "Nhật ký" trên web đoạn nào chậm. Chu kỳ kiểm tra job giảm 3 giây xuống 1 giây, kiểm tra ngay lần đầu và báo "Đã in xong" ngay khi job rời hàng đợi.
