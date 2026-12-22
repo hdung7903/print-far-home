@@ -19,7 +19,7 @@ def state(tmp_path, monkeypatch):
 
 def make_wheel(state, version, data=b"wheel"):
     p = bootstrap.wheel_path(version)
-    os.makedirs(os.path.dirname(p), exist_ok=True)
+    bootstrap.ensure_private_dir(os.path.dirname(p))
     open(p, "wb").write(data)
     os.chmod(p, 0o600)
     return p, hashlib.sha256(data).hexdigest()
@@ -54,7 +54,8 @@ def test_rollback_after_three_failed_starts(state, monkeypatch):
     assert [bootstrap.startup_check("1.1.0") for _ in range(3)] == [False, False, False]
     assert calls == []
     assert bootstrap.startup_check("1.1.0") is True
-    assert calls == [selfupdate.pip_args(prev)]
+    assert len(calls) == 1 and calls[0][:-1] == selfupdate.pip_args(prev)[:-1] and calls[0][-1] != prev
+    assert calls[0][-1].endswith(os.path.basename(prev))
     for flag in ("--no-deps", "--no-index"):
         assert flag in calls[0]
     assert not os.path.exists(bootstrap.marker_path())
@@ -205,3 +206,62 @@ def test_remember_records_verified_sha(state, tmp_path):
     selfupdate._remember(str(new), "1.2.0", "1.1.0", _h.sha256(b"new-wheel").hexdigest())
     m = bootstrap._read(bootstrap.marker_path())
     assert m["prev_wheel"] == "" and m["prev_sha256"] == ""
+
+
+def _fake_pip(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bootstrap.subprocess, "run", lambda a, **k: calls.append(a) or subprocess.CompletedProcess(a, 0, "", ""))
+    return calls
+
+
+def test_rollback_installs_hashed_private_copy(state, monkeypatch):
+    prev, sha = make_wheel(state, "1.0.0", b"good")
+    seen = {}
+
+    def run(a, **k):
+        seen["path"] = a[-1]
+        seen["data"] = open(a[-1], "rb").read()
+        seen["mode"] = os.stat(os.path.dirname(a[-1])).st_mode & 0o777
+        return subprocess.CompletedProcess(a, 0, "", "")
+    monkeypatch.setattr(bootstrap.subprocess, "run", run)
+    assert bootstrap._rollback({"from_version": "1.0.0", "to_version": "1.1.0", "prev_wheel": prev, "prev_sha256": sha}, "1.1.0")
+    assert seen["data"] == b"good" and seen["mode"] == 0o700 and seen["path"] != prev
+    assert not os.path.exists(os.path.dirname(seen["path"]))  # temp copy removed
+
+
+def test_symlinked_state_dir_is_not_trusted(tmp_path, monkeypatch):
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    (real / "pending.json").write_text('{"to_version": "9"}')
+    os.chmod(real / "pending.json", 0o600)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    monkeypatch.setattr(bootstrap, "default_state_path", lambda: str(link / "state.json"))
+    assert bootstrap.state_trusted() is False
+    assert bootstrap._read(bootstrap.marker_path()) is None
+    assert bootstrap.startup_check("9") is False
+
+
+def test_group_writable_wheels_dir_or_state_dir_rejected(state, monkeypatch):
+    calls = _fake_pip(monkeypatch)
+    prev, sha = make_wheel(state, "1.0.0")
+    m = {"from_version": "1.0.0", "to_version": "1.1.0", "prev_wheel": prev, "prev_sha256": sha}
+    os.chmod(os.path.dirname(prev), 0o775)
+    assert bootstrap._rollback(dict(m), "1.1.0") is False
+    os.chmod(os.path.dirname(prev), 0o755)
+    bootstrap.write_marker("1.0.0", "1.1.0", prev, sha)
+    os.chmod(str(state), 0o770)
+    assert bootstrap._read(bootstrap.marker_path()) is None
+    assert bootstrap._rollback(dict(m), "1.1.0") is False
+    assert calls == []
+    os.chmod(str(state), 0o700)
+    assert bootstrap._rollback(dict(m), "1.1.0") is True
+    assert len(calls) == 1
+
+
+def test_symlinked_state_file_is_not_opened(state):
+    target = state / "elsewhere.json"
+    target.write_text('{"to_version": "1.1.0"}')
+    os.chmod(target, 0o600)
+    os.symlink(target, bootstrap.marker_path())
+    assert bootstrap._read(bootstrap.marker_path()) is None

@@ -264,7 +264,7 @@ def test_policy_defaults_validation_and_roundtrip():
     with admin() as a:
         d = a.get("/api/settings/policy").json()
         assert d == {"force_monochrome": False, "default_duplex": None, "max_copies": 99, "max_pages_per_job": None,
-                     "approval_over_pages": None, "allowed_hours": None, "guest_daily_page_limit": None}
+                     "approval_over_pages": None, "allowed_hours": None, "guest_daily_page_limit": None, "allow_scan": False, "guest_allow_scan": False}
         for bad in ({"max_copies": 0}, {"max_copies": 100}, {"default_duplex": "x"}, {"max_pages_per_job": 0},
                     {"allowed_hours": {"start": "7:00", "end": "22:00"}},
                     {"allowed_hours": {"start": "07:00", "end": "22:00", "tz": "Nowhere/Land"}}):
@@ -469,7 +469,7 @@ def test_dashboard_shape_and_alerts():
         job(c, pdf_n(3), copies=1)  # pending
         mine = lambda: [x for x in a.get("/api/dashboard").json()["alerts"] if "v5" in x["text"]]  # noqa: E731
         d = a.get("/api/dashboard").json()
-        assert set(d) == {"printers", "today", "pending_approval", "pending_pairing", "alerts", "top_people_30d"}
+        assert set(d) == {"printers", "today", "pending_approval", "pending_pairing", "alerts", "monthly", "top_people_30d"}
         assert d["today"]["jobs"] == 2 and d["today"]["pages"] == 4 and d["today"]["failed"] == 0
         assert d["pending_approval"] == 1 and d["pending_pairing"] == 0
         assert d["top_people_30d"] == [{"name": "Lan", "pages": 4}]
@@ -819,7 +819,7 @@ def test_set_status_keeps_file_unless_transition_happened_and_pending_file_refus
         db.x("UPDATE jobs SET status='queued' WHERE id='jpend'")
         assert c.get("/api/agent/jobs/jpend/file", headers=h).status_code == 200
         assert hub.set_status("jpend", "failed", "x") is True
-        assert not f.exists()
+        assert f.exists()  # failed keeps the file for admin retry (v8)
     finally:
         db.x("DELETE FROM jobs WHERE id IN ('jdone','jpend')")
         db.x("DELETE FROM agents WHERE id='v5file'")

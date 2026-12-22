@@ -15,8 +15,8 @@
 import http from "node:http";
 import zlib from "node:zlib";
 
-const PORT = +(process.env.PORT ?? 8000);
-const PRINT_PORT = +(process.env.PRINT_PORT ?? 8001);
+const PORT = +(process.env.MOCK_ADMIN_PORT ?? process.env.PORT ?? 8000);
+const PRINT_PORT = +(process.env.MOCK_PORT ?? process.env.PRINT_PORT ?? 8001);
 let sharePw = process.env.SHARE_PASSWORD === "-" ? "" : (process.env.SHARE_PASSWORD ?? "share1234");
 let setupDone = process.env.SETUP_DONE === "1";
 let shortcutUrl = null;
@@ -104,6 +104,7 @@ function mkUpload(fn, size, forceType) {
   return up;
 }
 const jobs = [];
+const scans = [];
 let userSessions = 2;
 let seq = 1;
 for (const [o, f, st] of [["user", "bai-tap.pdf", "completed"], ["admin", "hoa-don.docx", "completed"], ["other", "cua-nguoi-khac.pdf", "failed"]])
@@ -113,13 +114,25 @@ jobs.unshift(
   { id: "s" + seq++, kind: "file", filename: "anh-ky-yeu-80-trang.pdf", size: 18000000, agent_id: "local", agent_name: "Máy chủ (USB)", printer_id: "Brother_HL", options: { copies: 2 }, pages: 80, pages_estimate: 160, status: "pending_approval", message: "", created_at: now() - 200, updated_at: now() - 200, owner: "user", person_name: "Ông ngoại" },
   { id: "s" + seq++, kind: "file", filename: "so-do-nha.pdf", size: 900000, agent_id: "local", agent_name: "Máy chủ (USB)", printer_id: "Brother_HL", options: { copies: 1 }, pages: 40, pages_estimate: 40, status: "canceled", message: "Đã bị từ chối", reject_reason: "In bản màu ở tiệm cho đẹp", created_at: now() - 3000, updated_at: now() - 2900, owner: "user", person_name: "Lan" },
 );
+// v8 demo: two queued jobs behind a printing one, so Hàng chờ has something to reorder.
+for (const [f, who, pg, st] of [["bai-giang-tuan-4.pdf", "Minh", 12, "printing"], ["don-xin-viec.pdf", "Lan", 2, "queued"], ["ve-may-bay.pdf", "Ông ngoại", 1, "queued"], ["bang-diem.pdf", "Minh", 6, "queued"]])
+  jobs.unshift({ id: "s" + seq++, kind: "file", filename: f, size: 300000, agent_id: "local", agent_name: "Máy chủ (USB)", printer_id: "Brother_HL", options: { copies: 1, color: pg === 6 ? "color" : "monochrome" }, pages: pg, pages_estimate: pg, status: st, message: "", created_at: now() - 120 + jobs.length, updated_at: now() - 100, owner: who === "Minh" ? "user" : "other", person_name: who });
+const paused = new Set();
+const pkey = (a, p) => a + "/" + p;
+const posOf = (j) => {
+  if (j.status !== "queued") return undefined;
+  const same = jobs.filter((x) => x.agent_id === j.agent_id && x.printer_id === j.printer_id);
+  const act = same.filter((x) => ["sent", "downloading", "printing"].includes(x.status)).length;
+  const q = same.filter((x) => x.status === "queued").sort((a, b) => (a.queue_pos ?? a.created_at) - (b.queue_pos ?? b.created_at));
+  return act + q.indexOf(j) + 1;
+};
 for (const j of jobs) j.person_name ??= j.owner === "user" ? "Lan" : null;
 const send = (res, code, body) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
 const body = (req) => new Promise((r) => { const c = []; req.on("data", (d) => c.push(d)); req.on("end", () => r(Buffer.concat(c))); });
 const roleOf = (req, channel) => channel === "admin"
   ? (cookieOf(req, "pfh_admin") === "ok" ? "admin" : null)
   : (sharePw && cookieOf(req, "pfh_session") === "u" + userGen ? "user" : null);
-const flat = () => agents.flatMap((a) => a.printers.map((p) => ({ ...p, online: a.online })));
+const flat = () => agents.flatMap((a) => a.printers.map((p) => ({ ...p, online: a.online, paused: paused.has(pkey(a.id, p.id)) })));
 
 setInterval(() => {
   for (const j of jobs) {
@@ -142,7 +155,7 @@ const invites = [
   { id: "i1", name: "Cô Hạnh", person_id: null, max_uses: 1, uses: 0, expires_at: now() + 86400 * 2, created_at: now() - 3600, revoked: false },
   { id: "i2", name: "Minh", person_id: "p2", max_uses: 3, uses: 1, expires_at: now() + 3600 * 40, created_at: now() - 86400, revoked: false },
 ];
-let policy = { force_monochrome: false, default_duplex: null, max_copies: 5, max_pages_per_job: 100, approval_over_pages: 30, allowed_hours: null, guest_daily_page_limit: 10 };
+let policy = { force_monochrome: false, default_duplex: null, max_copies: 5, max_pages_per_job: 100, approval_over_pages: 30, allowed_hours: null, guest_daily_page_limit: +(process.env.MOCK_GUEST_LIMIT ?? 10), allow_scan: false, guest_allow_scan: false };
 let telegram = { token: "", chat_id: "" };
 // v6 (v2.2) demo hooks: Telegram link (people with tg:true; linking completes after ~4 s), audit log, backup/restore.
 //   - "Kết nối Telegram" shows only when a Telegram bot token is set in Cài đặt -> Thông báo Telegram
@@ -214,7 +227,7 @@ const handler = (channel) => async (req, res) => {
   if (!p.startsWith("/api/")) return send(res, 404, { detail: "Không tìm thấy" });
   const role = roleOf(req, channel);
   const owner = role === "admin" ? "admin" : "user";
-  const adminOnly = /^\/api\/(agents|settings|setup|people|invites|dashboard)(\/|$)/.test(p) || /^\/api\/jobs\/[^/]+\/(approve|reject)$/.test(p) || p === "/api/printers/test";
+  const adminOnly = /^\/api\/(agents|settings|setup|people|invites|dashboard|queue)(\/|$)/.test(p) || p === "/api/jobs/history" || p === "/api/jobs/history.csv" || /^\/api\/jobs\/[^/]+\/(approve|reject)$/.test(p) || p === "/api/printers/test";
   if (adminOnly && channel === "print") return send(res, 404, { detail: "Không tìm thấy" });
   if (!role) return send(res, 401, { detail: "Chưa đăng nhập" });
   if (p === "/api/settings" && req.method === "GET") return send(res, 200, {
@@ -351,6 +364,9 @@ const handler = (channel) => async (req, res) => {
         ...(agents.some((a) => !a.online) ? [{ level: "warn", text: "Máy tính \"PC nhà\" đã ngoại tuyến hơn 2 giờ", since: now() - 7200 }] : []),
         { level: "error", text: "Brother HL-L2321D báo sắp hết mực", since: now() - 1500 },
       ],
+      monthly: { month: new Date().toISOString().slice(0, 7), people: [
+        { name: "Minh", jobs: 21, pages: 251, color_pages: 40, mono_pages: 211 }, { name: "Lan", jobs: 14, pages: 164, color_pages: 0, mono_pages: 164 },
+        { name: "Khách", jobs: 5, pages: 42, color_pages: 6, mono_pages: 36 }, { name: "Ông ngoại", jobs: 3, pages: 18, color_pages: 0, mono_pages: 18 }] },
       top_people_30d: [{ name: "Minh", pages: 251 }, { name: "Lan", pages: 164 }, { name: "Khách", pages: 42 }, { name: "Ông ngoại", pages: 18 }, { name: "Hùng (đồng nghiệp)", pages: 4 }],
     });
   }
@@ -362,6 +378,68 @@ const handler = (channel) => async (req, res) => {
     else { const d = JSON.parse((await body(req)).toString() || "{}"); j.status = "canceled"; j.message = "Đã bị từ chối"; if (d.reason) j.reject_reason = d.reason; }
     j.updated_at = now();
     return send(res, 200, { ok: true });
+  }
+  if (p === "/api/queue" && req.method === "GET") {
+    const rows = flat().map((x) => {
+      const mine = jobs.filter((j) => j.agent_id === x.agent_id && j.printer_id === x.id);
+      const v = (j) => ({ id: j.id, filename: j.filename, person_name: j.person_name ?? "Quản trị", pages_estimate: j.pages_estimate ?? j.pages ?? 1, status: j.status, message: j.message, created_at: j.created_at, kind: j.kind, position: posOf(j) });
+      return { agent_id: x.agent_id, agent_name: x.agent_name, printer_id: x.id, name: x.name, online: x.online, paused: x.paused,
+        active: mine.filter((j) => ["sent", "downloading", "printing", "canceling"].includes(j.status)).map(v),
+        queued: mine.filter((j) => j.status === "queued").sort((a, b) => posOf(a) - posOf(b)).map(v) };
+    });
+    return send(res, 200, { printers: rows });
+  }
+  if ((p === "/api/queue/pause" || p === "/api/queue/resume" || p === "/api/queue/cancel-all") && req.method === "POST") {
+    const d = JSON.parse((await body(req)).toString() || "{}");
+    if (!flat().some((x) => x.agent_id === d.agent_id && x.id === d.printer_id)) return send(res, 404, { detail: "Không tìm thấy máy in" });
+    if (p.endsWith("pause")) paused.add(pkey(d.agent_id, d.printer_id));
+    else if (p.endsWith("resume")) paused.delete(pkey(d.agent_id, d.printer_id));
+    else {
+      let n = 0;
+      for (const j of jobs) if (j.agent_id === d.agent_id && j.printer_id === d.printer_id && j.status === "queued") { j.status = "canceled"; j.message = "Quản trị đã hủy cả hàng chờ"; n++; }
+      return send(res, 200, { ok: true, canceled: n });
+    }
+    return send(res, 200, { ok: true });
+  }
+  m0 = p.match(/^\/api\/queue\/jobs\/([^/]+)\/(reorder|move|retry)$/);
+  if (m0 && req.method === "POST") {
+    const j = jobs.find((x) => x.id === m0[1]);
+    if (!j) return send(res, 404, { detail: "Không tìm thấy tác vụ" });
+    const d = JSON.parse((await body(req)).toString() || "{}");
+    if (m0[2] === "retry") {
+      if (j.status !== "failed") return send(res, 409, { detail: "Chỉ in lại được tác vụ bị lỗi" });
+      if (/^s/.test(j.id)) return send(res, 410, { detail: "File đã bị xoá sau 7 ngày, không in lại được. Hãy tải file lên và in lại." });
+      jobs.unshift({ ...j, id: "j" + seq++, status: "queued", message: "", created_at: now(), updated_at: now() });
+      return send(res, 200, { ok: true });
+    }
+    if (j.status !== "queued") return send(res, 409, { detail: "Chỉ sắp xếp được tác vụ đang chờ (chưa gửi tới máy in)" });
+    if (m0[2] === "move") {
+      const t = flat().find((x) => x.agent_id === d.agent_id && x.id === d.printer_id);
+      if (!t) return send(res, 404, { detail: "Không tìm thấy máy in" });
+      if (t.agent_id !== j.agent_id && !t.online) return send(res, 409, { detail: "Máy tính đích đang ngoại tuyến" });
+      if (j.options.color === "color" && t.capabilities.color === false) return send(res, 400, { detail: "Không chuyển được: Máy in này không in màu" });
+      Object.assign(j, { agent_id: t.agent_id, agent_name: t.agent_name, printer_id: t.id, queue_pos: now() });
+      return send(res, 200, { ok: true });
+    }
+    const same = jobs.filter((x) => x.agent_id === j.agent_id && x.printer_id === j.printer_id && x.status === "queued").sort((a, b) => posOf(a) - posOf(b));
+    const i = same.indexOf(j);
+    const k = Math.max(0, Math.min(same.length - 1, { up: i - 1, down: i + 1, top: 0, bottom: same.length - 1 }[d.direction] ?? i));
+    same.splice(k, 0, same.splice(i, 1)[0]);
+    same.forEach((x, n) => { x.queue_pos = n + 1; });
+    return send(res, 200, { ok: true });
+  }
+  if (p === "/api/jobs/history" || p === "/api/jobs/history.csv") {
+    const sp = url.searchParams, sts = (sp.get("status") ?? "").split(",").filter(Boolean), q = (sp.get("q") ?? "").toLowerCase();
+    const from = sp.get("date_from") ? Date.parse(sp.get("date_from")) / 1000 : 0, to = sp.get("date_to") ? Date.parse(sp.get("date_to")) / 1000 + 86400 : Infinity;
+    const rows = jobs.filter((j) => (!sp.get("person") || (j.person_name ?? "Quản trị") === sp.get("person")) && (!sp.get("printer") || j.printer_id === sp.get("printer"))
+      && (!sts.length || sts.includes(j.status)) && (!q || j.filename.toLowerCase().includes(q)) && j.created_at >= from && j.created_at < to)
+      .sort((a, b) => b.created_at - a.created_at);
+    if (p.endsWith(".csv")) {
+      res.writeHead(200, { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="lich-su-in.csv"' });
+      return res.end("\ufeffThời gian,Người in,Tên file,Trạng thái\r\n" + rows.map((j) => [new Date(j.created_at * 1000).toISOString(), j.person_name ?? "Quản trị", j.filename, j.status].join(",")).join("\r\n"));
+    }
+    const size = Math.max(1, Math.min(200, +(sp.get("page_size") ?? 50))), page = Math.max(1, +(sp.get("page") ?? 1));
+    return send(res, 200, { items: rows.slice((page - 1) * size, page * size).map(({ owner: o, ...j }) => ({ ...j, mine: o === owner })), total: rows.length, page, page_size: size, pages: Math.max(1, Math.ceil(rows.length / size)) });
   }
   if (p === "/api/uploads/url" && req.method === "POST") {
     const d = JSON.parse((await body(req)).toString() || "{}");
@@ -440,6 +518,40 @@ const handler = (channel) => async (req, res) => {
     if (i >= 0) agents.splice(i, 1);
     return send(res, 200, { ok: true });
   }
+  // --- v8 scanning: one fake scanner on the "local" agent; scans go pending (1 s) -> scanning (3 s) -> done
+  if (p === "/api/scanners" && req.method === "GET") {
+    const ok = role === "admin" || (personOf(req) ? policy.allow_scan : policy.guest_allow_scan);
+    return send(res, 200, { allowed: ok, scanners: ok ? [{ agent_id: "local", agent_name: "Máy chủ (USB)", online: true, id: "brother4:bus1;dev1", name: "Brother DCP-L2550DW",
+      sources: ["Flatbed", "ADF"], resolutions: [150, 300, 600], modes: ["Color", "Gray", "Lineart"] }] : [] });
+  }
+  const scanView = ({ owner: _o, born, ...x }) => {
+    const age = now() - born;
+    if (x.fail && age > 3) { x.state = "failed"; x.error = x.fail; } else if (age > 4) { x.state = "done"; x.ready = true; x.size = 183000; } else if (age > 1) x.state = "scanning"; else x.state = "pending";
+    return x;
+  };
+  if (p === "/api/scans" && req.method === "POST") {
+    const d = JSON.parse((await body(req)).toString() || "{}");
+    if (scans.some((x) => x.owner === owner && scanView({ ...x }).state !== "done" && scanView({ ...x }).state !== "failed")) return send(res, 409, { detail: "Máy quét đang bận" });
+    const o = { resolution: 300, mode: "Color", source: "Flatbed", format: "pdf", ...(d.options ?? {}) };
+    const sc = { id: "sc" + seq++, agent_id: d.agent_id, scanner: d.scanner, scanner_name: "Brother DCP-L2550DW", state: "pending", error: "", options: o, format: o.format,
+      mime: o.format === "pdf" ? "application/pdf" : "image/jpeg", size: 0, created_at: now(), updated_at: now(), ready: false, owner, born: now(),
+      fail: o.source === "ADF" ? "Khay giấy tự động (ADF) đang trống" : "" };
+    scans.unshift(sc);
+    return send(res, 200, { scan: scanView({ ...sc }) });
+  }
+  if (p === "/api/scans" && req.method === "GET") return send(res, 200, scans.filter((x) => x.owner === owner).map((x) => scanView({ ...x })));
+  m = p.match(/^\/api\/scans\/([^/]+)(\/(file|preview|print))?$/);
+  if (m) {
+    const sc = scans.find((x) => x.id === m[1] && x.owner === owner);
+    if (!sc) return send(res, 404, { detail: "Không tìm thấy bản quét (có thể đã hết hạn)" });
+    const v = scanView({ ...sc });
+    if (!m[2] && req.method === "GET") return send(res, 200, { scan: v });
+    if (!m[2] && req.method === "DELETE") { scans.splice(scans.indexOf(sc), 1); return send(res, 200, { ok: true }); }
+    if (!v.ready) return send(res, 404, { detail: "Bản quét chưa sẵn sàng" });
+    if (m[3] === "print" && req.method === "POST") return send(res, 200, { upload: mkUpload("Quet-" + sc.id + (sc.format === "pdf" ? ".pdf" : ".jpg"), 183000) });
+    if (m[3] === "preview") { res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" }); return res.end(png(300, 424, 7)); }
+    if (m[3] === "file") { res.writeHead(200, { "content-type": sc.mime, "content-disposition": `attachment; filename="Quet.${sc.format === "pdf" ? "pdf" : "jpg"}"`, "cache-control": "no-store" }); return res.end(png(300, 424, 7)); }
+  }
   if (p === "/api/printers" && req.method === "GET") return send(res, 200, role === "admin" ? flat() : flat().map(userView));
   const pub = ({ owner: o, ...j }) => ({ ...j, mine: o === owner });
   const mkjob = (kind, filename, size, agent_id, printer_id, options) => {
@@ -458,7 +570,14 @@ const handler = (channel) => async (req, res) => {
     const single = /name="single_page_sheets"\r\n\r\ntrue/.test(txt);
     await new Promise((r) => setTimeout(r, 800));
     const up = mkUpload(fn, buf.length);
-    if ([".xls", ".xlsx"].includes(fn.slice(fn.lastIndexOf(".")).toLowerCase())) { up.pages = single ? 3 : 8; if (single) up.first_page_orientation = "landscape"; }
+    const fext = fn.slice(fn.lastIndexOf(".")).toLowerCase();
+    if ([".xls", ".xlsx", ".ods", ".csv"].includes(fext)) {
+      up.office = { kind: "spreadsheet", scaling: "original", has_drawings: true, note: "", selected: ["Doanh thu", "Chi phí"],
+        sheets: [{ name: "Doanh thu", rows: 120, cols: 14, hidden: false, empty: false }, { name: "Chi phí", rows: 48, cols: 6, hidden: false, empty: false },
+          { name: "Nháp", rows: 5, cols: 3, hidden: true, empty: false }, { name: "Sheet3", rows: 0, cols: 0, hidden: false, empty: true }] };
+      up.pages = 4;
+    } else if ([".ppt", ".pptx", ".odp"].includes(fext)) up.office = { kind: "presentation" };
+    else if (up.source_type === "office") up.office = { kind: "document" };
     return send(res, 200, { upload: up });
   }
   m = p.match(/^\/api\/uploads\/([^/]+)(\/.*)?$/);
@@ -467,6 +586,16 @@ const handler = (channel) => async (req, res) => {
     if (!up) return send(res, 404, { detail: "Không tìm thấy tệp" });
     if (!m[2] && req.method === "GET") return send(res, 200, { upload: up });
     if (!m[2] && req.method === "DELETE") { uploads.delete(up.id); return send(res, 200, { ok: true }); }
+    if (m[2] === "/office" && req.method === "POST") {
+      const d = JSON.parse((await body(req)).toString());
+      if (!up.office || up.office.kind !== "spreadsheet") return send(res, 400, { detail: "File này không có tuỳ chọn sheet" });
+      const sel = up.office.sheets.map((s) => s.name).filter((n) => (d.sheets ?? []).includes(n));
+      if (!sel.length) return send(res, 400, { detail: "Chọn ít nhất một sheet hợp lệ để in" });
+      await new Promise((r) => setTimeout(r, 700));
+      up.office.selected = sel; up.office.scaling = d.scaling;
+      up.pages = (d.scaling === "one_page" ? 1 : d.scaling === "actual" ? 3 : 2) * sel.length;
+      return send(res, 200, { upload: up });
+    }
     if (m[2] === "/pdf") { res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }); return res.end("Mock PDF cho " + up.filename); }
     const pm = (m[2] ?? "").match(/^\/pages\/(\d+)\.png$/);
     if (pm) {
@@ -508,7 +637,7 @@ const handler = (channel) => async (req, res) => {
     if (role === "user") { const k = personOf(req)?.id ?? "guest"; stat[k] = [(stat[k]?.[0] ?? 0) + est, (stat[k]?.[1] ?? 0) + est]; }
     return send(res, 200, { job: pub(j) });
   }
-  if (p === "/api/jobs" && req.method === "GET") return send(res, 200, jobs.filter((j) => (role === "admin" || j.owner === "user") && (!url.searchParams.get("status") || j.status === url.searchParams.get("status"))).slice(0, +(url.searchParams.get("limit") ?? 50)).map(({ owner: o, ...j }) => ({ ...j, mine: o === owner })));
+  if (p === "/api/jobs" && req.method === "GET") return send(res, 200, jobs.filter((j) => (role === "admin" || j.owner === "user") && (!url.searchParams.get("status") || j.status === url.searchParams.get("status"))).slice(0, +(url.searchParams.get("limit") ?? 50)).map(({ owner: o, ...j }) => ({ ...j, mine: o === owner, ...(j.status === "queued" && (role === "admin" || o === "user") ? { queue_position: posOf(j), printer_paused: paused.has(pkey(j.agent_id, j.printer_id)) } : {}) })));
   m = p.match(/^\/api\/jobs\/(.+)$/);
   if (m && req.method === "DELETE") { const j = jobs.find((x) => x.id === m[1] && (role === "admin" || x.owner === "user")); if (!j) return send(res, 404, { detail: "Không tìm thấy" }); if (j) { j.status = "canceled"; j.updated_at = now(); } return send(res, 200, { ok: true }); }
   send(res, 404, { detail: "Không tìm thấy" });

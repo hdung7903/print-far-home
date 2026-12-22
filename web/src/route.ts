@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 
-export type View = "dashboard" | "print" | "jobs" | "people" | "devices" | "settings" | "iphone";
+export type View = "dashboard" | "print" | "jobs" | "people" | "devices" | "settings" | "iphone" | "queue" | "scan";
 const ALIAS: Record<string, View> = {
-  history: "jobs", jobs: "jobs", print: "print", devices: "devices", settings: "settings", iphone: "iphone",
-  dashboard: "dashboard", people: "people",
+  history: "jobs", jobs: "jobs", print: "print", devices: "devices", settings: "settings", iphone: "iphone", scan: "scan",
+  dashboard: "dashboard", people: "people", queue: "queue",
 };
 
 export type Route = { view: View | null; params: URLSearchParams };

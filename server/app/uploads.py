@@ -18,13 +18,15 @@ def pdf_path(upload_id: str) -> Path:
 
 def remove_upload_files(upload_id: str) -> None:
     pdf_path(upload_id).unlink(missing_ok=True)
-    for p in config.UPLOADS_DIR.glob(f"{upload_id}-p*-w*.png"):
+    for p in [*config.UPLOADS_DIR.glob(f"{upload_id}-p*-w*.png"), *config.UPLOADS_DIR.glob(f"{upload_id}-d*.pdf"),
+              *config.UPLOADS_DIR.glob(f"{upload_id}.src.*")]:
         p.unlink(missing_ok=True)
 
 
 def _upload_bytes(upload_id: str) -> int:
     total = 0
-    for p in [pdf_path(upload_id), *config.UPLOADS_DIR.glob(f"{upload_id}-p*-w*.png")]:
+    for p in [pdf_path(upload_id), *config.UPLOADS_DIR.glob(f"{upload_id}-p*-w*.png"),
+              *config.UPLOADS_DIR.glob(f"{upload_id}-d*.pdf"), *config.UPLOADS_DIR.glob(f"{upload_id}.src.*")]:
         try:
             total += p.stat().st_size
         except OSError:

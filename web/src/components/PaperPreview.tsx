@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, ExternalLink } from "lucide-react";
 import type { PrintOptions, Upload } from "../types";
-import { pageImageUrl, pdfUrl } from "../api";
+import { pageImageUrl, pdfUrl, uploadVersion } from "../api";
 import { PAPER_MARGIN_MM, PAPER_MM, effectivePages, nupGrid, paperOrientation } from "../printopts";
 import { cn } from "../util";
 import { Seg } from "./ui";
@@ -96,7 +96,7 @@ export default function PaperPreview({ upload, opts }: { upload: Upload; opts: P
                   <div key={i} className="relative min-h-0 min-w-0 overflow-hidden" style={{ containerType: "size" }}>
                     {n && (
                       <img
-                        src={pageImageUrl(upload.id, n, imgW)} alt={`Trang ${n}`} decoding="async" draggable={false}
+                        src={pageImageUrl(upload.id, n, imgW, uploadVersion(upload))} alt={`Trang ${n}`} decoding="async" draggable={false}
                         onLoad={(e) => { const im = e.currentTarget; const l = im.naturalWidth > im.naturalHeight; setLand((m) => (m[n] === l ? m : { ...m, [n]: l })); }}
                         className={cn("absolute left-1/2 top-1/2 object-contain", pps > 1 && "outline outline-1 outline-line")}
                         style={rotate

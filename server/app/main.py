@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 
-from . import agent_ws, audit, auth, channel, config, db, hub, local_agent, monitor, pairing, pdfwork, routes, routes_push, routes_v6, telegram_bot, uploads as uploads_mod
+from . import agent_ws, audit, auth, channel, config, convert, db, hub, local_agent, monitor, pairing, pdfwork, routes, routes_push, routes_queue, routes_scan, routes_v6, scans, telegram_bot, uploads as uploads_mod
 from .upload_guard import UploadGuard
 
 log = logging.getLogger("pfh")
@@ -21,15 +21,23 @@ def expire_uploads(now: float | None = None) -> None:
     db.x("DELETE FROM uploads WHERE expires_at < ?", (now,))
 
 
+FAILED_FILE_SECONDS = 24 * 3600
+
+
 def purge_old() -> None:
     auth.purge_sessions()
     pairing.sweep()
     audit.purge()
     expire_uploads()
+    scans.purge()
     cutoff = time.time() - config.RETENTION_SECONDS
     for r in db.q("SELECT id, file_path FROM jobs WHERE created_at < ? AND file_path != ''", (cutoff,)):
         Path(r["file_path"]).unlink(missing_ok=True)
     db.x("UPDATE jobs SET file_path='' WHERE created_at < ? AND file_path != ''", (cutoff,))
+    fcut = time.time() - FAILED_FILE_SECONDS  # failed jobs keep their file only 24 h (admin retry window)
+    for r in db.q("SELECT id, file_path FROM jobs WHERE status='failed' AND updated_at < ? AND file_path != ''", (fcut,)):
+        Path(r["file_path"]).unlink(missing_ok=True)
+    db.x("UPDATE jobs SET file_path='' WHERE status='failed' AND updated_at < ? AND file_path != ''", (fcut,))
     db.x("DELETE FROM jobs WHERE created_at < ?", (time.time() - config.JOB_HISTORY_SECONDS,))
     # orphan files / stale temp
     for d in (config.JOBS_DIR, config.TMP_DIR, config.UPLOADS_DIR):
@@ -78,6 +86,8 @@ async def _monitor_loop() -> None:
 async def lifespan(_: FastAPI):
     db.init()
     auth.seed_share()
+    if config.SOFFICE:
+        await asyncio.to_thread(convert.net_isolation)  # detect once, log the result
     spawn = config.ENABLE_LOCAL_AGENT and config.LOCAL_AGENT_MODE == "spawn"
     if spawn and not config.LOCAL_AGENT_TOKEN:
         config.LOCAL_AGENT_TOKEN = secrets.token_urlsafe(32)
@@ -106,7 +116,9 @@ app.add_middleware(UploadGuard)
 app.include_router(agent_ws.router)
 app.include_router(routes.router)
 app.include_router(routes_v6.router)
+app.include_router(routes_queue.router)
 app.include_router(routes_push.router)
+app.include_router(routes_scan.router)
 
 
 public_app = channel.wrap(app, None)    # channel from the socket (print unless tailnet peer+local)

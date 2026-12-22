@@ -1,0 +1,72 @@
+import { test, expect, type Page } from '@playwright/test';
+import { fileURLToPath } from 'node:url';
+
+const pdf = fileURLToPath(new URL('./fixtures/sample.pdf', import.meta.url));
+
+async function login(page: Page) {
+  await page.goto('/');
+  await page.getByLabel('Mật khẩu', { exact: true }).fill('share1234');
+  await page.getByRole('button', { name: 'Đăng nhập' }).click();
+  await expect(page.getByRole('heading', { name: /Thả file/ })).toBeVisible();
+}
+
+test('print page: upload PDF, preview, options, copies, print', async ({ page }) => {
+  await login(page);
+  await page.locator('input[type=file]').first().setInputFiles(pdf);
+  await expect(page.getByRole('list', { name: 'Danh sách file' }).getByText('sample.pdf')).toBeVisible();
+  // preview rendered by the mock page image endpoint
+  await expect(page.getByRole('img', { name: 'Trang 1' }).first()).toBeVisible();
+  await expect(page.getByText(/Tờ 1\//)).toBeVisible();
+
+  await page.getByRole('button', { name: 'Tùy chọn in' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Tăng số bản' }).click();
+  await expect(dialog.getByLabel('Số bản', { exact: true })).toHaveValue('2');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+
+  const printBtn = page.getByRole('main').getByRole('button', { name: 'In', exact: true });
+  await expect(printBtn).toBeEnabled();
+  await printBtn.click();
+  await expect(page.getByRole('heading', { name: 'Đang in' })).toBeVisible();
+  await expect(page.getByText('sample.pdf')).toBeVisible();
+});
+
+test('link import: success and error messages', async ({ page }) => {
+  await login(page);
+  await page.getByLabel(/Dán link/).fill('https://example.com/page.html');
+  await page.getByRole('button', { name: /Lấy file/ }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'Link này là trang web, không phải file' })).toBeVisible();
+
+  await page.getByLabel(/Dán link/).fill('https://example.com/bai-tap.pdf');
+  await page.getByRole('button', { name: /Lấy file/ }).click();
+  await expect(page.getByRole('list', { name: 'Danh sách file' }).getByText('bai-tap.pdf')).toBeVisible();
+});
+
+test('invite page: name and start button', async ({ page }) => {
+  await page.goto('/#/invite?t=demo');
+  await expect(page.getByRole('heading', { name: 'Xin chào, Lan' })).toBeVisible();
+  await page.getByRole('button', { name: 'Bắt đầu in' }).click();
+  await expect(page.getByText('Chào Lan')).toBeVisible();
+});
+
+test('share target: confirm chip before importing a link', async ({ page }) => {
+  await login(page);
+  await page.evaluate(() => new Promise<void>((resolve, reject) => {
+    const r = indexedDB.open('pfh-share', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('inbox');
+    r.onerror = () => reject(r.error);
+    r.onsuccess = () => {
+      const tx = r.result.transaction('inbox', 'readwrite');
+      tx.objectStore('inbox').put({ files: [], url: 'https://example.com/chia-se.pdf', text: '', title: '', ts: Date.now() }, 'latest');
+      tx.oncomplete = () => { r.result.close(); resolve(); };
+    };
+  }));
+  await page.goto('/#/print?shared=1');
+  const chip = page.getByRole('alertdialog', { name: 'Nhập link này?' });
+  await expect(chip).toBeVisible();
+  await expect(chip.getByText('https://example.com/chia-se.pdf')).toBeVisible();
+  await chip.getByRole('button', { name: 'Nhập link' }).click();
+  await expect(page.getByRole('list', { name: 'Danh sách file' }).getByText('chia-se.pdf')).toBeVisible();
+});

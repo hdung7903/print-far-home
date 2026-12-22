@@ -55,6 +55,8 @@ class Policy(BaseModel):
     approval_over_pages: int | None = Field(None, ge=1, le=100000)
     allowed_hours: AllowedHours | None = None
     guest_daily_page_limit: int | None = Field(None, ge=0, le=100000)
+    allow_scan: bool = False  # named people (admin must allow explicitly) (admin is never limited)
+    guest_allow_scan: bool = False
 
 
 def get() -> dict:

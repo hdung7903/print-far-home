@@ -50,8 +50,15 @@ CREATE TABLE IF NOT EXISTS push_subs (
   endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, owner TEXT NOT NULL, role TEXT NOT NULL,
   pw_fp TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS push_owner ON push_subs(owner);
+CREATE TABLE IF NOT EXISTS scans (
+  id TEXT PRIMARY KEY, owner TEXT NOT NULL, agent_id TEXT NOT NULL, scanner TEXT NOT NULL, scanner_name TEXT NOT NULL DEFAULT '',
+  options_json TEXT NOT NULL, state TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', file_path TEXT NOT NULL DEFAULT '',
+  mime TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS scans_owner ON scans(owner, created_at);
 CREATE TABLE IF NOT EXISTS telegram_printed (
   upload_id TEXT PRIMARY KEY, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS printer_pause (
+  agent_id TEXT NOT NULL, printer_id TEXT NOT NULL, paused_at REAL NOT NULL, PRIMARY KEY(agent_id, printer_id));
 """
 
 TERMINAL = ("completed", "failed", "canceled")
@@ -71,6 +78,7 @@ def init() -> None:
         config.JOBS_DIR.mkdir(parents=True, exist_ok=True)
         config.TMP_DIR.mkdir(parents=True, exist_ok=True)
         config.UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+        config.SCANS_DIR.mkdir(parents=True, exist_ok=True)
         _conn = sqlite3.connect(config.DATA_DIR / "pfh.db", check_same_thread=False, isolation_level=None)
         _conn.row_factory = sqlite3.Row
         _conn.execute("PRAGMA journal_mode=WAL")
@@ -78,6 +86,7 @@ def init() -> None:
         for table, col, ddl in (("jobs", "pages", "INTEGER NOT NULL DEFAULT 1"),
                                 ("jobs", "owner", "TEXT NOT NULL DEFAULT ''"),
                                 ("uploads", "owner", "TEXT NOT NULL DEFAULT ''"),
+                                ("uploads", "office", "TEXT NOT NULL DEFAULT ''"),
                                 ("sessions", "role", "TEXT NOT NULL DEFAULT 'admin'"),
                                 ("sessions", "owner", "TEXT NOT NULL DEFAULT ''"),
                                 ("sessions", "person_id", "TEXT"),
@@ -87,6 +96,8 @@ def init() -> None:
                                 ("agents", "last_update_at", "REAL"),
                                 ("agents", "last_update_error", "TEXT NOT NULL DEFAULT ''"),
                                 ("agents", "printer_status_json", "TEXT NOT NULL DEFAULT '{}'"),
+                                ("jobs", "queue_pos", "REAL NOT NULL DEFAULT 0"),
+                                ("agents", "scanners_json", "TEXT NOT NULL DEFAULT '[]'"),
                                 ("device_tokens", "pw_fp", "TEXT")):
             if col not in {r["name"] for r in _conn.execute(f"PRAGMA table_info({table})")}:
                 _conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
@@ -152,7 +163,14 @@ def job_dict(r) -> dict:
             "reject_reason": r["reject_reason"]}
 
 
+def _office_json(r):
+    try:
+        return json.loads(r["office"]) if r["office"] else None
+    except (KeyError, IndexError, ValueError):
+        return None
+
+
 def upload_dict(r) -> dict:
     return {"id": r["id"], "filename": r["filename"], "size": r["size"], "source_type": r["source_type"],
             "pages": r["pages"], "first_page_orientation": r["orientation"], "created_at": r["created_at"],
-            "expires_at": r["expires_at"]}
+            "expires_at": r["expires_at"], "office": _office_json(r)}

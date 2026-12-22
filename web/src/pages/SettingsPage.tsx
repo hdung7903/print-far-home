@@ -85,13 +85,14 @@ function TokensSection() {
 
 type PForm = {
   force_monochrome: boolean; default_duplex: Duplex | ""; max_copies: string; max_pages_per_job: string; approval_over_pages: string;
-  hours_on: boolean; start: string; end: string; guest_daily_page_limit: string;
+  hours_on: boolean; start: string; end: string; guest_daily_page_limit: string; allow_scan: boolean; guest_allow_scan: boolean;
 };
 const toForm = (p: Policy): PForm => ({
   force_monochrome: p.force_monochrome, default_duplex: p.default_duplex ?? "", max_copies: String(p.max_copies),
   max_pages_per_job: p.max_pages_per_job != null ? String(p.max_pages_per_job) : "", approval_over_pages: p.approval_over_pages != null ? String(p.approval_over_pages) : "",
   hours_on: !!p.allowed_hours, start: p.allowed_hours?.start ?? "07:00", end: p.allowed_hours?.end ?? "22:00",
   guest_daily_page_limit: p.guest_daily_page_limit != null ? String(p.guest_daily_page_limit) : "",
+  allow_scan: p.allow_scan ?? false, guest_allow_scan: p.guest_allow_scan ?? false,
 });
 const intOrNull = (v: string) => (v.trim() === "" ? null : Number(v));
 const badInt = (n: number | null, min: number, max: number) => n !== null && (!Number.isInteger(n) || n < min || n > max);
@@ -145,6 +146,7 @@ function PolicySection() {
       max_pages_per_job: intOrNull(cur.max_pages_per_job), approval_over_pages: intOrNull(cur.approval_over_pages),
       allowed_hours: cur.hours_on ? { start: cur.start, end: cur.end, tz: q.data!.allowed_hours?.tz ?? "Asia/Ho_Chi_Minh" } : null,
       guest_daily_page_limit: intOrNull(cur.guest_daily_page_limit),
+      allow_scan: cur.allow_scan, guest_allow_scan: cur.guest_allow_scan,
     });
   };
   return (
@@ -152,6 +154,14 @@ function PolicySection() {
       <div className="space-y-1 p-5">
         <h2 id="h-policy" className="text-lg">Chính sách in</h2>
         <p className="text-sm text-muted">Áp dụng cho người dùng và khách. Quản trị viên không bị giới hạn.</p>
+      </div>
+      <div className="flex items-center justify-between gap-3 px-5 py-3">
+        <div><div className="font-medium">Cho người dùng quét tài liệu</div><div className="text-xs text-muted">Người vào bằng link mời có thể quét từ máy in đa năng. Người được cho phép có thể quét bất cứ thứ gì đang nằm trên mặt kính/khay của máy quét ở nhà.</div></div>
+        <Switch checked={cur.allow_scan} onChange={(v) => set({ allow_scan: v })} label="Cho người dùng quét tài liệu" />
+      </div>
+      <div className="flex items-center justify-between gap-3 px-5 py-3">
+        <div><div className="font-medium">Cho khách quét tài liệu</div><div className="text-xs text-muted">Người vào bằng mật khẩu chung. Mặc định tắt.</div></div>
+        <Switch checked={cur.guest_allow_scan} onChange={(v) => set({ guest_allow_scan: v })} label="Cho khách quét tài liệu" />
       </div>
       <div className="flex items-center justify-between gap-3 px-5 py-3">
         <div><div className="font-medium">Chỉ in đen trắng</div><div className="text-xs text-muted">Mọi lệnh in được đổi sang đen trắng để tiết kiệm mực.</div></div>

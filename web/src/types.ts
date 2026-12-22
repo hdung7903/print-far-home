@@ -36,6 +36,8 @@ export type Printer = {
   is_default: boolean;
   capabilities: Capabilities;
   status?: PrinterReport | null;
+  /** Admin paused dispatch for this printer (docs/CONTRACT-v8.md): jobs wait in the hub queue. */
+  paused?: boolean;
 };
 
 export type Agent = {
@@ -87,7 +89,14 @@ export type Upload = {
   first_page_orientation: "portrait" | "landscape";
   created_at: number;
   expires_at: number;
+  office?: OfficeInfo | null;
 };
+
+export type OfficeScaling = "original" | "fit_width" | "one_page" | "actual";
+export type OfficeSheet = { name: string; rows: number; cols: number; hidden: boolean; empty: boolean };
+export type OfficeInfo =
+  | { kind: "spreadsheet"; sheets: OfficeSheet[]; selected: string[]; scaling: OfficeScaling | ""; has_drawings?: boolean; note?: string }
+  | { kind: "presentation" | "document" };
 
 export type CheckStatus = "ok" | "warn" | "fail" | "info";
 export type Check = { id: string; title: string; status: CheckStatus; detail: string; fix?: string; printer_id?: string };
@@ -125,6 +134,9 @@ export type Job = {
   person_name?: string | null;
   pages_estimate?: number | null;
   reject_reason?: string | null;
+  /** Own queued jobs only (admin: all): 1-based place on the printer. */
+  queue_position?: number;
+  printer_paused?: boolean;
 };
 
 export type Role = "admin" | "user";
@@ -208,6 +220,8 @@ export type Policy = {
   approval_over_pages: number | null;
   allowed_hours: { start: string; end: string; tz: string } | null;
   guest_daily_page_limit: number | null;
+  allow_scan: boolean;
+  guest_allow_scan: boolean;
 };
 export type AuditEntry = { id: number; ts: number; actor: string; action: string; target: string; detail: string };
 export type RestoreResult = {
@@ -224,4 +238,29 @@ export type Dashboard = {
   pending_pairing: number;
   alerts: { level: "error" | "warn"; text: string; since: number }[];
   top_people_30d: { name: string; pages: number }[];
+  monthly?: MonthlyStats;
+};
+
+export type PersonMonth = { name: string; jobs: number; pages: number; color_pages: number; mono_pages: number };
+export type MonthlyStats = { month: string; people: PersonMonth[] };
+
+export type QueueJob = { id: string; filename: string; person_name: string; pages_estimate: number; status: JobStatus; message: string;
+  created_at: number; kind: "file" | "test"; position?: number };
+export type PrinterQueue = {
+  agent_id: string; agent_name: string; printer_id: string; name: string; online: boolean; paused: boolean;
+  active: QueueJob[]; queued: QueueJob[];
+};
+export type HistoryFilter = { person?: string; printer?: string; agent_id?: string; status?: string; date_from?: string; date_to?: string; q?: string };
+export type HistoryPage = { items: Job[]; total: number; page: number; page_size: number; pages: number };
+export type ScanMode = "Color" | "Gray" | "Lineart";
+export type ScanSource = "Flatbed" | "ADF";
+export type ScanFormat = "pdf" | "jpeg";
+export type Scanner = {
+  agent_id: string; agent_name: string; online: boolean; id: string; name: string;
+  sources: ScanSource[]; resolutions: number[]; modes: ScanMode[];
+};
+export type ScanOptions = { resolution: number; mode: ScanMode; source: ScanSource; format: ScanFormat };
+export type Scan = {
+  id: string; agent_id: string; scanner: string; scanner_name: string; state: "pending" | "scanning" | "done" | "failed";
+  error: string; options: ScanOptions; format: ScanFormat; mime: string; size: number; created_at: number; updated_at: number; ready: boolean;
 };

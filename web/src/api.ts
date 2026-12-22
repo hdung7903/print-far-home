@@ -1,4 +1,4 @@
-import type { AuditEntry, RestoreResult, CreatedInvite, Dashboard, Invite, Person, Policy, TelegramCfg, AdminToken, Agent, CreatedToken, PersonalToken, SetupStatus, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
+import type { AuditEntry, RestoreResult, CreatedInvite, Dashboard, HistoryFilter, HistoryPage, Invite, PrinterQueue, Person, Policy, Scan, ScanOptions, Scanner, TelegramCfg, AdminToken, Agent, CreatedToken, PersonalToken, SetupStatus, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
 
 type UnauthHandler = () => void;
 let onUnauth: UnauthHandler = () => {};
@@ -72,10 +72,19 @@ export const api = {
   rejectPairing: (id: string) => request<{ ok: boolean }>(`/api/agents/pairing/${encodeURIComponent(id)}`, { method: "DELETE" }),
   deleteAgent: (id: string) => request<{ ok: boolean }>(`/api/agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
   printers: () => request<Printer[]>("/api/printers"),
+  scanners: () => request<{ allowed: boolean; scanners: Scanner[] }>("/api/scanners"),
+  scans: () => request<Scan[]>("/api/scans"),
+  getScan: (id: string) => request<{ scan: Scan }>(`/api/scans/${encodeURIComponent(id)}`).then((r) => r.scan),
+  startScan: (agent_id: string, scanner: string, options: ScanOptions) =>
+    request<{ scan: Scan }>("/api/scans", json({ agent_id, scanner, options })).then((r) => r.scan),
+  deleteScan: (id: string) => request<{ ok: boolean }>(`/api/scans/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  scanToPrint: (id: string) => request<{ upload: Upload }>(`/api/scans/${encodeURIComponent(id)}/print`, { method: "POST" }).then((r) => r.upload),
   testPrint: (agent_id: string, printer_id: string) =>
     request<{ job: Job }>("/api/printers/test", json({ agent_id, printer_id })),
   jobs: (limit = 50) => request<Job[]>(`/api/jobs?limit=${limit}`),
   getUpload: (id: string) => request<{ upload: Upload }>(`/api/uploads/${encodeURIComponent(id)}`).then((r) => r.upload),
+  setOffice: (id: string, sheets: string[], scaling: string) =>
+    request<{ upload: Upload }>(`/api/uploads/${encodeURIComponent(id)}/office`, json({ sheets, scaling })).then((r) => r.upload),
   deleteUpload: (id: string) => request<{ ok: boolean }>(`/api/uploads/${encodeURIComponent(id)}`, { method: "DELETE" }),
   createJob: (v: { upload_id: string; agent_id: string; printer_id: string; options: PrintOptions }) =>
     request<{ job: Job }>("/api/jobs", json(v)).then((r) => r.job),
@@ -85,6 +94,17 @@ export const api = {
   approveJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}/approve`, { method: "POST" }),
   rejectJob: (id: string, reason?: string) => request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}/reject`, json({ reason: reason || undefined })),
   dashboard: () => request<Dashboard>("/api/dashboard"),
+  queue: () => request<{ printers: PrinterQueue[] }>("/api/queue").then((r) => r.printers),
+  queuePause: (agent_id: string, printer_id: string) => request<{ ok: boolean }>("/api/queue/pause", json({ agent_id, printer_id })),
+  queueResume: (agent_id: string, printer_id: string) => request<{ ok: boolean }>("/api/queue/resume", json({ agent_id, printer_id })),
+  queueCancelAll: (agent_id: string, printer_id: string) => request<{ ok: boolean; canceled: number }>("/api/queue/cancel-all", json({ agent_id, printer_id })),
+  queueReorder: (id: string, direction: "up" | "down" | "top" | "bottom") =>
+    request<{ ok: boolean }>(`/api/queue/jobs/${encodeURIComponent(id)}/reorder`, json({ direction })),
+  queueMove: (id: string, agent_id: string, printer_id: string) =>
+    request<{ ok: boolean }>(`/api/queue/jobs/${encodeURIComponent(id)}/move`, json({ agent_id, printer_id })),
+  queueRetry: (id: string) => request<{ ok: boolean }>(`/api/queue/jobs/${encodeURIComponent(id)}/retry`, { method: "POST" }),
+  history: (f: HistoryFilter, page: number, pageSize = 30) =>
+    request<HistoryPage>(`/api/jobs/history?${historyQuery(f, { page: String(page), page_size: String(pageSize) })}`),
   people: () => request<Person[]>("/api/people"),
   createPerson: (name: string) => request<Person>("/api/people", json({ name })),
   patchPerson: (id: string, p: { name?: string; disabled?: boolean; daily_page_limit?: number | null }) =>
@@ -116,8 +136,18 @@ export const api = {
   cancelJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
-export const pageImageUrl = (uploadId: string, n: number, w = 240) =>
-  `/api/uploads/${encodeURIComponent(uploadId)}/pages/${n}.png?w=${w}`;
+export function historyQuery(f: HistoryFilter, extra: Record<string, string> = {}): string {
+  const q = new URLSearchParams(extra);
+  for (const [k, v] of Object.entries(f)) if (v) q.set(k, v);
+  return q.toString();
+}
+export const historyCsvUrl = (f: HistoryFilter) => `/api/jobs/history.csv?${historyQuery(f)}`;
+
+/** `v` busts the browser cache when a spreadsheet is re-rendered with other sheets / scaling (same upload id). */
+export const pageImageUrl = (uploadId: string, n: number, w = 240, v = "") =>
+  `/api/uploads/${encodeURIComponent(uploadId)}/pages/${n}.png?w=${w}${v ? `&v=${encodeURIComponent(v)}` : ""}`;
+export const uploadVersion = (u: { pages: number; office?: { kind: string; selected?: string[]; scaling?: string } | null }) =>
+  u.office?.kind === "spreadsheet" ? `${u.pages}-${u.office.scaling}-${(u.office.selected ?? []).join("|")}`.slice(0, 120) : "";
 export const pdfUrl = (uploadId: string) => `/api/uploads/${encodeURIComponent(uploadId)}/pdf`;
 
 /** Upload one file (multipart, XHR for progress). Server converts to PDF before responding. */
@@ -152,3 +182,6 @@ export function uploadFile(
     xhr.send(fd);
   });
 }
+
+export const scanFileUrl = (id: string) => `/api/scans/${encodeURIComponent(id)}/file`;
+export const scanPreviewUrl = (id: string) => `/api/scans/${encodeURIComponent(id)}/preview`;

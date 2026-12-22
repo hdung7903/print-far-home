@@ -2,7 +2,7 @@
 import json
 import time
 
-from . import db, hub, notify, pairing, policy
+from . import db, hub, jobqueue, notify, pairing, policy
 
 OFFLINE_AFTER = 5 * 60.0
 _since: dict[tuple[str, str], tuple[str, float]] = {}   # (agent, printer) -> (issue text, first seen)
@@ -89,7 +89,7 @@ def alerts(now: float | None = None) -> list[dict]:
     return out
 
 
-def dashboard(now: float | None = None) -> dict:
+def dashboard(now: float | None = None, month: str | None = None) -> dict:
     now = now or time.time()
     printers = []
     for a in db.q("SELECT * FROM agents ORDER BY created_at"):
@@ -108,4 +108,5 @@ def dashboard(now: float | None = None) -> dict:
             "pending_approval": db.q1("SELECT COUNT(*) AS n FROM jobs WHERE status=?", (db.PENDING,))["n"],
             "pending_pairing": len(pairing.list_pending()),
             "alerts": alerts(now),
+            "monthly": jobqueue.monthly_people(month, now),
             "top_people_30d": [{"name": r["name"], "pages": int(r["pages"])} for r in top]}

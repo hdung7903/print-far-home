@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Printer as PrinterIcon, History, Cpu, LogOut, Settings as SettingsIcon, LayoutDashboard, Users, Ellipsis } from "lucide-react";
+import { Printer as PrinterIcon, History, Cpu, LogOut, Settings as SettingsIcon, LayoutDashboard, Users, Ellipsis, ListOrdered, ScanLine } from "lucide-react";
 import { api, setUnauthHandler } from "./api";
 import { cn } from "./util";
 import { go, parseHash, useHashParams, type View } from "./route";
@@ -10,7 +10,9 @@ import JobsPage from "./pages/JobsPage";
 import DevicesPage from "./pages/DevicesPage";
 import SettingsPage from "./pages/SettingsPage";
 import DashboardPage from "./pages/DashboardPage";
+import QueuePage from "./pages/QueuePage";
 import PeoplePage from "./pages/PeoplePage";
+import ScanPage from "./pages/ScanPage";
 import IphonePage from "./pages/IphonePage";
 import InvitePage from "./pages/InvitePage";
 import SetupWizard from "./pages/SetupWizard";
@@ -22,6 +24,7 @@ type NavItem = { id: View; label: string; icon: typeof PrinterIcon };
 const NAV_ADMIN: NavItem[] = [
   { id: "dashboard", label: "Tổng quan", icon: LayoutDashboard },
   { id: "print", label: "In", icon: PrinterIcon },
+  { id: "queue", label: "Hàng chờ", icon: ListOrdered },
   { id: "jobs", label: "Lịch sử", icon: History },
   { id: "people", label: "Người dùng", icon: Users },
   { id: "devices", label: "Thiết bị", icon: Cpu },
@@ -35,7 +38,7 @@ const NAV_USER: NavItem[] = [
 function viewFromHash(role: Role | null): View {
   const v = parseHash().view;
   if (!v) return role === "admin" ? "dashboard" : "print";
-  if (v === "print" || v === "jobs" || v === "iphone") return v;
+  if (v === "print" || v === "jobs" || v === "iphone" || v === "scan") return v;
   return role === "admin" ? v : "print";
 }
 
@@ -54,6 +57,8 @@ export default function App() {
   const [moreOpen, setMoreOpen] = useState(false);
   const dash = useQuery({ queryKey: ["dashboard"], queryFn: api.dashboard, enabled: role === "admin", refetchInterval: 10000, retry: false });
   const pendingCount = dash.data?.pending_approval ?? 0;
+  const scanners = useQuery({ queryKey: ["scanners"], queryFn: api.scanners, enabled: !!role, refetchInterval: 30000, retry: false });
+  const canScan = !!scanners.data?.allowed && scanners.data.scanners.length > 0;
   const [view, setViewState] = useState<View>(() => viewFromHash(role));
 
   useEffect(() => {
@@ -127,7 +132,8 @@ export default function App() {
     );
   }
 
-  const NAV = isAdmin ? NAV_ADMIN : NAV_USER;
+  const base = isAdmin ? NAV_ADMIN : NAV_USER;
+  const NAV: NavItem[] = canScan ? base.flatMap((n) => (n.id === "print" ? [n, { id: "scan" as View, label: "Quét", icon: ScanLine }] : [n])) : base;
   const cur: View = view === "iphone" || NAV.some((n) => n.id === view) ? view : isAdmin ? "dashboard" : "print";
   const home: View = isAdmin ? "dashboard" : "print";
   const MOBILE_MAIN = NAV.length > 2 ? NAV.slice(0, 3) : NAV;
@@ -182,7 +188,9 @@ export default function App() {
       <main className="p-4 pb-[calc(var(--nav-h)+var(--safe-bottom)+1rem)] md:p-8 md:pb-8">
         {isAdmin && cur === "dashboard" && <DashboardPage />}
         {isAdmin && cur === "people" && <PeoplePage />}
+        {isAdmin && cur === "queue" && <QueuePage />}
         {cur === "print" && <PrintPage me={me.data} />}
+        {cur === "scan" && <ScanPage scanners={scanners.data?.scanners ?? []} />}
         {cur === "jobs" && <JobsPage role={role} />}
         {cur === "iphone" && <IphonePage me={me.data} />}
         {isAdmin && cur === "devices" && <DevicesPage />}
@@ -191,7 +199,7 @@ export default function App() {
 
       <nav
         aria-label="Điều hướng chính"
-        className={cn("fixed inset-x-0 bottom-0 z-20 grid border-t border-line bg-surface pb-safe md:hidden", MORE.length ? "grid-cols-4" : "grid-cols-2")}
+        className={cn("fixed inset-x-0 bottom-0 z-20 grid border-t border-line bg-surface pb-safe md:hidden", ({ 2: "grid-cols-2", 3: "grid-cols-3", 4: "grid-cols-4" } as Record<number, string>)[MOBILE_MAIN.length + (MORE.length ? 1 : 0)] ?? "grid-cols-4")}
       >
         {MOBILE_MAIN.map((n) => (
           <button

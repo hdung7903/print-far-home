@@ -28,6 +28,7 @@ export const TONE_TEXT: Record<Tone, string> = { ok: "text-ok", warn: "text-warn
 
 /** Plain-language printer status for pickers and badges. */
 export function printerStatus(p: Printer): { label: string; tone: Tone; usable: boolean } {
+  if (p.paused) return { label: "Tạm dừng", tone: "warn", usable: true };
   if (!p.online) return { label: "Ngoại tuyến", tone: "mute", usable: true };
   switch (p.state) {
     case "idle": return { label: "Sẵn sàng", tone: "ok", usable: true };

@@ -232,7 +232,7 @@ def _remember(path: str, version: str, current: str, sha: str) -> None:
         prev = bootstrap.wheel_path(current)
         prev_sha = _cached_sha(prev) if os.path.isfile(prev) else ""  # hub-verified sha recorded when it was cached
         dest = bootstrap.wheel_path(version)
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        bootstrap.ensure_private_dir(os.path.dirname(dest))
         shutil.copyfile(path, dest + ".tmp")
         os.chmod(dest + ".tmp", 0o600)  # bootstrap only trusts cached wheels that are ours and not group/world-writable
         os.replace(dest + ".tmp", dest)

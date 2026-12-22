@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.4.0
+- **In Excel/Word/PowerPoint tốt hơn**: chọn sheet và co giãn (vừa chiều ngang, một trang mỗi sheet, 100%, hoặc giữ nguyên file gốc — mặc định khi file có biểu đồ/hình), CSV sang bảng, nhiều slide mỗi trang; báo lỗi file có mật khẩu, chặn zip bomb, LibreOffice tắt macro, có thời gian chờ và giới hạn song song.
+- **Quản lý hàng chờ (admin)**: tạm dừng/tiếp tục từng máy in ở hub (job vẫn xếp hàng, người dùng thấy "Tạm dừng"), sắp xếp lên/xuống, hủy cả hàng chờ, chuyển job sang máy in khác tương thích, thử lại job lỗi (giữ file tối đa 7 ngày). Người dùng thấy "Đang chờ: thứ N" cho job của mình.
+- **Lịch sử có lọc và xuất CSV** (UTF-8 BOM, chống formula injection) và thống kê theo người trong tháng ở Tổng quan. Chi tiết: `docs/CONTRACT-v8.md`.
+- **Quét tài liệu**: quét từ máy in đa năng Brother (USB) ngay trên iPhone, nhận PDF/JPEG. Agent Linux/macOS dùng SANE (`scanimage`, gói `sane-utils`), Windows chưa hỗ trợ. Trang "Quét" (nguồn giấy, màu, độ phân giải, định dạng), tải về / chia sẻ / in bản này; giữ 24 giờ; chính sách `allow_scan` (người có tên, mặc định tắt: admin phải cho phép; người được phép quét được mọi thứ trên mặt kính/khay máy quét) và `guest_allow_scan` (khách, mặc định tắt). Xem `docs/CONTRACT-v8.md`.
+- **Bảo mật in Office**: CSV luôn thành văn bản (không công thức); xlsx ghi lại chỉ giữ giá trị (công thức không có giá trị lưu sẵn thành ô trống); bỏ liên kết ngoài trong docx/xlsx/pptx, LibreOffice không có mạng (proxy chết, và `unshare -rn`/`bwrap` nếu môi trường cho phép), giới hạn bộ nhớ (`SOFFICE_MAX_MEM_MB`, mặc định 2048) và xử lý openpyxl trong tiến trình riêng; bảng quá 1.000.000 ô in nguyên bản.
+
 ## v2.3.0
 - **Trạng thái máy in**: agent đọc mức mực/drum và trạng thái (hết giấy, kẹt giấy, nắp mở, ngoại tuyến) qua IPP của CUPS hoặc cờ win32print; trang Thiết bị hiện thanh mức, trang In cảnh báo khi máy có sự cố; thông báo Telegram khi chuyển sang trạng thái lỗi.
 - **Thông báo đẩy (Web Push)**: in xong/lỗi/được duyệt/bị từ chối báo về iPhone (PWA trên Màn hình chính, iOS 16.4+) và Android; admin nhận lệnh chờ duyệt và cảnh báo máy in. VAPID tự sinh, chỉ gửi tới dịch vụ push đã biết (chống SSRF).

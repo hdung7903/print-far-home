@@ -54,7 +54,7 @@ function JobCard({ j, name }: { j: Job | undefined; name: string }) {
         })}
       </ol>}
       {pending && <p className="mt-3 text-sm text-warn" role="status">Chờ chủ máy duyệt. File này khá lớn nên cần được đồng ý trước khi in. Bạn có thể hủy nếu không cần nữa.</p>}
-      {j?.status === "queued" && <p className="mt-3 text-sm text-muted">Đang chờ máy tính ở nhà nhận lệnh{j.message ? `: ${j.message}` : ""}</p>}
+      {j?.status === "queued" && <p className="mt-3 text-sm text-muted">{j.printer_paused ? "Máy in đang tạm dừng, lệnh sẽ in khi chủ máy bật lại" : "Đang chờ máy tính ở nhà nhận lệnh"}{j.queue_position ? ` (đang chờ: thứ ${j.queue_position})` : ""}{j.message ? `: ${j.message}` : ""}</p>}
       {j && j.status !== "queued" && !pending && j.message && !bad && <p className="mt-3 text-sm text-muted">{j.message}</p>}
       {j?.status === "completed" && <p className="mt-3 text-sm text-ok">Đã in xong. Lấy giấy ở máy in nhé.</p>}
       {bad && <p className="mt-3 text-sm text-err" role="alert">{j!.status === "canceled" ? (j!.reject_reason ? `Chủ máy từ chối: ${j!.reject_reason}` : j!.message || "Đã hủy lệnh in.") : j!.message || "Máy in báo lỗi. Kiểm tra giấy và nắp máy rồi thử lại."}</p>}

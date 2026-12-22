@@ -9,13 +9,14 @@ import platform
 import shutil
 import socket
 import tempfile
+import threading
 import time
 from typing import Any, Dict, Optional
 
 import httpx
 import websockets
 
-from . import __version__, bootstrap, printerstatus, selfupdate
+from . import __version__, bootstrap, printerstatus, scanner, selfupdate
 from .backends.base import Backend, BackendError
 from .state import JobStore, default_state_path
 
@@ -85,6 +86,8 @@ class Agent:
         self._pending_update: Optional[Dict[str, Any]] = None
         self._updating = False
         self.backoff_path = selfupdate.default_backoff_path()
+        self.scanners = scanner.ScannerService()
+        self._scan_runs: Dict[str, Any] = {}  # scan_id -> (scanner id, cancel Event, task)
 
     # ------------------------------------------------------------ connection loop
     async def run(self) -> None:
@@ -132,6 +135,7 @@ class Agent:
             self._status_sent = {}
             self._status_kick = asyncio.Event()
             status_task = asyncio.ensure_future(self._status_loop())
+            scanner_task = asyncio.ensure_future(self._scanner_loop())
             try:
                 async for raw in ws:
                     try:
@@ -142,6 +146,7 @@ class Agent:
             finally:
                 poller.cancel()
                 status_task.cancel()
+                scanner_task.cancel()
         # normal close without exception: surface close code if any
         code = getattr(ws, "close_code", None)
         if code == 4401:
@@ -202,6 +207,84 @@ class Agent:
             except asyncio.TimeoutError:
                 pass
 
+    # ------------------------------------------------------------ scanners (docs/CONTRACT-v8.md "Scanning")
+    async def _scanner_loop(self) -> None:
+        """Detect scanners (slow `scanimage -L`, so off the printer loop) and report on change or every 5 minutes."""
+        last, sent = "", 0.0
+        while True:
+            try:
+                wire = await asyncio.to_thread(self.scanners.refresh)
+                js, now = json.dumps(wire, sort_keys=True, ensure_ascii=False), time.time()
+                if js != last or now - sent >= 300:
+                    await self._send({"type": "scanners", "scanners": wire})
+                    last, sent = js, now
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.debug("Lỗi dò máy quét: %s", e)
+            await asyncio.sleep(scanner.REFRESH_EVERY)
+
+    async def _scan_status(self, scan_id: str, state: str, error: str = "") -> None:
+        await self._send({"type": "scan_status", "scan_id": scan_id, "state": state, "error": error})
+
+    async def _on_scan(self, msg: Dict[str, Any]) -> None:
+        scan_id, sid = str(msg.get("scan_id", "")), str(msg.get("scanner", ""))
+        if not scan_id or len(scan_id) > 64 or not scan_id.replace("-", "").replace("_", "").isalnum():
+            return
+        if scan_id in self._scan_runs:
+            return
+        if self.scanners.active_for(sid) or any(r[0] == sid for r in self._scan_runs.values()):
+            await self._scan_status(scan_id, "failed", "Máy quét đang bận")
+            return
+        ev = threading.Event()
+        task = asyncio.ensure_future(self._run_scan(scan_id, sid, msg.get("options"), ev))
+        self._scan_runs[scan_id] = (sid, ev, task)
+        self._bg.add(task)
+        task.add_done_callback(self._bg.discard)
+
+    async def _run_scan(self, scan_id: str, sid: str, options: Any, ev: threading.Event) -> None:
+        work = tempfile.mkdtemp(prefix="pfh-scan-")
+        try:
+            await self._scan_status(scan_id, "scanning")
+            if sid not in self.scanners.found and not scanner.unsupported_reason():
+                await asyncio.to_thread(self.scanners.refresh, True)
+            path, mime = await asyncio.to_thread(self.scanners.scan, sid, options, work, ev)
+            await self._upload_scan(scan_id, path, mime)
+            await self._scan_status(scan_id, "done")
+        except asyncio.CancelledError:
+            ev.set()
+            raise
+        except scanner.ScanError as e:
+            await self._scan_status(scan_id, "failed", str(e))
+        except Exception as e:
+            log.error("Quét %s lỗi: %s: %s", scan_id, type(e).__name__, e)
+            await self._scan_status(scan_id, "failed", "Quét không thành công (%s)" % type(e).__name__)
+        finally:
+            self._scan_runs.pop(scan_id, None)
+            shutil.rmtree(work, ignore_errors=True)
+
+    async def _upload_scan(self, scan_id: str, path: str, mime: str) -> None:
+        size = os.path.getsize(path)
+        if size > scanner.MAX_BYTES:
+            raise scanner.ScanError("Bản quét quá lớn (trên 50 MB)")
+        url = self.cfg.server.rstrip("/") + "/api/agent/scans/" + scan_id
+
+        async def body():
+            with open(path, "rb") as f:
+                while True:
+                    chunk = await asyncio.to_thread(f.read, 65536)
+                    if not chunk:
+                        return
+                    yield chunk
+        headers = {"Authorization": "Bearer " + self.cfg.token, "Content-Type": mime, "Content-Length": str(size)}
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=15.0), follow_redirects=False) as c:
+                r = await c.post(url, headers=headers, content=body())
+        except httpx.HTTPError as e:
+            raise scanner.ScanError("Không gửi được bản quét lên hub (%s)" % type(e).__name__)
+        if r.status_code != 200:
+            raise scanner.ScanError("Hub từ chối bản quét (HTTP %d)" % r.status_code)
+
     # ------------------------------------------------------------ messages
     async def _handle(self, msg: Dict[str, Any]) -> None:
         t = msg.get("type")
@@ -211,6 +294,12 @@ class Agent:
             await self._on_cancel(str(msg.get("job_id", "")))
         elif t == "update":
             await self._on_update(msg)
+        elif t == "scan":
+            await self._on_scan(msg)
+        elif t == "scan_cancel":
+            run = self._scan_runs.get(str(msg.get("scan_id", "")))
+            if run:
+                run[1].set()
         elif t == "diagnose":
             task = asyncio.ensure_future(self._on_diagnose(str(msg.get("request_id", ""))))
             self._bg.add(task)
