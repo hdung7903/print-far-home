@@ -211,3 +211,10 @@ def test_new_dependency_fails_clearly(tmp_path):
                    "Requires-Dist: pywin32; sys_platform == 'win32'\n")
     msg_ = raises(selfupdate.check_deps, str(w))
     assert "some-brand-new-lib-xyz" in msg_ and "httpx" not in msg_ and "pywin32" not in msg_
+
+
+def test_ts_net_name_needs_https_for_updates():
+    from pfh_agent import selfupdate
+    assert not selfupdate.secure_server("http://hub.tail1234.ts.net:8000")
+    assert selfupdate.secure_server("https://hub.tail1234.ts.net")
+    assert selfupdate.secure_server("http://100.101.102.103:8000")

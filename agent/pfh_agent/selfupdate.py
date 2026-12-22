@@ -88,6 +88,10 @@ def secure_server(server: str) -> bool:
     host = u.hostname or ""
     if u.scheme.lower() == "https":
         return bool(host)
+    # Names (*.ts.net, localhost aliases) are not enough over plain http: if MagicDNS is down a LAN DNS spoof could
+    # point them elsewhere. Only literal loopback / tailnet IPs qualify; use https for ts.net names.
+    if host.rstrip(".").lower().endswith(".ts.net"):
+        return False
     return u.scheme.lower() == "http" and trusted_http_host(host)
 
 
