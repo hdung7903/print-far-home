@@ -13,6 +13,7 @@ from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
 from PIL import Image, ImageOps
+import pillow_heif
 from pillow_heif import register_heif_opener
 
 from . import config, pdfwork
@@ -20,7 +21,18 @@ from .safe_env import safe_env
 
 log = logging.getLogger("pfh.convert")
 
-register_heif_opener()  # iPhone photos (.heic/.heif) open through the same Pillow pipeline, same pixel limits
+# iPhone photos (.heic/.heif) open through the same Pillow pipeline, same pixel limits. Thumbnails, depth and
+# auxiliary images are never used: do not parse them.
+pillow_heif.options.THUMBNAILS = False
+pillow_heif.options.DEPTH_IMAGES = False
+pillow_heif.options.AUX_IMAGES = False
+register_heif_opener()
+Image.init()  # register every plugin id now: Image.open(formats=...) raises KeyError for ids not loaded yet
+# (MPO has no id of its own: iPhone multi-picture JPEGs open through "JPEG")
+# Only these decoders ever run on uploads (never EPS -> Ghostscript, or any other plugin, whatever the extension).
+IMAGE_FORMATS = ["PNG", "JPEG", "GIF", "BMP", "TIFF", "WEBP", "HEIF"]
+# Per-frame and per-file pixel cap (a 48 MP iPhone photo is ~48M px; RGB at 60 MP is ~180 MB).
+PIXEL_CAP = 60_000_000
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".heic", ".heif"}
 OFFICE_EXT = {".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf", ".txt", ".csv"}
@@ -75,12 +87,12 @@ def _image_to_pdf(src: Path, out: Path) -> None:
     W, H = 1654, 2339
     pages = []
     try:
-        with Image.open(src) as im:
+        with Image.open(src, formats=IMAGE_FORMATS) as im:
             n = min(getattr(im, "n_frames", 1), MAX_FRAMES)
             # Pillow's decompression-bomb check runs once in Image.open (primary image only). Multi-image
             # HEIC / multi-page TIFF can hide a huge later frame behind a tiny first one: check every frame's
             # header size before decoding it, plus a total budget across frames.
-            limit = (Image.MAX_IMAGE_PIXELS or 0) * 2  # Pillow's hard-error threshold
+            limit = min(PIXEL_CAP, (Image.MAX_IMAGE_PIXELS or PIXEL_CAP) * 2)  # Pillow's hard-error threshold or ours
             total = 0
             for i in range(n):
                 im.seek(i)

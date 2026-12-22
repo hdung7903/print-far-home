@@ -78,3 +78,19 @@ def test_multi_image_heic_hidden_big_frame_rejected(monkeypatch):
     with admin() as a:
         r = a.post("/api/uploads", files={"file": ("multi.heic", b.getvalue(), "image/heic")})
         assert r.status_code == 400 and "lớn" in r.json()["detail"]
+
+
+def test_eps_posing_as_jpg_is_not_decoded():
+    # EPS would make Pillow run Ghostscript; only the allowlisted decoders may run on uploads
+    eps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\nshowpage\n"
+    with admin() as a:
+        r = a.post("/api/uploads", files={"file": ("photo.jpg", eps, "image/jpeg")})
+        assert r.status_code == 400
+
+
+def test_project_pixel_cap(monkeypatch):
+    from app import convert
+    monkeypatch.setattr(convert, "PIXEL_CAP", 5000)
+    with admin() as a:
+        r = a.post("/api/uploads", files={"file": ("p.heic", heic_bytes((100, 100)), "image/heic")})
+        assert r.status_code == 400

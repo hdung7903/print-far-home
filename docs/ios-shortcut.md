@@ -72,3 +72,5 @@ thì mọi mã cá nhân bị thu hồi và phải tạo lại.
   hành động **Lấy giá trị từ điển** cho khoá `detail` rồi **Hiển thị thông báo (Show Notification)** với giá trị đó
   (có thể bọc trong **Nếu (If)** "có giá trị").
 - Mỗi người tối đa 10 mã và 10 lần chia sẻ/nhập link mỗi phút.
+- **Đừng chia sẻ lại phím tắt đã cài** trên máy mình: mã cá nhân bạn dán lúc cài nằm trong đó. Muốn gửi cho người khác, đưa link gốc của chủ máy.
+- **Chọn nhiều ảnh một lúc** thì chỉ ảnh đầu tiên được gửi. Mỗi lần chia sẻ một ảnh (hoặc gộp thành PDF trước).
