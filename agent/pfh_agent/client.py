@@ -24,8 +24,11 @@ log = logging.getLogger("pfh_agent.client")
 
 PRINTER_POLL = 5.0
 PRINTER_RESEND = 60.0
-JOB_POLL = 3.0
+JOB_POLL = 1.0   # spooler enumeration is cheap; a finished job is reported within about a second
+WAIT_PREFIX = "Đang chờ "  # Windows backend: other people's jobs ahead of ours in the spool queue
 MSG_REFRESH_MIN = 10.0
+URGENT_MIN = 2.0       # minimum gap between immediate (waiting enter/leave, clear) sends
+WAIT_CONFIRM_POLLS = 2  # consecutive polls with others ahead before the waiting message is shown
 STATUS_POLL = 60.0
 STATUS_RESEND = 600.0
 JOB_TIMEOUT = 30 * 60
@@ -67,6 +70,7 @@ class JobRun:
         self.handle: Any = None
         self.canceled = False
         self.task: Optional[asyncio.Task] = None
+        self.persisted: Any = None
 
 
 class Agent:
@@ -555,7 +559,11 @@ class Agent:
 
     def _persist(self, run: JobRun) -> None:
         try:
-            self.store.put(run.job_id, self.backend.export_handle(run.handle))
+            rec = self.backend.export_handle(run.handle)
+            if run.persisted == rec:  # polled every second: write only on a real change
+                return
+            self.store.put(run.job_id, rec)
+            run.persisted = rec
         except Exception as e:
             log.warning("Không lưu được state job %s: %s", run.job_id, e)
 
@@ -564,17 +572,27 @@ class Agent:
             if run.canceled:  # cancel arrived before handle existed
                 await asyncio.to_thread(self.backend.cancel, run.handle)
             deadline = time.time() + JOB_TIMEOUT
-            last_m, last_sent = "", 0.0
+            last_m, last_sent, wait_streak = "", 0.0, 0
             while True:
-                await asyncio.sleep(JOB_POLL)
                 state = await asyncio.to_thread(self.backend.job_state, run.handle)
                 if state == "printing":
                     self._persist(run)
                     m = await asyncio.to_thread(self.backend.job_message, run.handle) or ""
-                    if m != last_m and not run.canceled and (not m or time.time() - last_sent >= MSG_REFRESH_MIN):
-                        # e.g. spooler job stuck on an error; at most one refresh per 10 s, clearing is immediate
+                    # Immediate (at most one per URGENT_MIN): clearing a message and leaving the "waiting behind
+                    # other jobs" state; entering it needs WAIT_CONFIRM_POLLS consecutive polls (a count flapping
+                    # 0<->1 must not flicker the user's screen). Any other change, or N going down, is throttled
+                    # to one refresh per MSG_REFRESH_MIN.
+                    is_wait, was_wait = m.startswith(WAIT_PREFIX), last_m.startswith(WAIT_PREFIX)
+                    entering = is_wait and not was_wait
+                    wait_streak = wait_streak + 1 if entering else 0
+                    now = time.time()
+                    urgent = not m or is_wait != was_wait
+                    due = (now - last_sent >= URGENT_MIN) if urgent else (now - last_sent >= MSG_REFRESH_MIN)
+                    if entering and wait_streak < WAIT_CONFIRM_POLLS:
+                        due = False
+                    if m != last_m and not run.canceled and due:
                         await self._status(run, "printing", m or "Đang in")
-                        last_m, last_sent = m, time.time()
+                        last_m, last_sent = m, now
                 if run.canceled:
                     await self._status(run, "canceled", "Đã hủy")
                     return
@@ -596,6 +614,7 @@ class Agent:
                         log.warning("cancel sau timeout lỗi: %s", e)
                     await self._status(run, "failed", "Quá thời gian chờ in")
                     return
+                await asyncio.sleep(JOB_POLL)
         except asyncio.CancelledError:
             raise
         except Exception as e:

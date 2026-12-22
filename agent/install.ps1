@@ -65,18 +65,50 @@ function Find-Python {
     return $null
 }
 
+# SumatraPDF.exe must be the real portable build: VersionInfo names SumatraPDF, is not the installer, and is not a stub.
+# A bad copy (an installer renamed, a truncated file) exits 0 on -print-to and prints nothing.
+function Test-SumatraExe($exe) {
+    try {
+        # SumatraPDF switches to installer mode when its file name contains "install" (the installer also has the app's version resource)
+        if ([IO.Path]::GetFileName($exe).ToLower().Contains("install")) { return $false }
+        $f = Get-Item -LiteralPath $exe -ErrorAction Stop
+        $len = $f.Length
+        try {  # a symlink reports its own tiny size: measure the target (LinkTarget on PS 7, Target on PS 5.1)
+            $t = $f.LinkTarget
+            if (-not $t) { $t = $f.Target }
+            if ($t) {
+                $tp = @($t)[0]
+                if (-not [IO.Path]::IsPathRooted($tp)) { $tp = Join-Path $f.DirectoryName $tp }
+                if (Test-Path -LiteralPath $tp -PathType Leaf) { $len = (Get-Item -LiteralPath $tp).Length }
+            }
+        } catch { }
+        if ($len -lt 1MB) { return $false }
+        $vi = $f.VersionInfo
+        $name = "$($vi.ProductName) $($vi.FileDescription)"
+        if ($name -notmatch "SumatraPDF") { return $false }
+        if ("$($vi.FileDescription)" -match "install") { return $false }
+        return $true
+    } catch { return $false }
+}
+
 function Find-Sumatra {
-    if ($env:PFH_SUMATRA -and (Test-Path $env:PFH_SUMATRA -PathType Leaf) -and ([IO.Path]::GetFileName($env:PFH_SUMATRA) -like "SumatraPDF*.exe")) { return $env:PFH_SUMATRA }
+    if ($env:PFH_SUMATRA -and (Test-Path $env:PFH_SUMATRA -PathType Leaf) -and ([IO.Path]::GetFileName($env:PFH_SUMATRA) -like "SumatraPDF*.exe")) {
+        if (Test-SumatraExe $env:PFH_SUMATRA) { return $env:PFH_SUMATRA }
+        Write-Warning "PFH_SUMATRA ($env:PFH_SUMATRA) khong phai SumatraPDF portable hop le - bo qua"
+    }
     $c = @("$env:ProgramFiles\SumatraPDF\SumatraPDF.exe", "${env:ProgramFiles(x86)}\SumatraPDF\SumatraPDF.exe",
            "$env:LOCALAPPDATA\SumatraPDF\SumatraPDF.exe", "$env:LOCALAPPDATA\Microsoft\WinGet\Links\SumatraPDF.exe")
-    $hit = $c | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    $hit = $c | Where-Object { $_ -and (Test-Path $_) -and (Test-SumatraExe $_) } | Select-Object -First 1
     if ($hit) { return $hit }
+    foreach ($bad in ($c | Where-Object { $_ -and (Test-Path $_) -and -not (Test-SumatraExe $_) })) {
+        Write-Warning "Bo qua $bad (khong phai SumatraPDF portable hop le: bo cai dat hoac file hong)"
+    }
     # PATH last: well-known install folders win over anything a user-writable PATH entry provides.
     $pathExe = Get-Command SumatraPDF.exe -ErrorAction SilentlyContinue
-    if ($pathExe) { return $pathExe.Source }
+    if ($pathExe -and (Test-SumatraExe $pathExe.Source)) { return $pathExe.Source }
     $pk = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages"
     if (Test-Path $pk) {
-        $f = Get-ChildItem -Path $pk -Filter "SumatraPDF*.exe" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1
+        $f = Get-ChildItem -Path $pk -Filter "SumatraPDF*.exe" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Where-Object { Test-SumatraExe $_.FullName } | Select-Object -First 1
         if ($f) { return $f.FullName }
     }
     return $null
@@ -139,10 +171,37 @@ if (-not $sumatra) {
     Write-Host "==> Cai SumatraPDF"
     Install-Winget "SumatraPDF.SumatraPDF"
     $sumatra = Find-Sumatra
+    if (-not $sumatra) {
+        # winget missing/failed, or only a bad copy (installer / broken exe) was found: take the SHA-pinned portable build
+        Write-Host "==> Tai SumatraPDF portable $sumatraVersion (SHA-256 co dinh)"
+        Install-SumatraPortable
+        $sumatra = Find-Sumatra
+    }
     if (-not $sumatra) { throw "Van khong tim thay SumatraPDF. Chep SumatraPDF.exe vao %LOCALAPPDATA%\SumatraPDF\ hoac dat `$env:PFH_SUMATRA='F:\path\SumatraPDF.exe'` roi chay lai." }
 }
 
 $dir = Join-Path $env:LOCALAPPDATA "pfh-agent"
+# Stop the old agent BEFORE touching the venv: it holds Scripts\pythonw.exe and the .pyd files open.
+$taskName = "PrintFarHome Agent"
+# Stop the running agent (supervisor + worker, and the venv pythonw launcher processes) so the new one is the only one.
+function Stop-OldAgent {
+    Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    $venv = $dir.TrimEnd("\") + "\"
+    $pids = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -match "^pythonw?\.exe$" -and $_.ProcessId -ne $PID -and (
+            ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($venv, [StringComparison]::OrdinalIgnoreCase)) -or
+            ($_.CommandLine -and $_.CommandLine -like "*pfh_agent*" -and $_.CommandLine.IndexOf($dir, [StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+            ($_.CommandLine -and $_.CommandLine -match "\s-m\s+pfh_agent(\s|$)")) } |  # an orphan base interpreter
+        ForEach-Object { $_.ProcessId })
+    # the base interpreter started by a venv launcher lives outside the venv: take it by parent / command line too
+    $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+    $kids = @($all | Where-Object { $pids -contains $_.ParentProcessId -and $_.Name -match "^pythonw?\.exe$" } | ForEach-Object { $_.ProcessId })
+    $all = @($pids + $kids | Select-Object -Unique)
+    foreach ($id in $all) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+    $end = (Get-Date).AddSeconds(5)
+    while ($all.Count -gt 0 -and (Get-Date) -lt $end -and @(Get-Process -Id $all -ErrorAction SilentlyContinue).Count -gt 0) { Start-Sleep -Milliseconds 250 }
+}
+Stop-OldAgent
 Write-Host "==> Tao venv: $dir"
 & $py -m venv $dir
 if ($LASTEXITCODE -ne 0) { throw "Tao venv that bai (ma $LASTEXITCODE)" }
@@ -178,7 +237,6 @@ $me = "$env:USERDOMAIN\$env:USERNAME"
 Write-Host "==> Ghi cau hinh: $cfgPath"
 
 # Tu cap nhat: agent thoat ma 75 -> pfh_agent tu chay lai chinh no (vong lap trong __main__), con task restart-on-failure la lop du phong.
-$taskName = "PrintFarHome Agent"
 $vpyw = Join-Path $dir "Scripts\pythonw.exe"
 $action = New-ScheduledTaskAction -Execute $vpyw -Argument "-m pfh_agent --config `"$cfgPath`""
 $settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
@@ -212,5 +270,6 @@ if (-not $token) {
         throw "Ghep noi that bai (ma $LASTEXITCODE)"
     }
 }
+Stop-OldAgent
 Start-ScheduledTask -TaskName $taskName
 Write-Host "==> Xong. Agent dang chay (task '$taskName')."

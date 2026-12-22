@@ -299,10 +299,94 @@ def _rollback(m: dict, current: str) -> bool:
     return ok
 
 
+LOCK_WAIT = 15.0
+WORKER_LOCK_EXIT = 3  # worker.lock still held after LOCK_WAIT: the supervisor retries later (never a clean stop)
+_worker_lock = None  # held for the life of the worker process
+LOCK_RETRY = 0.5
+LOCK_OFFSET = 1 << 20      # Windows: the locked byte lives far past the pid so other processes can still read it
+_USE_MSVCRT = os.name == "nt"
+
+
+def _try_lock(f) -> bool:
+    """One non-blocking attempt. Raises ImportError when this platform has no usable lock primitive.
+    msvcrt.locking is mandatory (a locked range cannot be read by others), hence the byte at LOCK_OFFSET
+    (Windows allows locking past EOF) while the pid sits at offset 0."""
+    if _USE_MSVCRT:
+        import msvcrt
+        try:
+            f.seek(LOCK_OFFSET)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        finally:
+            f.seek(0)
+    else:
+        import fcntl
+        try:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+    return True
+
+
+def _lock_holder(path: str) -> str:
+    try:
+        with open(path, "rb") as f:
+            return f.read(32).decode("ascii", "replace").strip() or "?"
+    except OSError:
+        return "?"
+
+
+def acquire_lock(name: str, wait: float = 0.0):
+    """Take the OS lock on <state>/<name> (released automatically when the process dies, never inherited by a
+    child; the holder writes its pid at offset 0). Retries every LOCK_RETRY up to `wait` seconds. Returns the open
+    file, None when it stayed locked, or False when locking is impossible (the caller then runs unguarded)."""
+    path = os.path.join(state_dir(), name)
+    try:
+        ensure_private_dir(state_dir())
+        f = open(path, "a+b")
+    except OSError:
+        return False
+    deadline = time.time() + wait
+    try:
+        while not _try_lock(f):
+            if time.time() >= deadline:
+                f.close()
+                return None
+            time.sleep(LOCK_RETRY)
+    except ImportError:
+        f.close()
+        return False
+    try:
+        f.seek(0)
+        f.truncate()
+        f.write(str(os.getpid()).encode("ascii"))
+        f.flush()
+    except OSError:
+        pass
+    return f
+
+
+def _lock_supervisor():
+    """Single-supervisor lock; waits up to LOCK_WAIT for an old supervisor that is still exiting."""
+    return acquire_lock("supervisor.lock", LOCK_WAIT)
+
+
 def _supervise(argv: list) -> int:
     """Windows: Task Scheduler is not a reliable restarter, so relaunch the real process ourselves. Relaunches on 75
     quickly and on any other failure after a delay (so a crash loop reaches startup_check's rollback); a child that
     keeps dying within 30 s gives up after 12 tries (the scheduled task's restart-on-failure takes over)."""
+    lock = _lock_supervisor()
+    if lock is None:  # never stack supervisors; the holder did not exit within LOCK_WAIT
+        msg = ("pfh-agent: WARNING another supervisor (pid %s) still holds supervisor.lock after %.0f s, "
+               "exiting; stop the old agent processes or reboot" % (_lock_holder(os.path.join(state_dir(), "supervisor.lock")), LOCK_WAIT))
+        sys.stderr.write(msg + "\n")
+        try:
+            with open(os.path.join(state_dir(), "agent-console.log"), "ab") as lf:
+                lf.write((time.strftime("%Y-%m-%d %H:%M:%S ") + "WARNING " + msg + "\n").encode("utf-8", "replace"))
+        except OSError:
+            pass
+        return 0
     env = dict(os.environ, PFH_SUPERVISED="1")
     args = [sys.executable, "-m", "pfh_agent"] + list(argv)
     # agent.log is the child's rotating log (app.setup_logging); this file only catches what bypasses
@@ -329,7 +413,15 @@ def _supervise(argv: list) -> int:
                 out.close()
         if rc == 0:
             return 0
+        if rc == WORKER_LOCK_EXIT:
+            # Another worker (an orphan, or a dead one whose lock Windows has not released yet) holds worker.lock:
+            # retry later and take over once it is gone. Not a crash, so no quick_fails / rollback counting.
+            quick_fails = 0
+            time.sleep(30)
+            continue
         if rc == RESTART_EXIT_CODE:
+            # Self-update: this same supervisor starts the next worker (never a new supervisor under the old one),
+            # so after any number of updates there is one supervisor and one worker.
             quick_fails = 0
             time.sleep(2)
             continue
@@ -353,6 +445,16 @@ def main(argv=None) -> int:
     elif _interactive_root():
         pass  # e.g. "sudo pfh-agent diagnose" on a root-owned tree: never run the rollback machinery as root here
     else:
+        if sys.platform == "win32":
+            # Supervised worker: never two workers. Taken before startup_check so a lock wait is not counted as a
+            # failed start of a new version (rollback).
+            global _worker_lock
+            _worker_lock = acquire_lock("worker.lock", LOCK_WAIT)
+            if _worker_lock is None:
+                sys.stderr.write("%s WARNING pfh-agent: worker.lock held by pid %s after %.0f s, retrying later\n"
+                                 % (time.strftime("%Y-%m-%d %H:%M:%S"),
+                                    _lock_holder(os.path.join(state_dir(), "worker.lock")), LOCK_WAIT))
+                return WORKER_LOCK_EXIT
         try:
             from . import __version__
             if startup_check(__version__):
