@@ -35,6 +35,7 @@ NOTIFY = {"media-empty": ("hết giấy", "Hết giấy"), "media-jam": ("kẹt 
 
 _lock = threading.Lock()   # serialises read-modify-write of one agent's status map
 _last_status: dict[tuple[str, str], float] = {}
+MIN_INTERVAL = 5.0  # seconds between accepted statuses per printer (agents send every 60 s or on change)
 
 
 def _text(v, n: int) -> str:
@@ -106,7 +107,7 @@ def on_status(aid: str, agent_name: str, msg: dict, now: float | None = None) ->
     with _lock:
         stamp = now or time.time()
         key = (aid, pid)
-        if stamp - _last_status.get(key, 0) < 5:
+        if stamp - _last_status.get(key, 0) < MIN_INTERVAL:
             return False
         _last_status[key] = stamp
         cur = _load(db.agent_by_id(aid))

@@ -37,10 +37,7 @@ def test_store_view_and_notify_dedupe(clean):
     db.set_setting("telegram_chat_id", "42")
     assert not ps.on_status(AG, "Nhà v5", {"printer": "ghost", "status": st()})  # unknown printer
     assert not ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": {"state": "x"}})
-    t0 = time.time() + 100
-    assert ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st()}, now=t0) and sent == []
-    assert not ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st(state="printing")}, now=t0 + 2)
-    assert ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st(state="printing")}, now=t0 + 6)
+    assert ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st()}) and sent == []
     # transition into media-empty notifies once, even when repeated or re-reported
     assert ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st(state="stopped", reasons=["media-empty"])})
     assert len(sent) == 1 and "HL" in sent[0][2] and "Hết giấy" in sent[0][2]
@@ -100,3 +97,12 @@ def test_api_shape_and_websocket(clean):
             up = [p for p in c.get("/api/printers").json() if p["agent_id"] == AG][0]
             assert up["uri"] == "" and set(up["status"]) == {"state", "warning", "blocking", "checked_at"}
             assert "markers" not in json.dumps(up)
+
+
+def test_status_throttle(clean, monkeypatch):
+    from app import printerstatus as ps
+    monkeypatch.setattr(ps, "MIN_INTERVAL", 5.0)
+    t0 = time.time()
+    assert ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st()}, now=t0)
+    assert not ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st(state="printing")}, now=t0 + 2)
+    assert ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st(state="printing")}, now=t0 + 6)

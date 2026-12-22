@@ -35,3 +35,11 @@ def _webpush_no_network(monkeypatch, tmp_path):
     webpush.reset_key()
     yield
     webpush.reset_key()
+
+
+@pytest.fixture(autouse=True)
+def _no_status_throttle(monkeypatch):
+    """Most tests send printer statuses back to back; the throttle test re-enables it explicitly."""
+    from app import printerstatus
+    monkeypatch.setattr(printerstatus, "MIN_INTERVAL", 0.0)
+    printerstatus._last_status.clear()
