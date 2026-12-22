@@ -7,7 +7,7 @@ async function login(page: Page) {
   await page.goto('/');
   await page.getByLabel('Mật khẩu', { exact: true }).fill('share1234');
   await page.getByRole('button', { name: 'Đăng nhập' }).click();
-  await expect(page.getByRole('heading', { name: /Thả file/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /Thả file|Chọn file để in/ })).toBeVisible();
 }
 
 test('print page: upload PDF, preview, options, copies, print', async ({ page }) => {
