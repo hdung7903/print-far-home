@@ -1116,6 +1116,8 @@ def patch_person(pid: str, body: PersonPatch):
         db.x("UPDATE jobs SET person_name=? WHERE owner=?", (name, people.owner_of(pid)))
     if "disabled" in sent and body.disabled is not None:
         db.x("UPDATE people SET disabled=? WHERE id=?", (int(body.disabled), pid))
+        if body.disabled:
+            db.x("DELETE FROM push_subs WHERE owner=?", (people.owner_of(pid),))
     if "daily_page_limit" in sent:
         db.x("UPDATE people SET daily_page_limit=? WHERE id=?", (body.daily_page_limit, pid))
     audit.log("admin", "person_update", pid, ", ".join(sorted(k for k in sent if k in ("name", "disabled", "daily_page_limit"))))

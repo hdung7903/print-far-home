@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
-from . import channel, db
+from . import channel, db, webpush
 
 log = logging.getLogger("pfh.notify")
 
@@ -112,8 +112,6 @@ def _submit(fn, *args) -> None:
 def emit(kind: str, subject: str, text: str, link_path: str | None = None) -> bool:
     """Queue a notification unless unconfigured or the same (kind, subject) was sent within 15 minutes."""
     try:
-        if config() is None:
-            return False
         now = time.monotonic()
         with _lock:
             for k in [k for k, t in _seen.items() if now - t > DEDUPE]:
@@ -121,6 +119,9 @@ def emit(kind: str, subject: str, text: str, link_path: str | None = None) -> bo
             if (kind, subject) in _seen:
                 return False
             _seen[(kind, subject)] = now
+        pushed = webpush.admin_alert(kind, text, link_path) > 0  # Web Push to admin devices, independent of Telegram
+        if config() is None:
+            return pushed
         _submit(_deliver, text, link_path)
         return True
     except Exception as e:

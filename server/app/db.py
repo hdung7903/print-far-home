@@ -46,6 +46,10 @@ CREATE TABLE IF NOT EXISTS telegram_links (
   chat_id INTEGER PRIMARY KEY, person_id TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS telegram_jobs (
   job_id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS push_subs (
+  endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, owner TEXT NOT NULL, role TEXT NOT NULL,
+  pw_fp TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS push_owner ON push_subs(owner);
 CREATE TABLE IF NOT EXISTS telegram_printed (
   upload_id TEXT PRIMARY KEY, created_at REAL NOT NULL);
 """
