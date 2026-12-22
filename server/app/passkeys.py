@@ -57,18 +57,45 @@ def _hit(key: str, limit: int) -> bool:
     return True
 
 
+SHARED_OPTIONS_PER_MIN = 300
+
+
+def _ip_key(ip: str) -> str:
+    """IPv6 clients are keyed by their /64 (one host usually owns the whole prefix)."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if a.version == 6:
+        if a.ipv4_mapped:
+            return str(a.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{a}/64", strict=False))
+    return str(a)
+
+
 def options_allowed(ip: str) -> bool:
-    if auth.is_shared_ip(ip):  # a proxy/gateway address stands for many people: only the table limit applies
-        return True
-    return _hit(ip, OPTIONS_PER_MIN)
+    if auth.is_shared_ip(ip):  # a proxy/gateway address stands for many people: a much higher cap
+        return _hit("shared:" + ip, SHARED_OPTIONS_PER_MIN)
+    return _hit(_ip_key(ip), OPTIONS_PER_MIN)
 
 
 REGISTER_PER_MIN = 5
 
 
+GUEST_REGISTER_PER_MIN = 20
+
+
 def register_allowed(p: dict) -> bool:
-    """Per-identity cap on registration ceremonies (a signed-in guest must not be able to fill the challenge table)."""
+    """Per-identity cap on registration ceremonies (a signed-in guest must not be able to fill the challenge table).
+    Every share-password login gets a fresh owner bucket, so all guests together also share one cap."""
+    if not p.get("person") and not _hit("reg:share", GUEST_REGISTER_PER_MIN):
+        return False
     return _hit("reg:" + identity_key(p), REGISTER_PER_MIN)
+
+
+def alert_subject(p: dict) -> str:
+    """Notify dedupe key: per named person; one for all share-password guests (fresh owner bucket per login)."""
+    return p["owner"] if p.get("person") else SHARE
 
 
 def identity_key(p: dict) -> str:
@@ -152,7 +179,8 @@ def clean_label(v: str) -> str:
 def _store_challenge(ch: bytes, kind: str, bind: str = "", handle: str = "") -> None:
     now = time.time()
     db.x("DELETE FROM passkey_challenges WHERE expires<?", (now,))
-    if db.q1("SELECT COUNT(*) AS n FROM passkey_challenges")["n"] >= MAX_CHALLENGES:
+    # Each kind has its own pool, so an anonymous login-options flood can't block signed-in registration.
+    if db.q1("SELECT COUNT(*) AS n FROM passkey_challenges WHERE kind=?", (kind,))["n"] >= MAX_CHALLENGES:
         raise Busy("Máy chủ đang bận, thử lại sau ít phút")  # never evict live challenges
     db.x("INSERT INTO passkey_challenges(challenge,kind,bind,user_handle,expires) VALUES(?,?,?,?,?)",
          (bytes_to_base64url(ch), kind, bind, handle, now + CHALLENGE_TTL))

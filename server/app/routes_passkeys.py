@@ -64,7 +64,7 @@ async def register_verify(body: CredBody, request: Request):
     audit.log(audit.actor_of(p), "passkey_register", out["id"], out["label"])
     who = p["person"]["name"] if p.get("person") else "Khách dùng mật khẩu chung"
     ip = request.client.host if request.client else ""
-    notify.emit("passkey_register", passkeys.identity_key(p), f"Print Far Home: passkey mới được lưu cho {notify.safe_name(who)} "
+    notify.emit("passkey_register", passkeys.alert_subject(p), f"Print Far Home: passkey mới được lưu cho {notify.safe_name(who)} "
                 f"({notify.safe_name(out['label'])}, IP {notify.safe_name(ip, 45)}). Không phải bạn? Xóa ở trang Người dùng.",
                 "/#/people")
     return JSONResponse({"ok": True, "passkey": out}, headers=NO_STORE)

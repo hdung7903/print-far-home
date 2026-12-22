@@ -522,7 +522,42 @@ def test_register_alert_deduped_per_identity_and_register_capped(monkeypatch):
     c = guest()
     register(c)
     register(c)
-    assert len(subjects) == 2 and subjects[0] == subjects[1] and subjects[0].startswith("share:")
+    assert len(subjects) == 2 and subjects[0] == subjects[1] == "share"
     for _ in range(passkeys.REGISTER_PER_MIN - 2):
         assert c.post("/api/passkeys/register/options").status_code == 200
     assert c.post("/api/passkeys/register/options").status_code == 429
+
+
+def test_shared_ip_higher_cap_and_ipv6_keyed_by_64():
+    from app import passkeys
+    for _ in range(passkeys.SHARED_OPTIONS_PER_MIN):
+        assert passkeys.options_allowed("10.0.0.7")
+    assert not passkeys.options_allowed("10.0.0.7")
+    for i in range(passkeys.OPTIONS_PER_MIN):
+        assert passkeys.options_allowed(f"2a00:1450:1:2::{i + 1:x}")
+    assert not passkeys.options_allowed("2a00:1450:1:2:ffff::1")
+    assert passkeys.options_allowed("2a00:1450:1:3::1")
+
+
+def test_login_flood_does_not_block_registration(monkeypatch):
+    from app import passkeys
+    monkeypatch.setattr(passkeys, "MAX_CHALLENGES", 3)
+    c = pub()
+    for _ in range(3):
+        assert c.post("/api/passkeys/login/options").status_code == 200
+    assert c.post("/api/passkeys/login/options").status_code == 429
+    assert register(guest())[1].status_code == 200
+
+
+def test_all_guests_share_one_register_cap():
+    from app import passkeys
+    n = 0
+    while n < passkeys.GUEST_REGISTER_PER_MIN + 1:
+        c = guest()
+        for _ in range(passkeys.REGISTER_PER_MIN):
+            r = c.post("/api/passkeys/register/options")
+            n += 1
+            if n > passkeys.GUEST_REGISTER_PER_MIN:
+                assert r.status_code == 429
+                return
+            assert r.status_code == 200
