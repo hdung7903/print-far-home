@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import agent_ws, audit, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, linkimport, monitor, notify, pairing, pdfprep, pdfwork, people, policy, uploads
+from . import agent_ws, audit, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, linkimport, monitor, notify, pairing, pdfprep, pdfwork, people, policy, printerstatus, uploads
 
 log = logging.getLogger("pfh.routes")
 router = APIRouter()
@@ -200,7 +200,8 @@ def _printers(row, role: str = "admin") -> list[dict]:
                     "uri": p.get("uri", "") if role == "admin" else "", "state": p.get("state", "unknown"),
                     "message": p.get("message", ""), "is_brother": bool(p.get("is_brother", False)),
                     "connection": p.get("connection", "other"), "is_default": bool(p.get("is_default", False)),
-                    "capabilities": agent_ws.clean_caps(p.get("capabilities"))})
+                    "capabilities": agent_ws.clean_caps(p.get("capabilities")),
+                    "status": printerstatus.view(row, str(p.get("id", "")), role, online)})
     return out
 
 

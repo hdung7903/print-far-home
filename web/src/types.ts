@@ -8,6 +8,19 @@ export type Capabilities = {
   quality: ("draft" | "normal" | "high")[];
 };
 
+export type SupplyKind = "toner" | "drum" | "ink" | "other";
+export type PrinterSupply = { name: string; level: number | null; kind: SupplyKind; color: string };
+/** Supply/state report from the agent (docs/CONTRACT-v7.md). Users only get state/warning/blocking. */
+export type PrinterReport = {
+  state: "idle" | "printing" | "stopped" | "unknown";
+  warning: string;
+  blocking: boolean;
+  checked_at: number;
+  reasons?: string[];
+  markers?: PrinterSupply[];
+  accepting?: boolean;
+};
+
 export type Printer = {
   agent_id: string;
   agent_name: string;
@@ -22,6 +35,7 @@ export type Printer = {
   connection: "usb" | "network" | "other";
   is_default: boolean;
   capabilities: Capabilities;
+  status?: PrinterReport | null;
 };
 
 export type Agent = {

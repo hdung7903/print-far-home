@@ -10,6 +10,7 @@ import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from .. import printerstatus
 from ..capabilities import capabilities_from_win, empty_capabilities
 from .base import Backend, BackendError, make_test_pdf, normalize_options, preprocessed_set
 
@@ -173,6 +174,20 @@ class WindowsBackend(Backend):
                         "connection": connection_of_port(port), "is_default": name == default,
                         "capabilities": self.capabilities(name, port)})
         return out
+
+    def printer_status(self, printer_id: str) -> Optional[Dict[str, Any]]:
+        if win32print is None:
+            return None
+        try:
+            h = win32print.OpenPrinter(printer_id)
+            try:
+                info = win32print.GetPrinter(h, 2)
+            finally:
+                win32print.ClosePrinter(h)
+        except Exception as e:
+            log.debug("GetPrinter %s: %s", printer_id, e)
+            return printerstatus.unknown_status()
+        return printerstatus.status_from_win(info.get("Status", 0), info.get("Attributes", 0))
 
     # ---- sumatra
     def find_sumatra(self) -> Optional[str]:

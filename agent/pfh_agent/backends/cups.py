@@ -12,6 +12,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlparse
 
+from .. import printerstatus
 from ..capabilities import (capabilities_from_ppd, empty_capabilities, gray_choice, parse_lpoptions_l,
                             ppd_option, resolution_for_quality)
 from .base import Backend, BackendError, make_test_pdf, normalize_options, preprocessed_set
@@ -690,6 +691,11 @@ class CupsBackend(Backend):
                 "is_brother": True, "connection": "usb", "is_default": False,
                 "capabilities": empty_capabilities()})
         return result
+
+    def printer_status(self, printer_id: str) -> Optional[Dict[str, Any]]:
+        if printer_id.startswith(NODRIVER_PREFIX) or not PRINTER_NAME_RE.match(printer_id):
+            return None
+        return printerstatus.query_cups(printer_id)
 
     # ---- printing
     def _submit(self, args: List[str]) -> str:

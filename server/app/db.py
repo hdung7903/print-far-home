@@ -82,6 +82,7 @@ def init() -> None:
                                 ("jobs", "reject_reason", "TEXT NOT NULL DEFAULT ''"),
                                 ("agents", "last_update_at", "REAL"),
                                 ("agents", "last_update_error", "TEXT NOT NULL DEFAULT ''"),
+                                ("agents", "printer_status_json", "TEXT NOT NULL DEFAULT '{}'"),
                                 ("device_tokens", "pw_fp", "TEXT")):
             if col not in {r["name"] for r in _conn.execute(f"PRAGMA table_info({table})")}:
                 _conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")

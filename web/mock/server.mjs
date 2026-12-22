@@ -44,6 +44,12 @@ agents[0].printers = [printer(agents[0], {})];
 agents[1].printers = [printer(agents[1], { id: "Brother DCP", name: "Brother DCP-L2540DW", model: "DCP-L2540DW", connection: "network", is_default: false, capabilities: { duplex: null, color: null, media: [], trays: [], quality: [] } }),
   printer(agents[1], { id: "nd", name: "Brother MFC-7860", model: "MFC-7860DW", state: "no_driver", message: "Cài driver Brother", is_default: false, capabilities: { duplex: false, color: false, media: [], trays: [], quality: [] } })];
 
+// --- v2.3: printer supply status (admin gets details, users only state/warning/blocking). Set door-open/media-empty to see the print warning.
+agents[0].printers[0].status = { state: "idle", warning: "Sắp hết mực", blocking: false, checked_at: now(), reasons: ["toner-low"], accepting: true,
+  markers: [{ name: "Black Toner Cartridge", level: 18, kind: "toner", color: "#000000" }, { name: "Drum Unit", level: 72, kind: "drum", color: "" }] };
+agents[1].printers[0].status = null;
+const userView = (p) => ({ ...p, status: p.status ? { state: p.status.state, warning: p.status.warning, blocking: p.status.blocking, checked_at: p.status.checked_at } : null });
+
 // --- v2: uploads / png / diagnose ---
 const uploads = new Map();
 const crcT = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
@@ -434,7 +440,7 @@ const handler = (channel) => async (req, res) => {
     if (i >= 0) agents.splice(i, 1);
     return send(res, 200, { ok: true });
   }
-  if (p === "/api/printers" && req.method === "GET") return send(res, 200, flat());
+  if (p === "/api/printers" && req.method === "GET") return send(res, 200, role === "admin" ? flat() : flat().map(userView));
   const pub = ({ owner: o, ...j }) => ({ ...j, mine: o === owner });
   const mkjob = (kind, filename, size, agent_id, printer_id, options) => {
     const a = agents.find((x) => x.id === agent_id);

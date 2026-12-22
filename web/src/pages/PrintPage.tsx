@@ -392,6 +392,12 @@ export default function PrintPage({ me }: { me: Me }) {
                   : `Hôm nay bạn còn ${remaining} trên ${limit} trang (lệnh này dùng ${estimate}).`}
               </p>
             )}
+            {selected?.online && selected.status?.blocking && (
+              <p role="status" className="mb-1 flex items-start gap-1.5 text-xs text-warn">
+                <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden strokeWidth={1.75} />
+                <span>{selected.name}: {selected.status.warning}. Bạn vẫn có thể gửi lệnh in, máy sẽ in khi hết lỗi.</span>
+              </p>
+            )}
             <p className="mb-2 min-h-[20px] truncate text-sm" aria-live="polite">
               {uploading ? <span className="text-muted">Đang chuẩn bị file...</span> : summary ? <span className="font-medium">{summary}</span> : <span className="text-muted">Chưa có file nào sẵn sàng</span>}
             </p>
