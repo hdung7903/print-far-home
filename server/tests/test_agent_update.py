@@ -197,3 +197,4 @@ def test_agent_dist_cache_headers():
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     r = c.get("/agent/pfh_agent-2.0.0-py3-none-any.whl")
     assert r.status_code == 200 and "immutable" in r.headers["cache-control"]
+    assert c.get("/agent/pfh_agent-9.9.9-py3-none-any.whl").headers["cache-control"] == "no-store"  # 404

@@ -1317,15 +1317,16 @@ def agent_job_file(job_id: str, request: Request):
 
 @router.get("/agent/{filename}")
 def agent_dist(filename: str):
+    no_store = {"Cache-Control": "no-store"}  # also on 404: a miss before upload must not be cached
     if filename not in AGENT_FILES and not agentupdate.is_wheel_name(filename):
-        raise HTTPException(404, "Không tìm thấy")
+        raise HTTPException(404, "Không tìm thấy", headers=no_store)
     p = config.AGENT_DIST / filename
     if not p.is_file():
-        raise HTTPException(404, "Không tìm thấy")
+        raise HTTPException(404, "Không tìm thấy", headers=no_store)
     # install.sh / install.ps1 / pfh_agent.tar.gz change with every release and the install command pins the
     # tarball's SHA-256: a CDN (Cloudflare caches .gz/.ps1/.sh by extension) must never serve a stale copy.
     # Wheels are named by version, so they are immutable.
-    cache = "public, max-age=31536000, immutable" if filename not in AGENT_FILES else "no-store"
+    cache = "public, max-age=31536000, immutable" if agentupdate.is_wheel_name(filename) else "no-store"
     return FileResponse(p, headers={"Cache-Control": cache})
 
 
