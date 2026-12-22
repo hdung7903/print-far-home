@@ -212,18 +212,30 @@ CLOUDFLARE_NETS = tuple(ipaddress.ip_network(n) for n in (
     "2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32"))
 
 
+def cloudflare_mode() -> str:
+    """off | edge (header trusted only from Cloudflare ranges) | tunnel (all public traffic arrives through
+    cloudflared, so the header is also trusted when the resolved client is a private/internal hop)."""
+    v = os.environ.get("TRUST_CLOUDFLARE", "false").strip().lower()
+    if v == "tunnel":
+        return "tunnel"
+    return "edge" if v in ("1", "true", "yes", "edge") else "off"
+
+
 def trust_cloudflare() -> bool:
-    return os.environ.get("TRUST_CLOUDFLARE", "false").strip().lower() in ("1", "true", "yes")
+    return cloudflare_mode() != "off"
 
 
 def cloudflare_real_ip(app):
     """Runs AFTER proxy headers. When the resolved client is a Cloudflare edge, use CF-Connecting-IP.
     The header is trusted only from Cloudflare ranges, so a direct client cannot spoof it."""
     async def asgi(scope, receive, send):
-        if scope["type"] in ("http", "websocket") and trust_cloudflare():
+        mode = cloudflare_mode() if scope["type"] in ("http", "websocket") else "off"
+        if mode != "off":
             client = scope.get("client")
             a = _addr(client[0]) if client else None
-            if a is not None and any(a.version == n.version and a in n for n in CLOUDFLARE_NETS):
+            from_edge = a is not None and any(a.version == n.version and a in n for n in CLOUDFLARE_NETS)
+            via_tunnel = mode == "tunnel" and a is not None and not a.is_global
+            if from_edge or via_tunnel:
                 raw = next((v for k, v in scope.get("headers", []) if k == b"cf-connecting-ip"), None)
                 real = _addr(raw.decode("latin-1").strip()) if raw else None
                 if real is not None:

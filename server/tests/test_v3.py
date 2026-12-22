@@ -147,6 +147,16 @@ def test_cloudflare_real_ip(monkeypatch):
     with _NoLifespan(app, client=("127.0.0.1", 1)) as c:  # trusted proxy says client is a CF edge
         c.get("/", headers={**hdr, "X-Forwarded-For": "172.70.1.2"})
         assert seen["client"] == "203.0.113.9"
+    with _NoLifespan(app, client=("172.19.0.1", 1)) as c:  # edge mode: internal hop not trusted
+        c.get("/", headers=hdr)
+        assert seen["client"] == "172.19.0.1"
+    monkeypatch.setenv("TRUST_CLOUDFLARE", "tunnel")
+    with _NoLifespan(app, client=("172.19.0.1", 1)) as c:  # tunnel: cloudflared -> Traefik -> app
+        c.get("/", headers=hdr)
+        assert seen["client"] == "203.0.113.9"
+    with _NoLifespan(app, client=("8.8.4.4", 1)) as c:  # public non-CF peer still ignored
+        c.get("/", headers=hdr)
+        assert seen["client"] == "8.8.4.4"
     monkeypatch.setenv("TRUST_CLOUDFLARE", "false")
     with _NoLifespan(app, client=("172.70.1.2", 1)) as c:
         c.get("/", headers=hdr)
