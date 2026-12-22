@@ -5,7 +5,7 @@ import pytest
 
 from pfh_agent import app as appmod
 from pfh_agent import logtail
-from tests.test_state_client import FakeBackend, make_agent
+from test_state_client import FakeBackend, make_agent
 
 
 def _w(p, lines, enc="utf-8"):
