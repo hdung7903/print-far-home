@@ -90,8 +90,8 @@ $([ -n "$ALLOW_HTTP_LINE" ] && echo "    <key>PFH_ALLOW_HTTP</key><string>1</str
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>5</integer>
-  <key>StandardErrorPath</key><string>$DIR/agent.log</string>
-  <key>StandardOutPath</key><string>$DIR/agent.log</string>
+  <key>StandardErrorPath</key><string>$DIR/agent-console.log</string>
+  <key>StandardOutPath</key><string>$DIR/agent-console.log</string>
 </dict></plist>
 PLISTEOF
   chmod 600 "$PLIST"

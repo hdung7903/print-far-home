@@ -224,3 +224,11 @@ def test_setup_logging_unwritable_state_dir_is_silent(monkeypatch):
         for h in list(root.handlers):
             if h not in before:
                 root.removeHandler(h)
+
+
+def test_file_log_skipped_as_root_when_dir_not_root_owned(tmp_path, monkeypatch):
+    from pfh_agent import app
+    monkeypatch.setattr(app.os, "geteuid", lambda: 0, raising=False)
+    assert app._unsafe_for_root(str(tmp_path)) == (tmp_path.stat().st_uid != 0)
+    monkeypatch.setattr(app.os, "geteuid", lambda: 1000, raising=False)
+    assert app._unsafe_for_root(str(tmp_path)) is False

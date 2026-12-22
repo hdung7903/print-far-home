@@ -61,6 +61,17 @@ class _RedactFormatter(logging.Formatter):
         return out
 
 
+def _unsafe_for_root(d: str) -> bool:
+    """Running as root on POSIX with a log dir another user owns: that user could swap agent.log for a symlink."""
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is None or geteuid() != 0:
+        return False
+    try:
+        return os.stat(d).st_uid != 0
+    except OSError:
+        return True
+
+
 def log_file_path() -> str:
     return os.path.join(os.path.dirname(default_state_path()), "agent.log")
 
@@ -114,9 +125,11 @@ def setup_logging() -> _Redact:
     try:
         path = log_file_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        if _unsafe_for_root(os.path.dirname(path)):
+            raise OSError("log dir not root-owned while running as root: skipped")
         handlers.append(_SafeRotatingFileHandler(path, maxBytes=1024 * 1024, backupCount=3, encoding="utf-8"))
         if sys.platform == "darwin":
-            # launchd's StandardOutPath/ErrorPath is this same agent.log: stderr too would write every line twice
+            # launchd sends stdout/stderr to agent-console.log (crashes, stray prints): don't duplicate every line
             handlers = [h for h in handlers if type(h) is not logging.StreamHandler]
     except OSError as e:
         if sys.platform == "win32" and sys.stderr is not None:

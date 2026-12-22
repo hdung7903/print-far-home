@@ -156,3 +156,12 @@ def test_concurrent_requests_share_one_in_flight_call(client):
             t.join(10)
         assert [r.json()["text"] for r in out] == ["one", "one"]
         ws.send_json({"type": "ping"})
+
+
+def test_hub_redaction_linear_on_hostile_long_line():
+    import time
+    from app import logredact
+    t = time.monotonic()
+    out = logredact.redact_text("token" * 60000 + "\n" + "a." * 150000)
+    assert time.monotonic() - t < 2.0
+    assert all(len(l) <= logredact.MAX_LINE_CHARS for l in out.split("\n"))
