@@ -29,7 +29,7 @@ function ShortcutSection() {
     <section className="card space-y-3 p-5" aria-labelledby="h-shortcut">
       <h2 id="h-shortcut" className="text-lg">Phím tắt iPhone</h2>
       <p className="text-sm text-muted">
-        Dán link iCloud của phím tắt "In với Print Far Home" để người dùng iPhone cài ở trang Thêm vào iPhone.
+        Dán link iCloud của phím tắt "In file" để người dùng iPhone cài ở trang Thêm vào iPhone.
         Cách tạo phím tắt nằm trong <code>docs/ios-shortcut.md</code>.
       </p>
       <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); if (!bad) save.mutate(); }}>

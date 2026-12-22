@@ -1,93 +1,76 @@
 # Phím tắt iOS "In với Print Far Home"
 
-Phím tắt này cho phép bấm **Chia sẻ** trong Zalo, Messenger, Ảnh, Tệp, Safari... rồi chọn "In với Print Far Home".
-File được gửi lên hub, sau đó trang Print Far Home mở sẵn file đó để bạn chọn máy in và bấm In.
+Bấm **Chia sẻ** trong Zalo, Messenger, Ảnh, Tệp, Safari... rồi chọn phím tắt: file được gửi lên hub và trang
+Print Far Home mở sẵn file đó để bạn chọn máy in và bấm In. Ảnh HEIC của iPhone được hub đọc trực tiếp, không cần
+bước chuyển đổi.
 
-Apple không cho tạo sẵn file `.shortcut` có chữ ký, nên **chủ máy (admin) làm một lần** trên iPhone, rồi chia sẻ
-link iCloud cho mọi người. Mỗi người chỉ cần dán mã cá nhân của mình khi cài. Làm theo sẵn mất khoảng 3 phút.
+Apple không cho tạo sẵn file `.shortcut` có chữ ký, nên **chủ máy (admin) làm một lần** hai phím tắt nhỏ (mỗi cái 4 hành động),
+rồi chia sẻ link iCloud. Mỗi người chỉ cần dán mã cá nhân của mình khi cài. Mất khoảng 5 phút.
 
-Tên hành động bên dưới theo iOS tiếng Việt. Nếu máy bạn hiển thị khác một chút, hãy tìm theo ô tìm kiếm của
-ứng dụng Phím tắt (gõ vài chữ đầu).
+Mỗi hành động ghi tên tiếng Việt kèm tên tiếng Anh trong ngoặc. Nếu máy hiển thị khác, gõ vài chữ vào ô tìm kiếm hành động.
 
-## Phần A. Admin tạo phím tắt (làm một lần)
+Hub: `https://print.hdung7903.id.vn` (thay bằng địa chỉ của bạn).
 
-Cần: iPhone có ứng dụng **Phím tắt**, và địa chỉ hub, ví dụ `https://print.hdung7903.id.vn`.
+## Phần A. Admin tạo hai phím tắt (làm một lần)
 
-### 1. Tạo phím tắt mới
-1. Mở **Phím tắt** → bấm **+** (góc trên) → đặt tên **In với Print Far Home**.
-2. Bấm biểu tượng **(i)** (Chi tiết) → bật **Hiển thị trong Bảng chia sẻ**.
-3. Ở mục **Nhận**, chỉ chọn: **Tệp**, **Hình ảnh**, **PDF**, **URL**, **Văn bản**. Bỏ các loại khác.
-4. Mục "Nếu không có đầu vào": chọn **Tiếp tục** (hoặc "Yêu cầu" nếu muốn), rồi bấm xong.
+### Phím tắt 1: "In file"
+Mở **Phím tắt (Shortcuts)** → **+** → đặt tên **In file**. Bấm **(i)** (Chi tiết / Details):
+- Bật **Hiển thị trong Bảng chia sẻ (Show in Share Sheet)**.
+- **Nhận (Receive)**: chỉ chọn **Tệp (Files)**, **Hình ảnh (Images)**, **PDF**.
 
-### 2. Hành động "Văn bản" chứa mã cá nhân
-1. Thêm hành động **Văn bản**. Gõ tạm `MA_CA_NHAN` làm nội dung.
-2. Đây sẽ là **Câu hỏi khi nhập** (Import Question): vào **(i) → Thiết lập → Câu hỏi khi nhập**, thêm câu hỏi cho hành động
-   Văn bản này với nội dung: `Dán mã cá nhân từ trang Print Far Home`.
-   Nhờ vậy khi người khác cài phím tắt, iOS sẽ hỏi họ dán mã của riêng họ, mã của bạn không bị lộ.
-3. Thêm hành động **Đặt biến** (Set variable) đặt tên `Ma`, giá trị là "Văn bản" ở trên.
-   (Admin có thể dán mã của chính mình vào lúc thử, nhưng **đừng chia sẻ link khi trong ô còn mã thật**: hãy thay lại
-   thành `MA_CA_NHAN` hoặc để trống trước khi bấm Chia sẻ.)
-
-### 3. Gửi tới hub bằng "Lấy nội dung của URL"
-Phân biệt theo loại đầu vào bằng hành động **Nếu** (If), để xử lý file và link/văn bản khác nhau.
-
-**Nhánh 1: nếu Đầu vào phím tắt là Tệp / Hình ảnh / PDF**
-1. Thêm hành động **Nếu** → chọn **Đầu vào phím tắt** → điều kiện **là** → chọn **Tệp** (hoặc **Hình ảnh**/**PDF**).
-   Nếu đầu vào có thể là nhiều loại, thêm hành động **Lấy loại** (Get Type of) trước và so sánh với `Tệp`/`Hình ảnh`.
-2. Trong nhánh đó, thêm **Chuyển đổi hình ảnh** (Convert Image) sang **JPEG** nếu đầu vào là ảnh (ảnh HEIC của iPhone
-   hub chưa đọc được; JPEG thì in tốt). Với PDF/Tệp bỏ qua bước này.
-3. Thêm **Lấy nội dung của URL**:
+Thêm đúng 4 hành động:
+1. **Văn bản (Text)**: gõ `MA_CA_NHAN`.
+   Rồi vào **(i) → Thiết lập (Setup) → Câu hỏi khi nhập (Import Questions)**, thêm câu hỏi cho hành động này:
+   `Dán mã cá nhân từ trang Print Far Home`. Nhờ vậy mỗi người dán mã riêng của họ, mã của bạn không bị lộ.
+2. **Lấy nội dung của URL (Get Contents of URL)**:
    - URL: `https://print.hdung7903.id.vn/api/share`
-   - Bấm **Hiện thêm**:
-     - **Phương thức**: `POST`
-     - **Tiêu đề**: thêm khoá `Authorization`, giá trị `Bearer ` + biến **Ma** (nhớ có dấu cách sau chữ Bearer)
-     - **Nội dung yêu cầu**: `Biểu mẫu` (Form) → **Thêm trường mới** → loại **Tệp** → khoá `file` → giá trị **Đầu vào phím tắt**
-       (hoặc ảnh đã chuyển đổi).
+   - Bấm **Hiện thêm (Show More)**:
+     - Phương thức (Method): **POST**
+     - Tiêu đề (Headers): khoá `Authorization`, giá trị `Bearer ` (có dấu cách) rồi chèn biến **Văn bản (Text)** của bước 1
+     - Nội dung yêu cầu (Request Body): **Biểu mẫu (Form)** → **Thêm trường mới (Add new field)** → loại **Tệp (File)**,
+       khoá `file`, giá trị **Đầu vào phím tắt (Shortcut Input)**
+3. **Lấy giá trị từ điển (Get Dictionary Value)**: lấy **Giá trị (Value)** cho khoá `open_url` từ **Nội dung của URL (Contents of URL)**.
+4. **Mở URL (Open URLs)**: đầu vào là kết quả bước 3.
 
-**Nhánh 2: Ngược lại (Otherwise): đầu vào là URL hoặc Văn bản**
-1. Thêm **Lấy nội dung của URL** giống trên (cùng URL, POST, cùng tiêu đề Authorization).
-2. **Nội dung yêu cầu**: `Biểu mẫu` → trường loại **Văn bản**:
-   - Khoá `url` = **Đầu vào phím tắt** nếu đầu vào là URL, hoặc
-   - Khoá `text` = **Đầu vào phím tắt** nếu là Văn bản (hub tự lấy link đầu tiên trong văn bản).
-   Cách gọn: thêm cả hai khoá, `url` và `text`, cùng giá trị Đầu vào phím tắt; hub ưu tiên file, rồi `url`, rồi link trong `text`.
-3. Hết nhánh: **Kết thúc Nếu**.
+### Phím tắt 2: "In link"
+Làm giống hệt (có thể **Nhân đôi / Duplicate** phím tắt 1 rồi sửa), chỉ khác:
+- **Nhận (Receive)**: chỉ chọn **URL** và **Văn bản (Text)**.
+- Ở bước 2, trường biểu mẫu có loại **Văn bản (Text)** (không phải Tệp), khoá `text`, giá trị **Đầu vào phím tắt (Shortcut Input)**.
 
-Gợi ý: nếu thấy rối, tạo hai phím tắt đơn giản (một cho File/Ảnh, một cho Link) cũng được, nhưng một phím tắt có "Nếu" là gọn nhất.
+Hub tự lấy link đầu tiên trong `text`, và khi đầu vào là URL thì nó cũng tự thành văn bản nên dùng chung khoá `text` được
+(hub ưu tiên: file, rồi khoá `url`, rồi link trong `text`).
 
-### 4. Mở trang xem trước
-1. Sau "Lấy nội dung của URL" thêm **Lấy giá trị từ điển** (Get Dictionary Value): lấy **Giá trị** cho khoá `open_url`
-   từ **Nội dung của URL**.
-2. Thêm **Mở URL** với đầu vào là giá trị vừa lấy.
-3. Bấm ▶ thử với một file. Safari mở trang Print Far Home với file đã sẵn sàng, bạn chọn máy in và bấm **In**.
+Thử: bấm ▶ hoặc chia sẻ một file/link thật. Safari mở Print Far Home với file đã sẵn sàng.
 
-Nếu hub trả lỗi (mã sai, link hết hạn...), phản hồi có trường `detail` (tiếng Việt). Có thể thêm **Nếu** kiểm tra
-`detail` có giá trị thì **Hiển thị thông báo** với nội dung đó.
+### Chia sẻ
+1. Trước khi chia sẻ, **ở CẢ HAI phím tắt** ("In file" và "In link", vì "In link" nhân bản từ "In file" nên mang theo mã của bạn): **xoá mã thật** khỏi hành động Văn bản (để `MA_CA_NHAN`) và kiểm tra **Câu hỏi khi nhập** vẫn còn. Nếu quên, mã cá nhân của bạn sẽ lộ cho mọi người nhận link.
+2. Trong danh sách phím tắt bấm **...** → **Chia sẻ (Share)** → **Sao chép liên kết iCloud (Copy iCloud Link)**.
+   Link có dạng `https://www.icloud.com/shortcuts/xxxxxxxx`.
+3. Trang quản trị Print Far Home → **Cài đặt → Phím tắt iPhone** → dán link của phím tắt **In file** → Lưu.
+   (Chỉ nhận đúng dạng `https://www.icloud.com/shortcuts/<mã>`; hub hiện chỉ lưu một link.)
+4. Link của phím tắt **In link** gửi riêng cho mọi người (nhóm chat), để họ cài thêm bằng cùng cách.
 
-### 5. Chia sẻ phím tắt
-1. Xoá mã thật khỏi hành động Văn bản (để `MA_CA_NHAN` hoặc để trống). Kiểm tra lại **Câu hỏi khi nhập** vẫn còn.
-2. Trong danh sách Phím tắt, bấm **...** trên phím tắt → **Chia sẻ** → **Sao chép liên kết iCloud**.
-   Link có dạng `https://www.icloud.com/shortcuts/xxxxxxxx...`.
-3. Mở trang quản trị Print Far Home → **Cài đặt → Phím tắt iPhone** → dán link → Lưu.
-   (Chỉ nhận đúng định dạng `https://www.icloud.com/shortcuts/...`.)
+## Phần B. Người dùng (trên iPhone của mình)
 
-Từ đó nút **Cài phím tắt** trên trang **Thêm vào iPhone** của mọi người sẽ mở link này.
-
-## Phần B. Người dùng (mỗi người, trên iPhone của mình)
-
-1. Mở trang Print Far Home trên Safari, đăng nhập bằng mật khẩu chia sẻ chủ máy đưa.
-2. Vào **Thêm vào iPhone** → bấm **Tạo mã cá nhân** → bấm **Sao chép mã**. (Mã chỉ hiện một lần.)
-3. Bấm **Cài phím tắt** → **Thêm phím tắt**. iOS hỏi **"Dán mã cá nhân từ trang Print Far Home"** → dán mã đã sao chép → **Thêm**.
-4. Dùng: ở Zalo/Messenger/Ảnh/Tệp bấm **Chia sẻ** → kéo xuống chọn **In với Print Far Home** → trang In mở ra với file đã sẵn sàng.
-   Lần đầu iOS có thể hỏi cho phép phím tắt kết nối tới tên miền của hub: chọn **Cho phép**.
+1. Mở trang Print Far Home bằng Safari, đăng nhập bằng mật khẩu chia sẻ chủ máy đưa. (Chủ máy phải đặt mật khẩu chia sẻ
+   trước ở trang quản trị **Cài đặt**.)
+2. Vào **Thêm vào iPhone** → **Tạo mã cá nhân** → **Sao chép mã** (mã chỉ hiện một lần).
+3. Bấm **Cài phím tắt** → **Thêm phím tắt**. Khi iOS hỏi **"Dán mã cá nhân từ trang Print Far Home"**, dán mã → **Thêm**.
+   Làm tương tự cho phím tắt **In link** (dán cùng mã).
+4. Dùng: bấm **Chia sẻ** trong ứng dụng → chọn **In file** (ảnh, PDF, tệp) hoặc **In link** (link, văn bản có link).
+   Lần đầu iOS hỏi cho phép kết nối tới tên miền của hub: chọn **Cho phép (Allow)**.
 
 Mất iPhone hoặc đổi máy: vào **Thêm vào iPhone** → thu hồi mã cũ → tạo mã mới. Nếu chủ máy đổi hoặc tắt mật khẩu chia sẻ
-thì mọi mã cá nhân của người dùng bị thu hồi và phải tạo lại.
+thì mọi mã cá nhân bị thu hồi và phải tạo lại.
 
 ## Xử lý sự cố
-- **"Mã cá nhân không hợp lệ hoặc đã bị thu hồi"**: mã sai, thiếu chữ `Bearer ` (có dấu cách), hoặc đã bị thu hồi. Tạo mã mới và dán lại
-  (Phím tắt → ... → Câu hỏi khi nhập, hoặc sửa hành động Văn bản).
-- **Mã của admin không dùng được trên kênh người dùng** (và ngược lại): mã admin chỉ dùng được ở địa chỉ quản trị;
-  người dùng thường nên tạo mã từ trang họ đăng nhập.
-- **"Không hỗ trợ định dạng .heic"**: thêm bước **Chuyển đổi hình ảnh** sang JPEG như ở phần A.3.
+- **"Mã cá nhân không hợp lệ hoặc đã bị thu hồi"**: mã sai, thiếu chữ `Bearer ` (phải có dấu cách sau Bearer), hoặc đã bị thu hồi.
+  Tạo mã mới rồi sửa hành động Văn bản (hoặc cài lại phím tắt).
+- **Mã admin** chỉ dùng được ở địa chỉ quản trị; người dùng thường tạo mã từ trang họ đăng nhập.
 - **File lớn bị từ chối**: giới hạn mặc định 50 MB.
-- Mỗi người được tối đa 10 mã và 10 lần chia sẻ/nhập link mỗi phút.
+- **Không thấy gì xảy ra / lỗi khó hiểu**: hub trả lỗi dạng `{"detail": "..."}` bằng tiếng Việt. Muốn thấy lỗi, thêm sau bước 2
+  hành động **Lấy giá trị từ điển** cho khoá `detail` rồi **Hiển thị thông báo (Show Notification)** với giá trị đó
+  (có thể bọc trong **Nếu (If)** "có giá trị").
+- Mỗi người tối đa 10 mã và 10 lần chia sẻ/nhập link mỗi phút.
+- **Đừng chia sẻ lại phím tắt đã cài** trên máy mình: mã cá nhân bạn dán lúc cài nằm trong đó. Muốn gửi cho người khác, đưa link gốc của chủ máy.
+- **Chọn nhiều ảnh một lúc** thì chỉ ảnh đầu tiên được gửi. Mỗi lần chia sẻ một ảnh (hoặc gộp thành PDF trước).
