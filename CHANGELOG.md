@@ -3,6 +3,7 @@
 ## v2.4.0
 - **Quản lý hàng chờ (admin)**: tạm dừng/tiếp tục từng máy in ở hub (job vẫn xếp hàng, người dùng thấy "Tạm dừng"), sắp xếp lên/xuống, hủy cả hàng chờ, chuyển job sang máy in khác tương thích, thử lại job lỗi (giữ file tối đa 7 ngày). Người dùng thấy "Đang chờ: thứ N" cho job của mình.
 - **Lịch sử có lọc và xuất CSV** (UTF-8 BOM, chống formula injection) và thống kê theo người trong tháng ở Tổng quan. Chi tiết: `docs/CONTRACT-v8.md`.
+- **Quét tài liệu**: quét từ máy in đa năng Brother (USB) ngay trên iPhone, nhận PDF/JPEG. Agent Linux/macOS dùng SANE (`scanimage`, gói `sane-utils`), Windows chưa hỗ trợ. Trang "Quét" (nguồn giấy, màu, độ phân giải, định dạng), tải về / chia sẻ / in bản này; giữ 24 giờ; chính sách `allow_scan` (người có tên, mặc định bật) và `guest_allow_scan` (khách, mặc định tắt). Xem `docs/CONTRACT-v8.md`.
 
 ## v2.3.0
 - **Trạng thái máy in**: agent đọc mức mực/drum và trạng thái (hết giấy, kẹt giấy, nắp mở, ngoại tuyến) qua IPP của CUPS hoặc cờ win32print; trang Thiết bị hiện thanh mức, trang In cảnh báo khi máy có sự cố; thông báo Telegram khi chuyển sang trạng thái lỗi.

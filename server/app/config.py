@@ -139,4 +139,6 @@ JOB_HISTORY_SECONDS = 90 * 24 * 3600  # job rows (history, per-person stats)
 JOBS_DIR = DATA_DIR / "jobs"
 TMP_DIR = DATA_DIR / "tmp"
 UPLOADS_DIR = DATA_DIR / "uploads"
+SCANS_DIR = DATA_DIR / "scans"  # CONTRACT-v8 "Scanning"
+SCAN_TTL = 24 * 3600
 UPLOAD_TTL = 24 * 3600

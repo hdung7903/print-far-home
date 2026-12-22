@@ -50,6 +50,11 @@ CREATE TABLE IF NOT EXISTS push_subs (
   endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, owner TEXT NOT NULL, role TEXT NOT NULL,
   pw_fp TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS push_owner ON push_subs(owner);
+CREATE TABLE IF NOT EXISTS scans (
+  id TEXT PRIMARY KEY, owner TEXT NOT NULL, agent_id TEXT NOT NULL, scanner TEXT NOT NULL, scanner_name TEXT NOT NULL DEFAULT '',
+  options_json TEXT NOT NULL, state TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', file_path TEXT NOT NULL DEFAULT '',
+  mime TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS scans_owner ON scans(owner, created_at);
 CREATE TABLE IF NOT EXISTS telegram_printed (
   upload_id TEXT PRIMARY KEY, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS printer_pause (
@@ -73,6 +78,7 @@ def init() -> None:
         config.JOBS_DIR.mkdir(parents=True, exist_ok=True)
         config.TMP_DIR.mkdir(parents=True, exist_ok=True)
         config.UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+        config.SCANS_DIR.mkdir(parents=True, exist_ok=True)
         _conn = sqlite3.connect(config.DATA_DIR / "pfh.db", check_same_thread=False, isolation_level=None)
         _conn.row_factory = sqlite3.Row
         _conn.execute("PRAGMA journal_mode=WAL")
@@ -90,6 +96,7 @@ def init() -> None:
                                 ("agents", "last_update_error", "TEXT NOT NULL DEFAULT ''"),
                                 ("agents", "printer_status_json", "TEXT NOT NULL DEFAULT '{}'"),
                                 ("jobs", "queue_pos", "REAL NOT NULL DEFAULT 0"),
+                                ("agents", "scanners_json", "TEXT NOT NULL DEFAULT '[]'"),
                                 ("device_tokens", "pw_fp", "TEXT")):
             if col not in {r["name"] for r in _conn.execute(f"PRAGMA table_info({table})")}:
                 _conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")

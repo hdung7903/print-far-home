@@ -1,4 +1,4 @@
-import type { AuditEntry, RestoreResult, CreatedInvite, Dashboard, HistoryFilter, HistoryPage, Invite, PrinterQueue, Person, Policy, TelegramCfg, AdminToken, Agent, CreatedToken, PersonalToken, SetupStatus, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
+import type { AuditEntry, RestoreResult, CreatedInvite, Dashboard, HistoryFilter, HistoryPage, Invite, PrinterQueue, Person, Policy, Scan, ScanOptions, Scanner, TelegramCfg, AdminToken, Agent, CreatedToken, PersonalToken, SetupStatus, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
 
 type UnauthHandler = () => void;
 let onUnauth: UnauthHandler = () => {};
@@ -72,6 +72,13 @@ export const api = {
   rejectPairing: (id: string) => request<{ ok: boolean }>(`/api/agents/pairing/${encodeURIComponent(id)}`, { method: "DELETE" }),
   deleteAgent: (id: string) => request<{ ok: boolean }>(`/api/agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
   printers: () => request<Printer[]>("/api/printers"),
+  scanners: () => request<{ allowed: boolean; scanners: Scanner[] }>("/api/scanners"),
+  scans: () => request<Scan[]>("/api/scans"),
+  getScan: (id: string) => request<{ scan: Scan }>(`/api/scans/${encodeURIComponent(id)}`).then((r) => r.scan),
+  startScan: (agent_id: string, scanner: string, options: ScanOptions) =>
+    request<{ scan: Scan }>("/api/scans", json({ agent_id, scanner, options })).then((r) => r.scan),
+  deleteScan: (id: string) => request<{ ok: boolean }>(`/api/scans/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  scanToPrint: (id: string) => request<{ upload: Upload }>(`/api/scans/${encodeURIComponent(id)}/print`, { method: "POST" }).then((r) => r.upload),
   testPrint: (agent_id: string, printer_id: string) =>
     request<{ job: Job }>("/api/printers/test", json({ agent_id, printer_id })),
   jobs: (limit = 50) => request<Job[]>(`/api/jobs?limit=${limit}`),
@@ -170,3 +177,6 @@ export function uploadFile(
     xhr.send(fd);
   });
 }
+
+export const scanFileUrl = (id: string) => `/api/scans/${encodeURIComponent(id)}/file`;
+export const scanPreviewUrl = (id: string) => `/api/scans/${encodeURIComponent(id)}/preview`;

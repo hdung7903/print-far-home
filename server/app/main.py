@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 
-from . import agent_ws, audit, auth, channel, config, db, hub, local_agent, monitor, pairing, pdfwork, routes, routes_push, routes_queue, routes_v6, telegram_bot, uploads as uploads_mod
+from . import agent_ws, audit, auth, channel, config, db, hub, local_agent, monitor, pairing, pdfwork, routes, routes_push, routes_queue, routes_scan, routes_v6, scans, telegram_bot, uploads as uploads_mod
 from .upload_guard import UploadGuard
 
 log = logging.getLogger("pfh")
@@ -26,6 +26,7 @@ def purge_old() -> None:
     pairing.sweep()
     audit.purge()
     expire_uploads()
+    scans.purge()
     cutoff = time.time() - config.RETENTION_SECONDS
     for r in db.q("SELECT id, file_path FROM jobs WHERE created_at < ? AND file_path != ''", (cutoff,)):
         Path(r["file_path"]).unlink(missing_ok=True)
@@ -108,6 +109,7 @@ app.include_router(routes.router)
 app.include_router(routes_v6.router)
 app.include_router(routes_queue.router)
 app.include_router(routes_push.router)
+app.include_router(routes_scan.router)
 
 
 public_app = channel.wrap(app, None)    # channel from the socket (print unless tailnet peer+local)

@@ -116,9 +116,11 @@ if have apt-get; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -y
   apt-get install -y cups printer-driver-brlaser printer-driver-ptouch python3 python3-venv python3-pip usbutils
+  apt-get install -y sane-utils || echo "(Bỏ qua: sane-utils không cài được, sẽ không quét được)"
 elif have dnf; then
   log "Cài gói bằng dnf"
   dnf install -y cups python3 python3-pip usbutils
+  dnf install -y sane-backends || echo "(Bỏ qua: sane-backends không cài được, sẽ không quét được)"
   dnf install -y brlaser || echo "(Bỏ qua: gói brlaser không có sẵn)"
 elif have pacman; then
   log "Cài gói bằng pacman (best-effort)"
