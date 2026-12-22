@@ -32,6 +32,11 @@ try {
     tar -czf $tar -C $stage pfh-agent   # bsdtar ships with Windows 10 1803+
     if ($LASTEXITCODE -ne 0) { throw "tar that bai (ma $LASTEXITCODE)" }
 } finally { Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue }
+# wheel for self-update (installed with --no-deps --no-index)
+$tmpw = Join-Path ([IO.Path]::GetTempPath()) ("pfh-wheel-" + [guid]::NewGuid().ToString("N"))
+Copy-Item $src $tmpw -Recurse
+try { & python -m pip wheel --no-deps -q -w $out $tmpw; if ($LASTEXITCODE -ne 0) { Write-Host "!! Khong build duoc wheel: agent se khong tu cap nhat duoc" } }
+finally { Remove-Item $tmpw -Recurse -Force -ErrorAction SilentlyContinue }
 Copy-Item (Join-Path $src "install.sh"), (Join-Path $src "install.ps1") $out
 $ver = [regex]::Match((Get-Content (Join-Path $src "pfh_agent\__init__.py") -Raw), '__version__ = "([^"]+)"').Groups[1].Value
 [IO.File]::WriteAllText((Join-Path $out "VERSION"), $ver + "`n")

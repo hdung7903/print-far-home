@@ -587,7 +587,8 @@ def test_backup_round_trip(tg):
         dead = invite(a, "Dead")
         a.delete(f"/api/invites/{dead['invite']['id']}")
         db.x("INSERT INTO telegram_links(chat_id,person_id,created_at) VALUES(?,?,?)", (CHAT, pid, 1.0))
-        r = a.get("/api/backup")
+        assert "telegram_bot_token" not in a.get("/api/backup").json()["settings"]  # secrets off by default
+        r = a.get("/api/backup?secrets=1")
         assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
         assert r.headers["content-disposition"].count("pfh-backup-") == 1 and r.headers["content-disposition"].endswith('.json"')
         data = r.json()
@@ -788,3 +789,36 @@ def test_policy_blocks_files(tg):
         put_policy(a, allowed_hours=None)
         feed(msg(document={"file_id": "F", "file_name": "a.pdf"}))
         assert "trang" in tg.last_text() and len(db.q("SELECT * FROM uploads")) == 1
+
+
+def test_restore_revokes_guest_tokens_and_kicks_removed_agents(tg):
+    import asyncio
+    from app import db, devicetokens, hub
+    with admin() as a:
+        data = a.get("/api/backup").json()
+        data["agents"] = [x for x in data["agents"] if x["id"] != AG]
+        devicetokens.revoke_users(True)
+        before = db.q1("SELECT COUNT(*) n FROM device_tokens WHERE role='user'")["n"]
+
+        class WS:
+            closed = None
+
+            async def close(self, code=1000): self.closed = code
+        ws = WS()
+        hub.conns[AG] = ws
+        db.x("INSERT INTO device_tokens(id,token_sha256,role,owner,label,created_at) VALUES('gid','x','user','g:guest','t',1)")
+        assert db.q1("SELECT COUNT(*) n FROM device_tokens WHERE role='user'")["n"] == before + 1
+        assert a.post("/api/backup/restore", json={"confirm": True, "data": data}).status_code == 200
+        assert db.q1("SELECT COUNT(*) n FROM device_tokens WHERE role='user'")["n"] == 0
+        assert ws.closed == 4401 and AG not in hub.conns
+
+
+def test_revoke_access_removes_telegram_links(tg):
+    from app import db, people
+    with admin() as a:
+        c, inv = person_client(a, "Mai")
+        pid = a.get("/api/people").json()[0]["id"]
+        db.x("INSERT INTO telegram_links(chat_id,person_id,created_at) VALUES(?,?,?)", (CHAT, pid, 1.0))
+        people.revoke_access(pid)
+        assert db.q1("SELECT 1 FROM telegram_links WHERE person_id=?", (pid,)) is None
+        assert db.q1("SELECT 1 FROM people WHERE id=?", (pid,))

@@ -6,7 +6,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
-from . import audit, auth, backup, db, notify, people, telegram_bot
+from . import audit, auth, backup, db, hub, notify, people, telegram_bot
 
 router = APIRouter()
 protected = APIRouter(dependencies=[Depends(auth.require_user)])
@@ -59,7 +59,7 @@ def get_audit(limit: int = 50, before: int | None = None, action: str | None = N
 
 # ---------------------------------------------------------------- backup / restore
 @admin_only.get("/api/backup")
-def download_backup(secrets: int = 1):
+def download_backup(secrets: int = 0):
     data = backup.build(bool(secrets))
     name = f"pfh-backup-{datetime.now().strftime('%Y-%m-%d')}.json"
     return Response(json.dumps(data, ensure_ascii=False, indent=1), media_type="application/json",
@@ -86,6 +86,8 @@ async def restore_backup(request: Request):
         res = await asyncio.to_thread(backup.restore, body.get("data"))
     except backup.BackupError as e:
         raise HTTPException(400, str(e))
+    for aid in res.pop("kick_agents", []):
+        await hub.kick(aid)
     audit.log("admin", "backup_restore", "", f"{res['people']} người, {res['agents']} máy, {res['invites']} link mời")
     return {"ok": True, **res}
 

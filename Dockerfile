@@ -41,6 +41,7 @@ RUN pip install --no-cache-dir -r server/requirements.txt
 COPY agent/ /tmp/agent-src/
 RUN pip install --no-cache-dir /tmp/agent-src \
     && mkdir -p "$AGENT_DIST" \
+    && pip wheel --no-cache-dir --no-deps -w "$AGENT_DIST" /tmp/agent-src \
     && tar -C /tmp -czf "$AGENT_DIST/pfh_agent.tar.gz" --exclude=tests --exclude=__pycache__ \
            --transform 's,^agent-src,pfh-agent,' agent-src \
     && cp /tmp/agent-src/install.sh /tmp/agent-src/install.ps1 "$AGENT_DIST/" \

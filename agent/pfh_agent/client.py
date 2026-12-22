@@ -208,6 +208,12 @@ class Agent:
             return
         if version == __version__:
             return
+        try:
+            selfupdate.check(self.cfg.server, version, __version__, getattr(self.cfg, "auto_update", True))
+        except selfupdate.UpdateError as e:
+            log.warning("Từ chối cập nhật agent %s: %s", version, e)
+            await self._send({"type": "update_result", "ok": False, "version": __version__, "error": str(e)[:300]})
+            return
         if not msg.get("force") and selfupdate.backoff_active(self.backoff_path):
             log.info("Bỏ qua cập nhật %s: vừa lỗi, thử lại sau 6 giờ", version)
             return
@@ -230,7 +236,10 @@ class Agent:
         version = str(msg.get("version", ""))
         try:
             log.info("Cập nhật agent %s -> %s", __version__, version)
-            await asyncio.to_thread(selfupdate.apply, str(msg.get("url", "")), str(msg.get("sha256", "")))
+            # msg["url"] is deliberately ignored: the URL is derived from our own configured server
+            await asyncio.to_thread(selfupdate.apply, self.cfg.server, version,
+                                    str(msg.get("wheel_sha256", "")), __version__,
+                                    getattr(self.cfg, "auto_update", True))
         except asyncio.CancelledError:
             raise
         except Exception as e:

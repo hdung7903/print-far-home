@@ -46,6 +46,14 @@ backoff khi lỗi, chỉ khi đã cấu hình token; dừng khi token bị xoá)
   chính venv đang chạy (`sys.executable -m pip`), gửi `{"type": "update_result", "ok", "version", "error"}`, rồi thoát với mã 75 để
   service manager khởi động lại (systemd `Restart=always`, launchd `KeepAlive`, Windows scheduled task: thêm cơ chế khởi động lại —
   installer cấu hình restart-on-failure hoặc agent tự spawn lại chính nó). Lỗi → giữ bản cũ, báo lỗi, không thử lại trong 6 giờ.
+- **Bảo mật cập nhật (review PR #3)**: agent bỏ qua `url` trong message; URL tải = `<server đã cấu hình>/agent/pfh_agent-<version>-py3-none-any.whl`
+  (hub gửi thêm `wheel`, `wheel_sha256`; `url`/`sha256` tarball chỉ còn cho agent cũ). Không theo redirect. Chỉ cập nhật khi server là https,
+  hoặc http tới loopback / tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48, *.ts.net); ngược lại báo `update_result` lỗi
+  "Từ chối cập nhật qua kết nối không mã hoá". Chỉ nhận bản mới hơn hẳn (cả khi `force`). Opt-out phía agent: `PFH_NO_AUTO_UPDATE=1`,
+  `--no-auto-update` hoặc `auto_update=false` trong file cấu hình (từ chối cả bản ép buộc). Cài bằng
+  `pip install --upgrade --no-deps --no-index <wheel>` (không cần setuptools, không tải gì từ PyPI); nếu wheel mới khai báo thư viện chưa
+  cài thì báo lỗi rõ ràng. `scripts/build-dist.*` và Dockerfile build wheel vào `AGENT_DIST`. sha256 do chính hub gửi nên chỉ chống hỏng
+  file; **cách sửa thật là tarball/wheel ký ed25519** (khoá công khai nhúng trong agent) — làm sau.
 - Kiểm tra installers (`agent/install.sh`, `agent/install.ps1`) có cấu hình restart phù hợp; sửa nếu cần.
 - Trang Thiết bị hiển thị phiên bản agent, "Có bản mới x.y.z" và trạng thái cập nhật cuối.
 

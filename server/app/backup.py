@@ -1,7 +1,7 @@
 """Backup / restore of configuration (docs/CONTRACT-v6.md s.B). Sessions, files and jobs are never included."""
 import time
 
-from . import db, notify
+from . import db, devicetokens, notify
 
 VERSION = 1
 MAX_BYTES = 2 * 1024 * 1024
@@ -102,6 +102,8 @@ def restore(data: dict) -> dict:
             cur = db.get_setting(k)
             if cur:
                 settings[k] = cur
+    old_agents = {r["id"]: r["token_sha256"] for r in db.q("SELECT id, token_sha256 FROM agents WHERE id!='local'")}
+    new_agents = {a["id"]: a["token_sha256"] for a in v["agents"]}
     with db._lock:
         c = db._conn
         c.execute("BEGIN IMMEDIATE")
@@ -126,5 +128,7 @@ def restore(data: dict) -> dict:
             if isinstance(e, BackupError):
                 raise
             raise BackupError("Không khôi phục được (dữ liệu sao lưu bị lỗi hoặc trùng lặp); dữ liệu hiện tại được giữ nguyên")
-    return {"people": len(v["people"]), "invites": len(v["invites"]), "agents": len(v["agents"]),
+    devicetokens.revoke_users(True)  # guest tokens (and any person tokens) from before the restore are void
+    kick = [i for i, t in old_agents.items() if new_agents.get(i) != t]  # removed or re-keyed: drop live sockets
+    return {"kick_agents": kick, "people": len(v["people"]), "invites": len(v["invites"]), "agents": len(v["agents"]),
             "telegram_links": len(v["links"])}

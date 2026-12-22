@@ -1,14 +1,21 @@
-"""Self-update: download the package the hub offers, verify sha256, pip-install into our own venv."""
+"""Self-update: download the wheel the hub offers, verify sha256, pip-install into our own venv.
+
+The download URL is built from the agent's own configured server; the URL in the hub message is ignored.
+The sha256 comes from the same hub, so it only guards against corruption: the real fix is an ed25519-signed
+package (future, see docs/CONTRACT-v6.md). Until then updates only run over https / tailnet / loopback."""
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
+import zipfile
 import subprocess
 import sys
 import tempfile
 import time
-from typing import Optional
+from typing import Optional, Tuple
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -51,11 +58,60 @@ def clear_failure(path: str) -> None:
         pass
 
 
+INSECURE_MSG = "Từ chối cập nhật qua kết nối không mã hoá"
+OPT_OUT_MSG = "Tự cập nhật đã bị tắt trên máy này (auto_update=false / PFH_NO_AUTO_UPDATE=1)"
+_VER_RE = re.compile(r"^[0-9]+(\.[0-9]+){0,3}$")
+
+
+def parse_version(v: str) -> Tuple[int, ...]:
+    v = (v or "").strip()
+    if not _VER_RE.match(v):
+        return ()
+    return tuple(int(x) for x in v.split("."))
+
+
+def is_newer(candidate: str, current: str) -> bool:
+    a, b = parse_version(candidate), parse_version(current)
+    if not a or not b:
+        return False
+    n = max(len(a), len(b))
+    return a + (0,) * (n - len(a)) > b + (0,) * (n - len(b))
+
+
+def secure_server(server: str) -> bool:
+    """https, or http to loopback / tailnet only (PFH_ALLOW_HTTP is NOT enough for code updates)."""
+    from .netutil import trusted_http_host
+    try:
+        u = urlsplit((server or "").strip())
+    except ValueError:
+        return False
+    host = u.hostname or ""
+    if u.scheme.lower() == "https":
+        return bool(host)
+    return u.scheme.lower() == "http" and trusted_http_host(host)
+
+
+def wheel_name(version: str) -> str:
+    return "pfh_agent-%s-py3-none-any.whl" % version
+
+
+def check(server: str, version: str, current: str, auto_update: bool = True) -> None:
+    """Policy gate, raises UpdateError. Applies to forced updates too."""
+    if not auto_update:
+        raise UpdateError(OPT_OUT_MSG)
+    if not secure_server(server):
+        raise UpdateError(INSECURE_MSG)
+    if not parse_version(version):
+        raise UpdateError("Phiên bản cập nhật không hợp lệ")
+    if not is_newer(version, current):
+        raise UpdateError("Từ chối cập nhật: chỉ nhận bản mới hơn (%s -> %s)" % (current, version))
+
+
 def download(url: str, dest: str) -> str:
-    """Stream url to dest; returns its sha256 hex. No credentials are sent."""
+    """Stream url to dest; returns its sha256 hex. No credentials sent, redirects are refused."""
     h = hashlib.sha256()
     size = 0
-    with httpx.Client(timeout=httpx.Timeout(120.0, connect=15.0), follow_redirects=True) as c:
+    with httpx.Client(timeout=httpx.Timeout(120.0, connect=15.0), follow_redirects=False) as c:
         with c.stream("GET", url) as r:
             if r.status_code != 200:
                 raise UpdateError("Tải gói lỗi: HTTP %d" % r.status_code)
@@ -69,23 +125,62 @@ def download(url: str, dest: str) -> str:
     return h.hexdigest()
 
 
+def pip_args(path: str) -> list:
+    # --no-deps/--no-index: never fetch anything from PyPI; a wheel needs no build step (no setuptools needed)
+    return [sys.executable, "-m", "pip", "install", "--quiet", "--no-cache-dir", "--upgrade",
+            "--no-deps", "--no-index", path]
+
+
+def _req_name(req: str) -> Optional[str]:
+    base, _, marker = req.partition(";")
+    if "extra" in marker:
+        return None
+    if "win32" in marker and "!=" not in marker and sys.platform != "win32":
+        return None
+    m = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", base)
+    return m.group(1) if m else None
+
+
+def check_deps(path: str) -> None:
+    """Fail clearly if the wheel needs a dependency that is not installed (we never go to PyPI)."""
+    from importlib import metadata
+    try:
+        with zipfile.ZipFile(path) as z:
+            name = next((n for n in z.namelist() if n.endswith(".dist-info/METADATA")), "")
+            text = z.read(name).decode("utf-8", "replace") if name else ""
+    except (zipfile.BadZipFile, OSError):
+        raise UpdateError("Gói wheel không hợp lệ")
+    missing = []
+    for line in text.splitlines():
+        if line.startswith("Requires-Dist:"):
+            n = _req_name(line.split(":", 1)[1])
+            if n:
+                try:
+                    metadata.version(n)
+                except metadata.PackageNotFoundError:
+                    missing.append(n)
+    if missing:
+        raise UpdateError("Bản mới cần thư viện chưa cài (%s); hãy cài lại agent bằng install script" % ", ".join(missing))
+
+
 def pip_install(path: str) -> None:
-    p = subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--no-cache-dir", "--upgrade", path],
-                       capture_output=True, text=True, timeout=PIP_TIMEOUT)
+    check_deps(path)
+    p = subprocess.run(pip_args(path), capture_output=True, text=True, timeout=PIP_TIMEOUT)
     if p.returncode != 0:
         tail = (p.stderr or p.stdout or "").strip().splitlines()[-3:]
         raise UpdateError("pip lỗi (mã %d): %s" % (p.returncode, " | ".join(tail)[:300]))
 
 
-def apply(url: str, sha256: str) -> None:
-    """Download + verify + install. Raises UpdateError; the old install stays untouched on any failure before pip."""
+def apply(server: str, version: str, sha256: str, current: str, auto_update: bool = True) -> None:
+    """Check policy, download + verify + install. Raises UpdateError; old install untouched on failure before pip."""
+    check(server, version, current, auto_update)
     want = (sha256 or "").strip().lower()
     if len(want) != 64 or any(ch not in "0123456789abcdef" for ch in want):
         raise UpdateError("Thiếu sha256 hợp lệ")
-    if not url.startswith(("http://", "https://")):
-        raise UpdateError("URL gói không hợp lệ")
+    name = wheel_name(version)
+    url = server.rstrip("/") + "/agent/" + name
     d = tempfile.mkdtemp(prefix="pfh-update-")
-    path = os.path.join(d, "pfh_agent.tar.gz")
+    path = os.path.join(d, name)
     try:
         got = download(url, path)
         if got != want:

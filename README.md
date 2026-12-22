@@ -179,6 +179,7 @@ Lưu ý:
 - Cookie `HttpOnly`, `SameSite=Strict`, và tự bật `Secure` khi `PUBLIC_URL` là https.
 - Upload chưa đăng nhập, hoặc vượt `MAX_UPLOAD_MB`, bị chặn trước khi đọc body.
 - Lệnh cài agent chỉ được tạo khi có `PUBLIC_URL` https và kèm SHA-256 của gói agent; installer kiểm tra hash trước khi cài. Trên Linux, agent chạy bằng user `pfh-agent` thuộc nhóm `lpadmin`, không dùng root.
+- Tự cập nhật agent: `install.sh` đặt `/opt/pfh-agent` thuộc user dịch vụ (`pfh-agent`) để agent tự `pip install` bản mới, nên nếu agent bị chiếm quyền thì kẻ tấn công ghi đè được mã agent. Hub chỉ được đẩy bản **mới hơn**, agent tự dựng URL từ server đã cấu hình (bỏ qua URL hub gửi), chỉ chạy qua https / Tailscale / localhost và chỉ cài wheel `--no-deps --no-index`. Chưa có chữ ký số (xem `docs/CONTRACT-v6.md`). **Tắt tự cập nhật** trên máy agent: `PFH_NO_AUTO_UPDATE=1` (vd. thêm vào `/etc/pfh-agent.env`), hoặc cờ `--no-auto-update`, hoặc `"auto_update": false` trong file cấu hình; khi tắt, agent từ chối cả cập nhật ép buộc. Có thể trả quyền sở hữu về root: `sudo chown -R root:root /opt/pfh-agent`.
 - Token agent chỉ lưu dạng hash SHA-256, xoá agent là token mất hiệu lực ngay. Token nằm trong lệnh cài, đừng chia sẻ lệnh đó.
 - Trong container chỉ `cupsd` chạy root; hub (xử lý upload, LibreOffice) và agent nội bộ chạy bằng user `pfh`.
 - File in bị xoá ngay khi job kết thúc. Job không có phản hồi bị đánh lỗi sau 2 giờ (đang chờ máy bật lại thì sau 24 giờ). Dữ liệu cũ bị dọn sau 7 ngày.

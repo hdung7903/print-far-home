@@ -23,6 +23,9 @@ def make_tar(version: str, layout="pyproject"):
         ti.size = len(body)
         t.addfile(ti, io.BytesIO(body))
     (config.AGENT_DIST / "pfh_agent.tar.gz").write_bytes(buf.getvalue())
+    for f in config.AGENT_DIST.glob("pfh_agent-*.whl"):
+        f.unlink()
+    (config.AGENT_DIST / f"pfh_agent-{version}-py3-none-any.whl").write_bytes(b"wheel " + version.encode())
 
 
 @pytest.fixture(autouse=True)
@@ -43,6 +46,8 @@ def clean(monkeypatch):
     yield
     for f in ("pfh_agent.tar.gz", "VERSION"):  # other test modules expect no bundle
         (config.AGENT_DIST / f).unlink(missing_ok=True)
+    for f in config.AGENT_DIST.glob("pfh_agent-*.whl"):
+        f.unlink()
     agentupdate._cache["key"] = None
     db.x("DELETE FROM agents WHERE id=?", (AG,))
     db.del_setting(agentupdate.SETTING)
@@ -82,8 +87,13 @@ def test_update_sent_on_hello_when_outdated():
         hello(ws)
         m = ws.receive_json()
         ver, sha = au.bundled()
+        import hashlib
         assert m == {"type": "update", "version": "2.0.0", "url": "https://print.example.com/agent/pfh_agent.tar.gz",
-                     "sha256": sha}
+                     "sha256": sha, "wheel": "pfh_agent-2.0.0-py3-none-any.whl",
+                     "wheel_sha256": hashlib.sha256(b"wheel 2.0.0").hexdigest()}
+        r = c.get("/agent/pfh_agent-2.0.0-py3-none-any.whl")
+        assert r.status_code == 200 and r.content == b"wheel 2.0.0"
+        assert c.get("/agent/pfh_agent-evil.whl").status_code == 404
 
 
 def test_no_update_when_current_or_auto_off_or_backoff():

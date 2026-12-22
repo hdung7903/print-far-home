@@ -1248,7 +1248,7 @@ def agent_job_file(job_id: str, request: Request):
 
 @router.get("/agent/{filename}")
 def agent_dist(filename: str):
-    if filename not in AGENT_FILES:
+    if filename not in AGENT_FILES and not agentupdate.is_wheel_name(filename):
         raise HTTPException(404, "Không tìm thấy")
     p = config.AGENT_DIST / filename
     if not p.is_file():

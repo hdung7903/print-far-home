@@ -72,6 +72,33 @@ def bundled() -> tuple[str, str]:
     return ver, sha
 
 
+_WHEEL = re.compile(r"^pfh_agent-([0-9][0-9A-Za-z.+]*)-py3-none-any\.whl$")
+_wcache: dict = {"key": None, "val": ("", "")}
+
+
+def wheel() -> tuple[str, str]:
+    """(filename, sha256) of the newest pfh_agent-*.whl in AGENT_DIST; ('', '') when absent. Cached by mtime."""
+    best = None
+    try:
+        for f in config.AGENT_DIST.iterdir():
+            if _WHEEL.match(f.name) and f.is_file():
+                st = f.stat()
+                if best is None or st.st_mtime > best[0]:
+                    best = (st.st_mtime, st.st_size, f)
+    except OSError:
+        return "", ""
+    if best is None:
+        return "", ""
+    key = (best[2].name, best[0], best[1])
+    if _wcache["key"] != key:
+        _wcache["key"], _wcache["val"] = key, (best[2].name, hashlib.sha256(best[2].read_bytes()).hexdigest())
+    return _wcache["val"]
+
+
+def is_wheel_name(name: str) -> bool:
+    return bool(_WHEEL.match(name))
+
+
 def base_url(ws) -> str:
     if config.PUBLIC_URL:
         return config.PUBLIC_URL.rstrip("/")
@@ -87,7 +114,11 @@ def update_message(aid: str, force: bool = False) -> dict | None:
     base = _base.get(aid, "")
     if not ver or not sha or not base:
         return None
+    # "url"/"sha256" (tarball) only serve old agents; new agents ignore url and derive the wheel URL from their own server
     m = {"type": "update", "version": ver, "url": base + "/agent/pfh_agent.tar.gz", "sha256": sha}
+    wname, wsha = wheel()
+    if wname and wname == "pfh_agent-%s-py3-none-any.whl" % ver:
+        m["wheel"], m["wheel_sha256"] = wname, wsha
     if force:
         m["force"] = True
     return m
