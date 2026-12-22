@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased (v2) — sửa lỗi bảo mật
+- Token admin gắn với mật khẩu hiện tại (`pw_fp`): đổi `APP_PASSWORD` thu hồi session và mã cá nhân admin.
+  Mã cá nhân admin tạo trước bản này bị thu hồi một lần — tạo lại trong Cài đặt. Nếu không đặt `SECRET_KEY`,
+  hub tự sinh và lưu ở `DATA_DIR/secret_key` để session và mã không mất sau khi khởi động lại.
+- Link handoff bị chặn (trình duyệt đang đăng nhập người khác) không bị tiêu: mở lại sau khi đăng xuất/tab riêng tư.
+  Phím tắt iPhone của khách mở trong chính trình duyệt đã tạo mã vẫn hoạt động.
+- Kiểm tra Origin chấp nhận host của `PUBLIC_URL` (proxy đổi Host mà không gửi `X-Forwarded-Host`).
+- Link chuyển giao (handoff) và link mời không còn thay phiên đăng nhập của người khác (409/`switch=blocked`).
+- `CLOUDFLARED_IPS`: giới hạn các peer cloudflared được tin `CF-Connecting-IP` ở chế độ tunnel.
+- Cổng quản trị bắt buộc dùng cột Gateway của `/proc/net/route` (`bridge_gateways`); không hỗ trợ macvlan/ipvlan.
+- Chặn `::/96`, `::ffff:0:0:0/96` (SIIT), `fec0::/10`, `64:ff9b:1::/48` khi nhập link; host không phân giải được trả 400 thay vì 500.
+- Làm sạch hostname trong cảnh báo ghép nối.
+- Link mời `GET /i/<token>` không còn tiêu hao lượt dùng (chat app xem trước link); trang web gọi `POST /api/invites/redeem`.
+- Khách dùng chung một nhóm giới hạn nhập link; khách không được tạo mã cá nhân; giới hạn toàn cục 30 link/phút và 3 lượt tải đồng thời.
+- Hub không xoá file của job khi chuyển trạng thái không xảy ra; agent không tải được file job đang chờ duyệt.
+- PWA share target bỏ qua yêu cầu từ trang khác; link được chia sẻ phải xác nhận ("Nhập link này?") trước khi nhập.
+- Chống CSRF (Sec-Fetch-Site / Origin) cho yêu cầu ghi dùng cookie; `frame-ancestors 'none'` và `X-Frame-Options: DENY` cho trang HTML.
+
 ## v1.0.0 — bản đầu tiên
 
 ### Tính năng

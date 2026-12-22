@@ -3,16 +3,16 @@ import type { JobStatus, Printer } from "../types";
 import { cn } from "../util";
 
 const JOB: Record<JobStatus, { label: string; cls: string }> = {
-  queued: { label: "Đang chờ máy", cls: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300" },
-  sent: { label: "Đã gửi", cls: "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300" },
-  downloading: { label: "Đang tải", cls: "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300" },
-  printing: { label: "Đang in", cls: "bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300" },
-  canceling: { label: "Đang hủy", cls: "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300" },
-  completed: { label: "Hoàn tất", cls: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" },
-  failed: { label: "Lỗi", cls: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300" },
-  canceled: { label: "Đã hủy", cls: "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300" },
+  pending_approval: { label: "Chờ chủ máy duyệt", cls: "tone-warn" },
+  queued: { label: "Đang chờ máy", cls: "tone-warn" },
+  sent: { label: "Đã gửi", cls: "tone-mute" },
+  downloading: { label: "Đang tải", cls: "tone-mute" },
+  printing: { label: "Đang in", cls: "tone-accent" },
+  canceling: { label: "Đang hủy", cls: "tone-mute" },
+  completed: { label: "Hoàn tất", cls: "tone-ok" },
+  failed: { label: "Lỗi", cls: "tone-err" },
+  canceled: { label: "Đã hủy", cls: "tone-mute" },
 };
-
 export const TERMINAL: JobStatus[] = ["completed", "failed", "canceled"];
 /** Statuses with no cancel button (finished, or cancel already requested). */
 export const NO_CANCEL: JobStatus[] = [...TERMINAL, "canceling"];
@@ -22,31 +22,38 @@ export function JobBadge({ status }: { status: JobStatus }) {
   return <span className={cn("badge", s.cls)}>{s.label}</span>;
 }
 
-const PSTATE: Record<Printer["state"], { label: string; cls: string }> = {
-  idle: { label: "Sẵn sàng", cls: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" },
-  printing: { label: "Đang in", cls: "bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300" },
-  stopped: { label: "Đã dừng", cls: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300" },
-  no_driver: { label: "Chưa có driver", cls: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300" },
-  offline: { label: "Ngoại tuyến", cls: "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300" },
-  unknown: { label: "Không rõ", cls: "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300" },
-};
+export type Tone = "ok" | "warn" | "err" | "mute" | "accent";
+export const TONE_DOT: Record<Tone, string> = { ok: "bg-ok", warn: "bg-warn", err: "bg-err", mute: "bg-line-strong", accent: "bg-accent" };
+export const TONE_TEXT: Record<Tone, string> = { ok: "text-ok", warn: "text-warn", err: "text-err", mute: "text-muted", accent: "text-accent" };
+
+/** Plain-language printer status for pickers and badges. */
+export function printerStatus(p: Printer): { label: string; tone: Tone; usable: boolean } {
+  if (!p.online) return { label: "Ngoại tuyến", tone: "mute", usable: true };
+  switch (p.state) {
+    case "idle": return { label: "Sẵn sàng", tone: "ok", usable: true };
+    case "printing": return { label: "Đang in", tone: "accent", usable: true };
+    case "stopped": return { label: p.message ? p.message : "Đã dừng", tone: "err", usable: true };
+    case "no_driver": return { label: "Chưa có driver", tone: "warn", usable: false };
+    case "offline": return { label: "Ngoại tuyến", tone: "mute", usable: true };
+    default: return { label: "Không rõ", tone: "mute", usable: true };
+  }
+}
 
 export function PrinterBadge({ printer }: { printer: Printer }) {
-  const key = printer.online ? printer.state : "offline";
-  const s = PSTATE[key] ?? PSTATE.unknown;
-  return <span className={cn("badge", s.cls)}>{s.label}</span>;
+  const s = printerStatus(printer);
+  return <span className={cn("badge", `tone-${s.tone}`)}>{s.label}</span>;
 }
 
 export function ConnIcon({ c, className = "h-4 w-4" }: { c: Printer["connection"]; className?: string }) {
-  if (c === "usb") return <Usb className={className} aria-label="USB" />;
-  if (c === "network") return <Network className={className} aria-label="Mạng" />;
-  return <Plug className={className} aria-label="Khác" />;
+  if (c === "usb") return <Usb className={className} aria-label="USB" strokeWidth={1.75} />;
+  if (c === "network") return <Network className={className} aria-label="Mạng" strokeWidth={1.75} />;
+  return <Plug className={className} aria-label="Khác" strokeWidth={1.75} />;
 }
 
 export function OnlineDot({ online }: { online: boolean }) {
   return (
     <span className="inline-flex items-center gap-1.5 text-xs">
-      <span className={cn("h-2.5 w-2.5 rounded-full", online ? "bg-emerald-500" : "bg-slate-400")} aria-hidden />
+      <span className={cn("h-2 w-2 rounded-full", online ? "bg-ok" : "bg-line-strong")} aria-hidden />
       {online ? "Trực tuyến" : "Ngoại tuyến"}
     </span>
   );

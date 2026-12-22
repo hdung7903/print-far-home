@@ -1,33 +1,46 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Printer as PrinterIcon, ListOrdered, Cpu, LogOut, Loader2, Settings as SettingsIcon, ShieldCheck } from "lucide-react";
+import { Printer as PrinterIcon, History, Cpu, LogOut, Settings as SettingsIcon, LayoutDashboard, Users, Ellipsis } from "lucide-react";
 import { api, setUnauthHandler } from "./api";
 import { cn } from "./util";
+import { go, parseHash, useHashParams, type View } from "./route";
 import Login, { ShareDisabled } from "./pages/Login";
 import PrintPage from "./pages/PrintPage";
 import JobsPage from "./pages/JobsPage";
 import DevicesPage from "./pages/DevicesPage";
 import SettingsPage from "./pages/SettingsPage";
+import DashboardPage from "./pages/DashboardPage";
+import PeoplePage from "./pages/PeoplePage";
+import IphonePage from "./pages/IphonePage";
+import InvitePage from "./pages/InvitePage";
+import SetupWizard from "./pages/SetupWizard";
+import Wordmark from "./components/Wordmark";
+import { Sheet, Spinner } from "./components/ui";
 import type { Role } from "./types";
-
-export type View = "print" | "jobs" | "devices" | "settings";
 
 type NavItem = { id: View; label: string; icon: typeof PrinterIcon };
 const NAV_ADMIN: NavItem[] = [
+  { id: "dashboard", label: "Tổng quan", icon: LayoutDashboard },
   { id: "print", label: "In", icon: PrinterIcon },
-  { id: "jobs", label: "Lịch sử in", icon: ListOrdered },
+  { id: "jobs", label: "Lịch sử", icon: History },
+  { id: "people", label: "Người dùng", icon: Users },
   { id: "devices", label: "Thiết bị", icon: Cpu },
   { id: "settings", label: "Cài đặt", icon: SettingsIcon },
 ];
 const NAV_USER: NavItem[] = [
   { id: "print", label: "In", icon: PrinterIcon },
-  { id: "jobs", label: "Lịch sử của tôi", icon: ListOrdered },
+  { id: "jobs", label: "Lịch sử", icon: History },
 ];
 
 function viewFromHash(role: Role | null): View {
-  const h = location.hash.replace("#", "");
-  const allowed = (role === "admin" ? NAV_ADMIN : NAV_USER).map((n) => n.id);
-  return (allowed as string[]).includes(h) ? (h as View) : "print";
+  const v = parseHash().view;
+  if (!v) return role === "admin" ? "dashboard" : "print";
+  if (v === "print" || v === "jobs" || v === "iphone") return v;
+  return role === "admin" ? v : "print";
+}
+
+function Centered({ children }: { children: React.ReactNode }) {
+  return <div className="flex min-h-[100dvh] items-center justify-center p-4">{children}</div>;
 }
 
 export default function App() {
@@ -35,6 +48,12 @@ export default function App() {
   const who = useQuery({ queryKey: ["whoami"], queryFn: api.whoami });
   const role = who.data?.authenticated ? who.data.role : null;
   const me = useQuery({ queryKey: ["me"], queryFn: api.me, enabled: !!role });
+  const setup = useQuery({ queryKey: ["setup"], queryFn: api.setupStatus, enabled: role === "admin", retry: false });
+  const [skipSetup, setSkipSetup] = useState(() => sessionStorage.getItem("pfh.setup.skip") === "1");
+  const hashParams = useHashParams();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const dash = useQuery({ queryKey: ["dashboard"], queryFn: api.dashboard, enabled: role === "admin", refetchInterval: 10000, retry: false });
+  const pendingCount = dash.data?.pending_approval ?? 0;
   const [view, setViewState] = useState<View>(() => viewFromHash(role));
 
   useEffect(() => {
@@ -51,11 +70,6 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, [role]);
 
-  const setView = (v: View) => {
-    location.hash = v;
-    setViewState(v);
-  };
-
   const logout = async () => {
     try {
       await api.logout();
@@ -66,117 +80,145 @@ export default function App() {
   };
 
   if (who.isLoading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center" role="status" aria-label="Đang tải">
-        <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
-      </div>
-    );
+    return <Centered><Spinner className="h-6 w-6 text-muted" /></Centered>;
   }
   if (who.isError || !who.data) {
     return (
-      <div className="flex min-h-screen items-center justify-center p-4">
-        <div className="card max-w-sm space-y-3 p-6 text-center">
-          <p role="alert" className="text-sm text-red-600 dark:text-red-400">{(who.error as Error | null)?.message ?? "Không kết nối được tới máy chủ"}</p>
-          <button className="btn-primary" onClick={() => who.refetch()}>Thử lại</button>
+      <Centered>
+        <div className="w-full max-w-sm space-y-3">
+          <Wordmark className="text-lg" />
+          <div className="card space-y-3 p-5">
+            <p role="alert" className="text-sm text-err">{(who.error as Error | null)?.message ?? "Không kết nối được tới máy chủ"}</p>
+            <button className="btn-primary" onClick={() => who.refetch()}>Thử lại</button>
+          </div>
         </div>
-      </div>
+      </Centered>
     );
   }
   const isAdminChannel = who.data.channel === "admin";
+  if (!isAdminChannel && /^#\/?invite(\?|$)/.test(location.hash)) return <InvitePage />;
   if (!role) {
-    if (!isAdminChannel && !who.data.share_enabled) return <ShareDisabled />;
-    return <Login admin={isAdminChannel} onDone={() => qc.invalidateQueries({ queryKey: ["whoami"] })} />;
+    const inviteInvalid = hashParams.get("invite") === "invalid";
+    if (!isAdminChannel && !who.data.share_enabled) return <ShareDisabled inviteInvalid={inviteInvalid} />;
+    return <Login admin={isAdminChannel} inviteInvalid={inviteInvalid} onDone={() => qc.invalidateQueries({ queryKey: ["whoami"] })} />;
   }
   if (me.isLoading || !me.data) {
-    return (
-      <div className="flex min-h-screen items-center justify-center" role="status" aria-label="Đang tải">
-        <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
-      </div>
-    );
+    return <Centered><Spinner className="h-6 w-6 text-muted" /></Centered>;
   }
 
   const isAdmin = role === "admin";
+  if (isAdmin && setup.data && !setup.data.done && !skipSetup) {
+    return (
+      <SetupWizard
+        status={setup.data}
+        onLeave={() => { sessionStorage.setItem("pfh.setup.skip", "1"); setSkipSetup(true); }}
+        onDone={() => qc.invalidateQueries({ queryKey: ["setup"] })}
+      />
+    );
+  }
+
   const NAV = isAdmin ? NAV_ADMIN : NAV_USER;
-  // Routes not allowed for the role never render: fall back to "print".
-  const cur: View = NAV.some((n) => n.id === view) ? view : "print";
-  const adminBadge = (
-    <span className="badge bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
-      <ShieldCheck className="h-3.5 w-3.5" aria-hidden /> Quản trị
-    </span>
-  );
+  const cur: View = view === "iphone" || NAV.some((n) => n.id === view) ? view : isAdmin ? "dashboard" : "print";
+  const home: View = isAdmin ? "dashboard" : "print";
+  const MOBILE_MAIN = NAV.length > 2 ? NAV.slice(0, 3) : NAV;
+  const MORE = NAV.length > 2 ? NAV.slice(3) : [];
+  const moreActive = MORE.some((n) => n.id === cur);
+  const badge = (id: View) => (id === "dashboard" && pendingCount > 0 ? (
+    <span className="absolute right-[calc(50%-26px)] top-1 min-w-[18px] rounded-full bg-ink px-1 text-center text-[11px] font-semibold leading-[18px] text-on-ink" aria-label={`${pendingCount} lệnh chờ duyệt`}>{pendingCount}</span>
+  ) : null);
 
   return (
-    <div className="min-h-screen md:flex">
-      <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 md:flex">
-        <div className="mb-6 px-2">
-          <div className="flex items-center gap-2 text-lg font-semibold">
-            <PrinterIcon className="h-6 w-6 text-indigo-600" aria-hidden />
-            Print Far Home
-          </div>
-          {isAdmin && <div className="mt-2">{adminBadge}</div>}
-        </div>
+    <div className="min-h-[100dvh] md:pl-rail">
+      <aside className="fixed inset-y-0 left-0 z-20 hidden w-rail flex-col items-center border-r border-line bg-paper py-4 md:flex">
+        <a href={`#/${home}`} aria-label="Print Far Home" className="mb-6 flex h-10 w-10 items-center justify-center rounded bg-ink text-on-ink">
+          <PrinterIcon className="h-5 w-5" aria-hidden strokeWidth={1.75} />
+        </a>
         <nav aria-label="Điều hướng chính" className="flex flex-1 flex-col gap-1">
           {NAV.map((n) => (
             <button
-              key={n.id}
-              onClick={() => setView(n.id)}
-              aria-current={cur === n.id ? "page" : undefined}
-              className={cn(
-                "flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium",
-                cur === n.id
-                  ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300"
-                  : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800",
-              )}
+              key={n.id} onClick={() => go(n.id)} aria-current={cur === n.id ? "page" : undefined}
+              className={cn("relative flex w-[64px] flex-col items-center gap-1 rounded py-2 text-xs font-medium", cur === n.id ? "bg-sunken text-ink" : "text-muted hover:bg-sunken hover:text-ink")}
             >
-              <n.icon className="h-5 w-5" aria-hidden />
+              <n.icon className="h-5 w-5" aria-hidden strokeWidth={1.75} />
               {n.label}
+              {badge(n.id)}
             </button>
           ))}
         </nav>
-        <button onClick={logout} className="btn-ghost justify-start">
-          <LogOut className="h-4 w-4" aria-hidden /> Đăng xuất
+        <button onClick={logout} className="flex w-[64px] flex-col items-center gap-1 rounded py-2 text-xs font-medium text-muted hover:bg-sunken hover:text-ink">
+          <LogOut className="h-5 w-5" aria-hidden strokeWidth={1.75} />
+          Thoát
         </button>
       </aside>
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex items-center justify-between border-b border-slate-200 bg-white/90 px-4 py-3 backdrop-blur dark:border-slate-800 dark:bg-slate-900/90 md:hidden">
-          <div className="flex items-center gap-2 font-semibold">
-            <PrinterIcon className="h-5 w-5 text-indigo-600" aria-hidden /> Print Far Home
-            {isAdmin && adminBadge}
-          </div>
-          <button onClick={logout} className="btn-ghost !min-h-[36px] !px-3" aria-label="Đăng xuất">
-            <LogOut className="h-4 w-4" aria-hidden />
+      <header className="flex items-center justify-between border-b border-line px-4 pb-2 pt-[calc(0.5rem+env(safe-area-inset-top))] md:hidden">
+        <div className="flex items-center gap-2">
+          <Wordmark />
+          {isAdmin && <span className="badge tone-mute">Quản trị</span>}
+          {!isAdmin && me.data.person && <span className="text-sm text-muted">{me.data.person.name}</span>}
+        </div>
+        <button onClick={logout} className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0 text-muted" aria-label="Đăng xuất">
+          <LogOut className="h-5 w-5" aria-hidden strokeWidth={1.75} />
+        </button>
+      </header>
+
+      {isAdmin && setup.data && !setup.data.done && skipSetup && (
+        <div className="flex items-center justify-between gap-3 border-b border-line bg-warn-soft px-4 py-2 text-sm text-warn">
+          <span>Thiết lập lần đầu chưa xong.</span>
+          <button className="font-medium underline underline-offset-2" onClick={() => { sessionStorage.removeItem("pfh.setup.skip"); setSkipSetup(false); }}>Tiếp tục</button>
+        </div>
+      )}
+
+      <main className="p-4 pb-[calc(var(--nav-h)+var(--safe-bottom)+1rem)] md:p-8 md:pb-8">
+        {isAdmin && cur === "dashboard" && <DashboardPage />}
+        {isAdmin && cur === "people" && <PeoplePage />}
+        {cur === "print" && <PrintPage me={me.data} />}
+        {cur === "jobs" && <JobsPage role={role} />}
+        {cur === "iphone" && <IphonePage me={me.data} />}
+        {isAdmin && cur === "devices" && <DevicesPage />}
+        {isAdmin && cur === "settings" && <SettingsPage />}
+      </main>
+
+      <nav
+        aria-label="Điều hướng chính"
+        className={cn("fixed inset-x-0 bottom-0 z-20 grid border-t border-line bg-surface pb-safe md:hidden", MORE.length ? "grid-cols-4" : "grid-cols-2")}
+      >
+        {MOBILE_MAIN.map((n) => (
+          <button
+            key={n.id} onClick={() => go(n.id)} aria-current={cur === n.id ? "page" : undefined}
+            className={cn("relative flex h-nav flex-col items-center justify-center gap-0.5 text-xs font-medium", cur === n.id ? "text-ink" : "text-muted")}
+          >
+            {cur === n.id && <span className="absolute inset-x-6 top-0 h-0.5 bg-ink" aria-hidden />}
+            <n.icon className="h-5 w-5" aria-hidden strokeWidth={1.75} />
+            {n.label}
+            {badge(n.id)}
           </button>
-        </header>
-        <main className="mx-auto w-full max-w-4xl flex-1 p-4 pb-24 md:p-8 md:pb-8">
-          {cur === "print" && <PrintPage me={me.data} goDevices={() => setView("devices")} goJobs={() => setView("jobs")} />}
-          {cur === "jobs" && <JobsPage role={role} />}
-          {isAdmin && cur === "devices" && <DevicesPage />}
-          {isAdmin && cur === "settings" && <SettingsPage />}
-        </main>
-        <nav
-          aria-label="Điều hướng chính"
-          className={cn(
-            "fixed inset-x-0 bottom-0 z-20 grid border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] dark:border-slate-800 dark:bg-slate-900 md:hidden",
-            NAV.length === 4 ? "grid-cols-4" : "grid-cols-2",
-          )}
-        >
-          {NAV.map((n) => (
-            <button
-              key={n.id}
-              onClick={() => setView(n.id)}
-              aria-current={cur === n.id ? "page" : undefined}
-              className={cn(
-                "flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium",
-                cur === n.id ? "text-indigo-600 dark:text-indigo-400" : "text-slate-500 dark:text-slate-400",
-              )}
-            >
-              <n.icon className="h-5 w-5" aria-hidden />
-              {n.label}
-            </button>
+        ))}
+        {MORE.length > 0 && (
+          <button
+            onClick={() => setMoreOpen(true)} aria-haspopup="dialog"
+            className={cn("relative flex h-nav flex-col items-center justify-center gap-0.5 text-xs font-medium", moreActive ? "text-ink" : "text-muted")}
+          >
+            {moreActive && <span className="absolute inset-x-6 top-0 h-0.5 bg-ink" aria-hidden />}
+            <Ellipsis className="h-5 w-5" aria-hidden strokeWidth={1.75} />
+            Thêm
+          </button>
+        )}
+      </nav>
+
+      <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} title="Thêm">
+        <ul className="-my-2 divide-y divide-line">
+          {MORE.map((n) => (
+            <li key={n.id}>
+              <button className="flex min-h-[52px] w-full items-center gap-3 text-left" aria-current={cur === n.id ? "page" : undefined}
+                onClick={() => { setMoreOpen(false); go(n.id); }}>
+                <n.icon className="h-5 w-5 text-muted" aria-hidden strokeWidth={1.75} />
+                <span className={cn(cur === n.id && "font-semibold")}>{n.label}</span>
+              </button>
+            </li>
           ))}
-        </nav>
-      </div>
+        </ul>
+      </Sheet>
     </div>
   );
 }

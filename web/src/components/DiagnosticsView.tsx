@@ -5,10 +5,10 @@ import type { Check, CheckStatus, Report } from "../types";
 import { cn, copyText } from "../util";
 
 const ST: Record<CheckStatus, { Icon: typeof Info; cls: string; label: string }> = {
-  ok: { Icon: CheckCircle2, cls: "text-emerald-600 dark:text-emerald-400", label: "Đạt" },
-  warn: { Icon: AlertTriangle, cls: "text-amber-600 dark:text-amber-400", label: "Cảnh báo" },
-  fail: { Icon: XCircle, cls: "text-red-600 dark:text-red-400", label: "Lỗi" },
-  info: { Icon: Info, cls: "text-slate-500 dark:text-slate-400", label: "Thông tin" },
+  ok: { Icon: CheckCircle2, cls: "text-ok", label: "Đạt" },
+  warn: { Icon: AlertTriangle, cls: "text-warn", label: "Cảnh báo" },
+  fail: { Icon: XCircle, cls: "text-err", label: "Lỗi" },
+  info: { Icon: Info, cls: "text-muted", label: "Thông tin" },
 };
 
 const GROUPS: { title: string; ids: string[] }[] = [
@@ -38,14 +38,14 @@ function CheckRow({ c }: { c: Check }) {
       <div className="flex items-start gap-2">
         <s.Icon className={cn("mt-0.5 h-4 w-4 shrink-0", s.cls)} aria-label={s.label} />
         <div className="min-w-0 flex-1">
-          <div className="text-sm font-medium">{c.title}{c.printer_id && <span className="ml-2 text-xs font-normal text-slate-500">({c.printer_id})</span>}</div>
-          {c.detail && <p className="text-xs text-slate-600 dark:text-slate-300">{c.detail}</p>}
+          <div className="text-sm font-medium">{c.title}{c.printer_id && <span className="ml-2 text-xs font-normal text-muted">({c.printer_id})</span>}</div>
+          {c.detail && <p className="text-xs text-muted">{c.detail}</p>}
           {c.fix && (
             <div className="mt-1">
-              <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400">
+              <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="inline-flex items-center gap-1 text-xs font-medium text-ink">
                 <Wrench className="h-3 w-3" aria-hidden /> Cách khắc phục <ChevronDown className={cn("h-3 w-3 transition", open && "rotate-180")} aria-hidden />
               </button>
-              {open && <p className="mt-1 whitespace-pre-wrap rounded-lg bg-indigo-50 p-2 text-xs text-indigo-900 dark:bg-indigo-950 dark:text-indigo-200">{c.fix}</p>}
+              {open && <p className="mt-1 whitespace-pre-wrap rounded-lg bg-sunken p-2 text-xs text-ink">{c.fix}</p>}
             </div>
           )}
         </div>
@@ -55,7 +55,7 @@ function CheckRow({ c }: { c: Check }) {
 }
 
 function Tri({ v }: { v: boolean | null }) {
-  return v === null ? <span className="text-slate-400">?</span> : v ? <span className="text-emerald-600">✓</span> : <span className="text-red-600">✗</span>;
+  return v === null ? <span className="text-muted">không rõ</span> : v ? <span className="text-ok">Có</span> : <span className="text-err">Không</span>;
 }
 
 export default function DiagnosticsView({ report }: { report: Report }) {
@@ -69,39 +69,39 @@ export default function DiagnosticsView({ report }: { report: Report }) {
   const fails = counts(report.checks) + counts(report.hub_checks ?? []);
 
   return (
-    <div className="space-y-4 rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+    <div className="space-y-4 border-t border-line pt-3">
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-0 flex-1 text-sm">
           <div className="font-medium">{o.distro || osName} {o.release}</div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">
+          <div className="text-xs text-muted">
             {osName} {o.version && `· ${o.version}`} · {o.arch} · agent v{report.agent_version} · {new Date(report.generated_at * 1000).toLocaleString("vi-VN")}
           </div>
         </div>
-        <span className={cn("badge", fails ? "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300" : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300")}>
+        <span className={cn("badge", fails ? "bg-err-soft text-err" : "bg-ok-soft text-ok")}>
           {fails ? `${fails} lỗi` : "Không có lỗi"}
         </span>
-        <button className="btn-ghost !min-h-[34px] !px-3" onClick={copy}><Copy className="h-4 w-4" aria-hidden /> Sao chép báo cáo</button>
+        <button className="btn-ghost btn-sm" onClick={copy}><Copy className="h-4 w-4" aria-hidden /> Sao chép báo cáo</button>
       </div>
 
       <div>
         <h3 className="mb-1 text-sm font-semibold">Thiết bị USB</h3>
         {report.devices.length === 0 ? (
-          <p className="text-sm text-slate-500">Không thấy thiết bị USB Brother nào.</p>
+          <p className="text-sm text-muted">Không thấy thiết bị USB Brother nào.</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[640px] text-left text-xs">
-              <thead className="text-slate-500">
+              <thead className="text-muted">
                 <tr>{["Thiết bị", "Serial", "Cổng", "Tốc độ", "Máy in", "Hàng đợi", "Driver", "Khớp"].map((h) => <th key={h} className="py-1 pr-3 font-medium">{h}</th>)}</tr>
               </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+              <tbody className="divide-y divide-line">
                 {report.devices.map((d, i) => (
                   <tr key={i} className="align-top">
-                    <td className="py-1.5 pr-3"><div className="font-medium">{d.product || "?"}</div><div className="text-slate-500">{d.manufacturer} · {d.vendor_id}:{d.product_id}</div></td>
+                    <td className="py-1.5 pr-3"><div className="font-medium">{d.product || "?"}</div><div className="text-muted">{d.manufacturer} · {d.vendor_id}:{d.product_id}</div></td>
                     <td className="py-1.5 pr-3 font-mono">{d.serial || "—"}</td>
                     <td className="py-1.5 pr-3">{d.port}</td>
                     <td className="py-1.5 pr-3">{d.speed}</td>
-                    <td className="py-1.5 pr-3">{d.is_printer_class ? "✓" : "✗"}</td>
-                    <td className="py-1.5 pr-3">{d.queue ?? <span className="text-red-600">chưa có</span>}</td>
+                    <td className="py-1.5 pr-3">{d.is_printer_class ? "Có" : "Không"}</td>
+                    <td className="py-1.5 pr-3">{d.queue ?? <span className="text-err">chưa có</span>}</td>
                     <td className="py-1.5 pr-3">{d.driver ?? "—"}</td>
                     <td className="py-1.5 pr-3 text-sm"><Tri v={d.driver_matches_model} /></td>
                   </tr>
@@ -115,13 +115,13 @@ export default function DiagnosticsView({ report }: { report: Report }) {
       {groupChecks(report.checks).map((g) => (
         <div key={g.title}>
           <h3 className="text-sm font-semibold">{g.title}</h3>
-          <ul className="divide-y divide-slate-200 dark:divide-slate-800">{g.items.map((c, i) => <CheckRow key={c.id + i} c={c} />)}</ul>
+          <ul className="divide-y divide-line">{g.items.map((c, i) => <CheckRow key={c.id + i} c={c} />)}</ul>
         </div>
       ))}
       {report.hub_checks && report.hub_checks.length > 0 && (
         <div>
           <h3 className="text-sm font-semibold">Máy chủ</h3>
-          <ul className="divide-y divide-slate-200 dark:divide-slate-800">{report.hub_checks.map((c, i) => <CheckRow key={c.id + i} c={c} />)}</ul>
+          <ul className="divide-y divide-line">{report.hub_checks.map((c, i) => <CheckRow key={c.id + i} c={c} />)}</ul>
         </div>
       )}
     </div>

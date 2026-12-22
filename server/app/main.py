@@ -6,9 +6,9 @@ import time
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 
-from . import agent_ws, auth, channel, config, db, hub, local_agent, pairing, pdfwork, routes, uploads as uploads_mod
+from . import agent_ws, auth, channel, config, db, hub, local_agent, monitor, pairing, pdfwork, routes, uploads as uploads_mod
 from .upload_guard import UploadGuard
 
 log = logging.getLogger("pfh")
@@ -26,10 +26,10 @@ def purge_old() -> None:
     pairing.sweep()
     expire_uploads()
     cutoff = time.time() - config.RETENTION_SECONDS
-    for r in db.q("SELECT id, file_path FROM jobs WHERE created_at < ?", (cutoff,)):
-        if r["file_path"]:
-            Path(r["file_path"]).unlink(missing_ok=True)
-    db.x("DELETE FROM jobs WHERE created_at < ?", (cutoff,))
+    for r in db.q("SELECT id, file_path FROM jobs WHERE created_at < ? AND file_path != ''", (cutoff,)):
+        Path(r["file_path"]).unlink(missing_ok=True)
+    db.x("UPDATE jobs SET file_path='' WHERE created_at < ? AND file_path != ''", (cutoff,))
+    db.x("DELETE FROM jobs WHERE created_at < ?", (time.time() - config.JOB_HISTORY_SECONDS,))
     # orphan files / stale temp
     for d in (config.JOBS_DIR, config.TMP_DIR, config.UPLOADS_DIR):
         for p in d.glob("*"):
@@ -64,6 +64,15 @@ async def _tailnet_loop() -> None:
         await asyncio.sleep(TAILNET_REFRESH)
 
 
+async def _monitor_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(monitor.tick)
+        except Exception:
+            log.exception("monitor failed")
+        await asyncio.sleep(60)
+
+
 @contextlib.asynccontextmanager
 async def lifespan(_: FastAPI):
     db.init()
@@ -77,11 +86,13 @@ async def lifespan(_: FastAPI):
         local_agent.start()
     task = asyncio.create_task(_purge_loop())
     ts_task = asyncio.create_task(_tailnet_loop())
+    mon_task = asyncio.create_task(_monitor_loop())
     try:
         yield
     finally:
         task.cancel()
         ts_task.cancel()
+        mon_task.cancel()
         await asyncio.to_thread(pdfwork.kill_pool)
         if spawn:
             await asyncio.to_thread(local_agent.stop)
@@ -97,6 +108,18 @@ public_app = channel.wrap(app, None)    # channel from the socket (print unless 
 admin_app = channel.wrap(app, "admin")  # dedicated admin listener
 
 
+@app.post("/share-target", include_in_schema=False)
+def share_target_fallback():
+    """Android PWA share target when the service worker is not active: land on the print page."""
+    return RedirectResponse("/#/print", status_code=303)
+
+
+NO_CACHE = {"Cache-Control": "no-cache"}
+# The built web uses same-origin scripts/styles only, but frame-ancestors alone is enough against clickjacking.
+HTML_HEADERS = {**NO_CACHE, "Content-Security-Policy": "frame-ancestors 'none'", "X-Frame-Options": "DENY",
+                "X-Content-Type-Options": "nosniff"}
+
+
 @app.get("/{path:path}", include_in_schema=False)
 def spa(path: str):
     if path == "api" or path.startswith("api/") or path == "agent" or path.startswith("agent/"):
@@ -107,8 +130,12 @@ def spa(path: str):
     if path:
         cand = (root / path).resolve()
         if cand.is_file() and root.resolve() in cand.parents:
+            if cand.name == "manifest.webmanifest":
+                return FileResponse(cand, media_type="application/manifest+json", headers=NO_CACHE)
+            if cand.name == "sw.js":
+                return FileResponse(cand, media_type="text/javascript", headers=NO_CACHE)
             return FileResponse(cand)
     index = root / "index.html"
     if index.is_file():
-        return FileResponse(index)
+        return FileResponse(index, headers=HTML_HEADERS)
     return PlainTextResponse("Print Far Home: thiếu index.html trong WEB_DIST.")

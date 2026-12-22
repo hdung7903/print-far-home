@@ -11,10 +11,10 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from pydantic import BaseModel, Field
 
-from . import agent_ws, auth, channel, config, convert, db, hub, hubchecks, pairing, pdfprep, pdfwork, uploads
+from . import agent_ws, auth, channel, config, convert, db, devicetokens, hub, hubchecks, linkimport, monitor, notify, pairing, pdfprep, pdfwork, people, policy, uploads
 
 log = logging.getLogger("pfh.routes")
 router = APIRouter()
@@ -30,6 +30,8 @@ QUALITY = ("draft", "normal", "high")
 ORIENT = ("auto", "portrait", "landscape")
 PPS = (1, 2, 4, 6, 9, 16)
 RANGE_RE = re.compile(r"^\d+(-\d+)?(,\d+(-\d+)?)*$")
+SHORTCUT_KEY = "shortcut_url"
+SHORTCUT_RE = re.compile(r"^https://www\.icloud\.com/shortcuts/[A-Za-z0-9]{8,64}$")
 AGENT_FILES = {"install.sh", "install.ps1", "pfh_agent.tar.gz"}
 
 
@@ -88,6 +90,78 @@ def logout(request: Request, response: Response):
     return {"ok": True}
 
 
+def _other_session(request: Request, owner: str, creator: str = "") -> bool:
+    """True when the request already carries a valid session of a DIFFERENT owner. The session that created the
+    token (e.g. a guest's own browser session, whose owner differs from the token's tok:<id>) is not "other"."""
+    cur = auth.current(request)
+    return cur is not None and cur["owner"] not in {owner, creator} - {""}
+
+
+_PRIVATE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+
+@router.get("/i/{token}", include_in_schema=False)
+async def open_invite(token: str, request: Request):
+    """Public invite link. Side-effect free (chat apps prefetch links): validates, then hands over to the web page,
+    which consumes the invite only when the person taps the button (POST /api/invites/redeem)."""
+    if channel.channel_of(request.scope) == "admin":
+        raise HTTPException(404, auth.NOT_FOUND)
+    ip = request.client.host if request.client else ""
+    if auth.login_locked(ip, "user") or await asyncio.to_thread(people.peek, token) is None:
+        if not auth.login_locked(ip, "user"):
+            auth.record_failure(ip, "user")
+        return RedirectResponse("/#/login?invite=invalid", status_code=303, headers=_PRIVATE_HEADERS)
+    return RedirectResponse(f"/#/invite?t={token}", status_code=303, headers=_PRIVATE_HEADERS)
+
+
+class InviteTokenBody(BaseModel):
+    token: str = Field(max_length=200)
+
+
+async def _invite_gate(request: Request) -> str:
+    if channel.channel_of(request.scope) == "admin":
+        raise HTTPException(404, auth.NOT_FOUND)
+    ip = request.client.host if request.client else ""
+    if auth.login_locked(ip, "user"):
+        raise HTTPException(429, auth.LOCK_MESSAGE.format(m=auth.lock_minutes(ip, "user")), headers=_PRIVATE_HEADERS)
+    return ip
+
+
+async def _invalid_invite(ip: str):
+    auth.record_failure(ip, "user")
+    await auth.fail_delay(auth.extra_delay(ip, "user"))
+    raise HTTPException(404, "Link mời không hợp lệ hoặc đã hết hạn", headers=_PRIVATE_HEADERS)
+
+
+@router.post("/api/invites/peek")
+async def peek_invite(body: InviteTokenBody, request: Request):
+    ip = await _invite_gate(request)
+    info = await asyncio.to_thread(people.peek, body.token)
+    if info is None:
+        await _invalid_invite(ip)
+    return JSONResponse({"name": info["name"]}, headers=_PRIVATE_HEADERS)
+
+
+@router.post("/api/invites/redeem")
+async def redeem_invite(body: InviteTokenBody, request: Request):
+    ip = await _invite_gate(request)
+    info = await asyncio.to_thread(people.peek, body.token)
+    if info is None:
+        await _invalid_invite(ip)
+    cur = auth.current(request)
+    if cur is not None and (info["person_id"] is None or cur["owner"] != people.owner_of(info["person_id"])):
+        # never replace someone else's session (login CSRF); checked BEFORE consuming a use
+        raise HTTPException(409, "Trình duyệt này đang đăng nhập bằng tài khoản khác. Hãy đăng xuất hoặc mở link "
+                                 "trong tab riêng tư rồi thử lại.", headers=_PRIVATE_HEADERS)
+    pid = await asyncio.to_thread(people.redeem, body.token)
+    if pid is None:
+        await _invalid_invite(ip)
+    owner = people.owner_of(pid)
+    resp = JSONResponse({"ok": True, "name": info["name"]}, headers=_PRIVATE_HEADERS)
+    _set_cookie(request, resp, auth.cookie_name("print"), auth.make_token("user", owner), config.SESSION_HOURS * 3600)
+    return resp
+
+
 @router.get("/healthz")
 def healthz():
     return {"ok": True}
@@ -95,8 +169,12 @@ def healthz():
 
 @protected.get("/api/me")
 def me(p: dict = Depends(auth.require_user)):
-    return {"ok": True, "role": p["role"], "max_upload_mb": config.MAX_UPLOAD_MB,
-            "office_supported": bool(config.SOFFICE), "extensions": convert.allowed_extensions()}
+    limit, used = policy.quota_for(p)
+    return {"ok": True, "role": p["role"], "person": p.get("person"),
+            "limits": {"daily_page_limit": limit, "pages_today": used}, "policy": policy.get(),
+            "max_upload_mb": config.MAX_UPLOAD_MB,
+            "office_supported": bool(config.SOFFICE), "extensions": convert.allowed_extensions(),
+            "shortcut_url": db.get_setting(SHORTCUT_KEY) or None, "public_url": config.PUBLIC_URL}
 
 
 # ---------------------------------------------------------------- agents / printers
@@ -279,9 +357,14 @@ async def agent_pair(body: PairBody, request: Request):
         raise HTTPException(403, "Chủ máy chưa mở ghép nối. Vào trang quản trị → Thiết bị → Thêm máy rồi chạy lại.")
     ip = request.client.host if request.client else ""
     try:
-        return pairing.create(body.hostname.strip()[:100], body.os.strip()[:20], body.version.strip()[:40], ip, admin=admin)
+        res = pairing.create(body.hostname.strip()[:100], body.os.strip()[:20], body.version.strip()[:40], ip, admin=admin)
     except pairing.LimitError:
         raise HTTPException(429, "Quá nhiều yêu cầu ghép nối, thử lại sau")
+    host = re.sub(r"[^A-Za-z0-9._-]", "", body.hostname)[:40] or "không rõ"
+    host_os = re.sub(r"[^A-Za-z0-9._-]", "", body.os)[:20] or "?"
+    notify.emit("pairing", res["pair_id"], f"Print Far Home: máy \"{host}\" ({host_os}) xin ghép nối, "
+                                          "vào trang quản trị để duyệt.", "/#/devices")
+    return res
 
 
 @router.get("/api/agent/pair/{pair_id}")
@@ -438,21 +521,33 @@ def _upload_row(upload_id: str, p: dict):
     return r
 
 
-@protected.post("/api/uploads")
-async def create_upload(file: UploadFile = File(...), single_page_sheets: str = Form("false"),
-                        paper_hint: str = Form(""), p: dict = Depends(auth.require_user)):
-    filename = convert.safe_name(file.filename)
-    ext = Path(filename).suffix.lower()
+def _check_ext(ext: str) -> None:
     if ext not in convert.allowed_extensions():
         if ext in convert.OFFICE_EXT:
             raise HTTPException(400, "Server chưa cài LibreOffice nên không in được file này. Hãy xuất PDF trước.")
         raise HTTPException(400, f"Không hỗ trợ định dạng {ext or '(không có đuôi)'}")
-    spp = single_page_sheets.strip().lower() in ("true", "1", "yes", "on")
+
+
+async def ingest_upload(filename: str | None, owner: str, save, spp: bool = False, sniff: bool = False) -> dict:
+    """Shared upload pipeline: `save(dest) -> size` stores the raw bytes, then quota, convert, inspect, DB row.
+    sniff=True: when the extension is unusable, infer it from the file's magic bytes."""
+    filename = convert.safe_name(filename)
+    ext = Path(filename).suffix.lower()
+    if not sniff:
+        _check_ext(ext)
     upload_id = uuid.uuid4().hex[:16]
-    tmp = config.TMP_DIR / f"{upload_id}{ext}"
+    part = config.TMP_DIR / f"{upload_id}.part"
+    tmp = part
     out = uploads.pdf_path(upload_id)
     try:
-        in_size = await convert.save_upload(file, tmp)
+        in_size = await save(part)
+        if ext not in convert.allowed_extensions():
+            guess = await asyncio.to_thread(linkimport.sniff_ext, part) if sniff else None
+            if guess:
+                filename, ext = convert.safe_name((Path(filename).stem or "file") + guess), guess
+            _check_ext(ext)
+        tmp = config.TMP_DIR / f"{upload_id}{ext}"
+        part.rename(tmp)
         uploads.make_room(in_size)  # enforce the cap before spending CPU on conversion
         await convert.to_pdf(tmp, ext, out, spp)
         pages, orient = await convert.run_pdf(pdfwork.w_inspect, str(out))
@@ -462,12 +557,172 @@ async def create_upload(file: UploadFile = File(...), single_page_sheets: str = 
         raise
     finally:
         tmp.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
     now = time.time()
     db.x("INSERT INTO uploads(id,filename,size,source_type,pages,orientation,created_at,expires_at,file_path,owner) "
          "VALUES(?,?,?,?,?,?,?,?,?,?)",
          (upload_id, filename, out.stat().st_size, _source_type(ext), pages, orient, now,
-          now + config.UPLOAD_TTL, str(out), p["owner"]))
-    return {"upload": db.upload_dict(db.q1("SELECT * FROM uploads WHERE id=?", (upload_id,)))}
+          now + config.UPLOAD_TTL, str(out), owner))
+    return db.upload_dict(db.q1("SELECT * FROM uploads WHERE id=?", (upload_id,)))
+
+
+def _file_saver(file: UploadFile):
+    async def save(dest: Path) -> int:
+        return await convert.save_upload(file, dest)
+    return save
+
+
+def _rate_key(owner: str) -> str:
+    """Named people and the admin have their own bucket; every guest (cookie session or guest token) shares one."""
+    return owner if owner == auth.ADMIN_OWNER or owner.startswith("p:") else "guest"
+
+
+def _rate_limit(owner: str) -> None:
+    if not devicetokens.rate_ok(_rate_key(owner)):
+        raise HTTPException(429, "Bạn nhập link/chia sẻ quá nhanh (tối đa 10 lần mỗi phút), thử lại sau ít phút")
+
+
+_import_sem: "dict[object, asyncio.Semaphore]" = {}
+IMPORT_CONCURRENCY = 3
+IMPORT_GLOBAL_PER_MIN = 30
+
+
+def _import_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    for k in [k for k in _import_sem if k.is_closed()]:
+        del _import_sem[k]
+    return _import_sem.setdefault(loop, asyncio.Semaphore(IMPORT_CONCURRENCY))
+
+
+async def import_from_url(url: str, owner: str) -> dict:
+    """Download a share link (SSRF-safe) and push it through the normal upload pipeline."""
+    url = url.strip()
+    linkimport.check_url(url)
+    if not devicetokens.rate_ok("global-import", IMPORT_GLOBAL_PER_MIN):
+        raise HTTPException(429, "Máy chủ đang nhận quá nhiều link, thử lại sau ít phút")
+    raw = config.TMP_DIR / f"{uuid.uuid4().hex[:16]}.dl"
+    try:
+        async with _import_semaphore():
+            info = await linkimport.fetch(url, raw)
+
+        async def save(dest: Path) -> int:
+            raw.replace(dest)
+            return info.size
+        return await ingest_upload(info.filename, owner, save)
+    finally:
+        raw.unlink(missing_ok=True)
+
+
+@protected.post("/api/uploads")
+async def create_upload(file: UploadFile = File(...), single_page_sheets: str = Form("false"),
+                        paper_hint: str = Form(""), p: dict = Depends(auth.require_user)):
+    spp = single_page_sheets.strip().lower() in ("true", "1", "yes", "on")
+    return {"upload": await ingest_upload(file.filename, p["owner"], _file_saver(file), spp)}
+
+
+class UrlBody(BaseModel):
+    url: str = Field(max_length=linkimport.MAX_URL_LEN)
+
+
+@protected.post("/api/uploads/url")
+async def create_upload_from_url(body: UrlBody, p: dict = Depends(auth.require_user)):
+    _rate_limit(p["owner"])
+    return {"upload": await import_from_url(body.url, p["owner"])}
+
+
+# ---------------------------------------------------------------- personal tokens, share API, handoff (CONTRACT-v4 s.2)
+
+class TokenBody(BaseModel):
+    label: str
+
+
+@protected.get("/api/me/tokens")
+def my_tokens(p: dict = Depends(auth.require_user)):
+    return devicetokens.list_group(p["role"], p["owner"])
+
+
+@protected.post("/api/me/tokens")
+def create_my_token(body: TokenBody, p: dict = Depends(auth.require_user)):
+    if p["owner"].startswith("tok:"):
+        raise HTTPException(403, "Mã cá nhân của khách không được tạo thêm mã khác")
+    label = body.label.strip()
+    if not 1 <= len(label) <= 40:
+        raise HTTPException(400, "Tên mã phải dài từ 1 đến 40 ký tự")
+    if devicetokens.count_group(p["role"], p["owner"]) >= devicetokens.MAX_PER_GROUP:
+        raise HTTPException(400, f"Tối đa {devicetokens.MAX_PER_GROUP} mã cá nhân, hãy thu hồi bớt mã cũ")
+    tid, token = devicetokens.create(p["role"], p["owner"], label)
+    return {"id": tid, "label": label, "token": token}
+
+
+@protected.delete("/api/me/tokens/{token_id}")
+def delete_my_token(token_id: str, p: dict = Depends(auth.require_user)):
+    if not devicetokens.delete(token_id, p["role"], p["owner"]):
+        raise HTTPException(404, "Không tìm thấy mã")
+    return {"ok": True}
+
+
+@admin_only.get("/api/settings/tokens")
+def all_tokens():
+    return devicetokens.list_all()
+
+
+@admin_only.delete("/api/settings/tokens/{token_id}")
+def delete_any_token(token_id: str):
+    if not devicetokens.delete(token_id):
+        raise HTTPException(404, "Không tìm thấy mã")
+    return {"ok": True}
+
+
+def share_principal(request: Request) -> dict:
+    ch = channel.channel_of(request.scope)
+    t = devicetokens.lookup(auth.bearer(request.headers), auth.role_for(ch), touch=True)
+    if not t:
+        raise HTTPException(401, "Mã cá nhân không hợp lệ hoặc đã bị thu hồi")
+    return t
+
+
+_URL_IN_TEXT = re.compile(r"https?://[^\s<>\"']+", re.I)
+
+
+@router.post("/api/share")
+async def share(request: Request, file: UploadFile | None = File(None), url: str = Form(""), text: str = Form(""),
+                t: dict = Depends(share_principal)):
+    owner = t["owner"]
+    link = url.strip()
+    if not (file is not None and file.filename) and not link:
+        m = _URL_IN_TEXT.search(text)
+        link = m.group(0).rstrip(".,;:!?)]}") if m else ""
+        if not link:
+            raise HTTPException(400, "Không có file hoặc link nào để in")
+    _rate_limit(owner)
+    if file is not None and file.filename:
+        upload = await ingest_upload(file.filename, owner, _file_saver(file), sniff=True)
+    else:
+        upload = await import_from_url(link, owner)
+    h = devicetokens.new_handoff(owner, t["role"], upload["id"], creator=t.get("created_by", ""))
+    base = str(request.base_url).rstrip("/") if t["role"] == "admin" else (config.PUBLIC_URL or str(request.base_url).rstrip("/"))
+    return {"upload": upload, "open_url": f"{base}/s/{h}"}
+
+
+@router.get("/s/{handoff}", include_in_schema=False)
+def handoff_landing(handoff: str, request: Request):
+    ch = channel.channel_of(request.scope)
+    role = auth.role_for(ch)
+    h = devicetokens.take_handoff(handoff, role)
+    named = bool(h) and h["owner"].startswith("p:")  # named people do not depend on the share password
+    if not h or (role == "user" and not named and not auth.share_enabled()):
+        resp = RedirectResponse("/#/print?share_error=expired", status_code=303)
+    elif _other_session(request, h["owner"], h.get("creator", "")):  # identity not switched, upload not attached
+        devicetokens.put_back(handoff, h)  # still usable after signing out / in a private tab, until it expires
+        resp = RedirectResponse("/#/print?switch=blocked", status_code=303)
+    else:
+        resp = RedirectResponse(f"/#/print?upload={h['upload_id']}", status_code=303)
+        if role == "user" and not named:
+            _set_cookie(request, resp, auth.CLIENT_COOKIE, auth.new_client_id(), 365 * 24 * 3600)
+        _set_cookie(request, resp, auth.cookie_name(ch), auth.make_token(role, h["owner"]), config.SESSION_HOURS * 3600)
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    return resp
 
 
 @protected.get("/api/uploads/{upload_id}")
@@ -604,13 +859,14 @@ def check_capabilities(caps: dict | None, o: dict) -> None:
 
 def _create_job(kind: str, filename: str, size: int, agent, printer_id: str, opts: dict,
                 job_id: str | None = None, file_path: str | None = None, pages: int = 1,
-                owner: str = auth.ADMIN_OWNER) -> str:
+                owner: str = auth.ADMIN_OWNER, status: str = "queued", pages_estimate: int | None = None) -> str:
     job_id = job_id or uuid.uuid4().hex[:16]
     now = time.time()
     db.x("INSERT INTO jobs(id,kind,filename,size,agent_id,agent_name,printer_id,options_json,status,message,"
-         "created_at,updated_at,file_path,pages,owner) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+         "created_at,updated_at,file_path,pages,owner,person_name,pages_estimate) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
          (job_id, kind, filename, size, agent["id"], agent["name"], printer_id, json.dumps(opts),
-          "queued", "", now, now, file_path, pages, owner))
+          status, "", now, now, file_path, pages, owner, people.label_for(owner),
+          pages if pages_estimate is None else pages_estimate))
     return job_id
 
 
@@ -649,6 +905,12 @@ async def create_job(body: JobBody, p: dict = Depends(auth.require_user)):
         raise HTTPException(400, "Chưa chọn máy in")
     up = _upload_row(body.upload_id, p)
     opts = normalize_options(body.options)
+    pol = policy.get() if p["role"] != "admin" else None  # admin is never limited
+    if pol:
+        policy.apply_early(pol, opts, body.options)
+        est = policy.estimate_pages(up["pages"], opts)
+        if pol["max_pages_per_job"] and est > pol["max_pages_per_job"]:
+            raise HTTPException(400, f"Job này khoảng {est} trang, vượt giới hạn {pol['max_pages_per_job']} trang mỗi lần in")
     check_capabilities(_printer_caps(agent, body.printer_id), opts)
 
     job_id = uuid.uuid4().hex[:16]
@@ -656,22 +918,62 @@ async def create_job(body: JobBody, p: dict = Depends(auth.require_user)):
     try:
         with uploads.in_use(body.upload_id):
             pages = await convert.run_pdf(pdfwork.w_build, up["file_path"], str(out), opts)
+        est = pages * opts["copies"]
+        status = "queued"
+        if pol:  # no await between this quota check and the INSERT below: concurrent jobs cannot both slip under the limit
+            policy.check_quota(p, est)
+            if pol["approval_over_pages"] and est > pol["approval_over_pages"]:
+                status = db.PENDING
     except BaseException:
         out.unlink(missing_ok=True)
         raise
-    _create_job("file", up["filename"], out.stat().st_size, agent, body.printer_id, opts, job_id, str(out), pages, p["owner"])
-    await hub.dispatch(job_id)
+    _create_job("file", up["filename"], out.stat().st_size, agent, body.printer_id, opts, job_id, str(out), pages, p["owner"],
+                status, est)
+    if status == db.PENDING:
+        who = people.label_for(p["owner"])
+        notify.emit("pending_approval", job_id, f"Print Far Home: {who} muốn in \"{up['filename']}\" ({est} trang), "
+                                                  "cần bạn duyệt.", "/#/jobs")
+    else:
+        await hub.dispatch(job_id)
     return {"job": _job(db.q1("SELECT * FROM jobs WHERE id=?", (job_id,)), p)}
 
 
 @protected.get("/api/jobs")
-def list_jobs(limit: int = 50, p: dict = Depends(auth.require_user)):
+def list_jobs(limit: int = 50, status: str | None = None, p: dict = Depends(auth.require_user)):
     limit = max(1, min(limit, 500))
-    if p["role"] == "admin":
-        rows = db.q("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,))
-    else:
-        rows = db.q("SELECT * FROM jobs WHERE owner=? ORDER BY created_at DESC LIMIT ?", (p["owner"], limit))
+    where, args = [], []
+    if p["role"] != "admin":
+        where.append("owner=?")  # users only ever see their own jobs, whatever the filter
+        args.append(p["owner"])
+    if status:
+        where.append("status=?")
+        args.append(status)
+    rows = db.q(f"SELECT * FROM jobs {'WHERE ' + ' AND '.join(where) if where else ''} ORDER BY created_at DESC LIMIT ?",
+                (*args, limit))
     return [_job(r, p) for r in rows]
+
+
+@admin_only.post("/api/jobs/{job_id}/approve")
+async def approve_job(job_id: str):
+    if not db.q1("SELECT 1 FROM jobs WHERE id=?", (job_id,)):
+        raise HTTPException(404, "Không tìm thấy tác vụ")
+    if not hub.set_status(job_id, "queued", ""):
+        raise HTTPException(409, "Tác vụ không còn chờ duyệt")
+    await hub.dispatch(job_id)
+    return {"job": _job(db.q1("SELECT * FROM jobs WHERE id=?", (job_id,)), {"owner": auth.ADMIN_OWNER})}
+
+
+class RejectBody(BaseModel):
+    reason: str = Field("", max_length=200)
+
+
+@admin_only.post("/api/jobs/{job_id}/reject")
+def reject_job(job_id: str, body: RejectBody | None = None):
+    if not db.q1("SELECT 1 FROM jobs WHERE id=?", (job_id,)):
+        raise HTTPException(404, "Không tìm thấy tác vụ")
+    if not hub.reject(job_id, (body.reason if body else "").strip()):
+        raise HTTPException(409, "Tác vụ không còn chờ duyệt")
+    return {"job": _job(db.q1("SELECT * FROM jobs WHERE id=?", (job_id,)), {"owner": auth.ADMIN_OWNER})}
 
 
 @protected.delete("/api/jobs/{job_id}")
@@ -719,7 +1021,187 @@ def delete_share_password():
 
 @admin_only.post("/api/settings/revoke-users")
 def revoke_users():
-    return {"ok": True, "revoked": auth.revoke_users()}
+    return {"ok": True, "revoked": auth.revoke_users(include_people=True)}
+
+
+class ShortcutBody(BaseModel):
+    url: str = Field(max_length=500)
+
+
+@admin_only.put("/api/settings/shortcut-url")
+def put_shortcut_url(body: ShortcutBody):
+    u = body.url.strip()
+    if not u:
+        db.del_setting(SHORTCUT_KEY)
+        return {"ok": True, "shortcut_url": None}
+    if not SHORTCUT_RE.match(u):
+        raise HTTPException(400, "Link phím tắt phải có dạng https://www.icloud.com/shortcuts/<mã>")
+    db.set_setting(SHORTCUT_KEY, u)
+    return {"ok": True, "shortcut_url": u}
+
+
+# ---------------------------------------------------------------- people, invites, policy, dashboard, telegram (CONTRACT-v5)
+
+class PersonBody(BaseModel):
+    name: str = Field(max_length=100)
+
+
+class PersonPatch(BaseModel):
+    name: str | None = Field(None, max_length=100)
+    disabled: bool | None = None
+    daily_page_limit: int | None = Field(None, ge=0, le=100000)
+
+
+def _person_name(v: str) -> str:
+    v = v.strip()
+    if not 1 <= len(v) <= 40:
+        raise HTTPException(400, "Tên phải dài từ 1 đến 40 ký tự")
+    return v
+
+
+def _person_or_404(pid: str):
+    r = people.get(pid)
+    if not r:
+        raise HTTPException(404, "Không tìm thấy người dùng")
+    return r
+
+
+@admin_only.get("/api/people")
+def list_people():
+    return people.listing()
+
+
+@admin_only.post("/api/people")
+def create_person(body: PersonBody):
+    return people.create(_person_name(body.name))
+
+
+@admin_only.patch("/api/people/{pid}")
+def patch_person(pid: str, body: PersonPatch):
+    _person_or_404(pid)
+    sent = body.model_fields_set
+    if "name" in sent and body.name is not None:
+        name = _person_name(body.name)
+        db.x("UPDATE people SET name=? WHERE id=?", (name, pid))
+        db.x("UPDATE jobs SET person_name=? WHERE owner=?", (name, people.owner_of(pid)))
+    if "disabled" in sent and body.disabled is not None:
+        db.x("UPDATE people SET disabled=? WHERE id=?", (int(body.disabled), pid))
+    if "daily_page_limit" in sent:
+        db.x("UPDATE people SET daily_page_limit=? WHERE id=?", (body.daily_page_limit, pid))
+    return people.person_dict(people.get(pid))
+
+
+@admin_only.delete("/api/people/{pid}")
+def delete_person(pid: str):
+    if not people.delete(pid):
+        raise HTTPException(404, "Không tìm thấy người dùng")
+    return {"ok": True}
+
+
+@admin_only.post("/api/people/{pid}/sessions/revoke")
+def revoke_person_sessions(pid: str):
+    _person_or_404(pid)
+    people.revoke_access(pid)
+    return {"ok": True}
+
+
+class InviteBody(BaseModel):
+    name: str = Field(max_length=100)
+    person_id: str | None = None
+    max_uses: int = Field(1, ge=1, le=50)
+    expires_hours: int = Field(72, ge=1, le=720)
+
+
+@admin_only.post("/api/invites")
+def create_invite(body: InviteBody, request: Request):
+    name = _person_name(body.name)
+    if body.person_id:
+        _person_or_404(body.person_id)
+    inv, token = people.create_invite(name, body.person_id, body.max_uses, body.expires_hours)
+    base = config.PUBLIC_URL or str(request.base_url).rstrip("/")
+    return {"invite": inv, "url": f"{base}/i/{token}"}
+
+
+@admin_only.get("/api/invites")
+def list_invites():
+    return [people.invite_dict(r) for r in db.q("SELECT * FROM invites WHERE revoked=0 ORDER BY created_at DESC")]
+
+
+@admin_only.delete("/api/invites/{iid}")
+def revoke_invite(iid: str):
+    if not db.x("UPDATE invites SET revoked=1 WHERE id=?", (iid,)):
+        raise HTTPException(404, "Không tìm thấy link mời")
+    return {"ok": True}
+
+
+@admin_only.get("/api/settings/policy")
+def get_policy():
+    return policy.get()
+
+
+@admin_only.put("/api/settings/policy")
+def put_policy(body: policy.Policy):
+    return policy.put(body)
+
+
+@admin_only.get("/api/dashboard")
+async def dashboard():
+    return await asyncio.to_thread(monitor.dashboard)
+
+
+class TelegramBody(BaseModel):
+    bot_token: str | None = Field(None, max_length=200)
+    chat_id: str | None = Field(None, max_length=100)
+
+
+@admin_only.get("/api/settings/telegram")
+def get_telegram():
+    return notify.public_config()
+
+
+@admin_only.put("/api/settings/telegram")
+def put_telegram(body: TelegramBody):
+    """Omitted field = keep; empty string = clear."""
+    for val, key, rx, msg in ((body.bot_token, notify.TOKEN_KEY, notify.TOKEN_RE, "Bot token không đúng định dạng (123456:ABC...)"),
+                              (body.chat_id, notify.CHAT_KEY, notify.CHAT_RE, "chat_id phải là số (hoặc @tên_kênh)")):
+        if val is None:
+            continue
+        val = val.strip()
+        if val and not rx.match(val):
+            raise HTTPException(400, msg)
+        db.set_setting(key, val) if val else db.del_setting(key)
+    return notify.public_config()
+
+
+@admin_only.post("/api/settings/telegram/test")
+async def test_telegram():
+    if notify.config() is None:
+        raise HTTPException(400, "Chưa cấu hình bot token và chat_id")
+    try:
+        await asyncio.to_thread(notify.send_now, "Print Far Home: thử thông báo ✓")
+    except notify.SendError as e:
+        raise HTTPException(502, str(e))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- first-run setup (admin only)
+
+@admin_only.get("/api/setup/status")
+def setup_status():
+    printers = [pr for r in db.q("SELECT * FROM agents") for pr in _printers(r)]
+    return {"done": db.get_setting("setup_done") == "1",
+            "agents_online": sum(1 for r in db.q("SELECT id FROM agents") if hub.is_online(r["id"])),
+            "printers": len(printers), "brother_printers": sum(1 for pr in printers if pr["is_brother"]),
+            "share_enabled": auth.share_enabled(), "public_url": config.PUBLIC_URL,
+            "public_url_https": config.PUBLIC_URL.startswith("https://"),
+            "test_print_ok": db.q1("SELECT 1 FROM jobs WHERE kind='test' AND status='completed' LIMIT 1") is not None,
+            "shortcut_url_set": bool(db.get_setting(SHORTCUT_KEY))}
+
+
+@admin_only.post("/api/setup/done")
+def setup_done():
+    db.set_setting("setup_done", "1")
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- agent HTTP
@@ -728,7 +1210,7 @@ def revoke_users():
 def agent_job_file(job_id: str, request: Request):
     agent = auth.agent_from_request(request)
     r = db.q1("SELECT * FROM jobs WHERE id=? AND agent_id=?", (job_id, agent["id"]))
-    if not r or not r["file_path"] or not Path(r["file_path"]).is_file():
+    if not r or r["status"] == db.PENDING or not r["file_path"] or not Path(r["file_path"]).is_file():
         raise HTTPException(404, "Không tìm thấy file")
     return FileResponse(r["file_path"], media_type="application/pdf", filename=r["filename"])
 

@@ -1,0 +1,50 @@
+/* Design tokens "giấy & mực". Colours are space-separated RGB channels so
+   Tailwind can apply opacity (bg-ink/40). See docs/design.md. */
+:root {
+  --paper: 247 246 242;       /* #F7F6F2 nền giấy */
+  --surface: 255 255 255;     /* #FFFFFF bề mặt */
+  --sunken: 239 237 230;      /* #EFEDE6 nền lõm: ô nhập, chip */
+  --line: 228 225 216;        /* #E4E1D8 viền */
+  --line-strong: 207 203 191; /* #CFCBBF viền ô nhập, nút phụ */
+  --ink: 27 26 23;            /* #1B1A17 chữ mực, nút chính */
+  --on-ink: 255 255 255;      /* chữ trên nền mực */
+  --muted: 107 103 94;        /* #6B675E chữ phụ */
+  --accent: 194 65 12;        /* #C2410C cam đèn máy in, dùng tiết kiệm */
+  --accent-soft: 251 235 221;
+  --ok: 47 107 58;            /* #2F6B3A */
+  --ok-soft: 232 240 233;
+  --warn: 161 98 7;           /* #A16207 */
+  --warn-soft: 248 239 217;
+  --err: 180 35 24;           /* #B42318 */
+  --err-soft: 251 233 230;
+
+  --radius-sm: 6px;
+  --radius-lg: 10px;
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-top: env(safe-area-inset-top, 0px);
+  --nav-h: 56px;
+  --rail-w: 76px;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: 20 19 17;        /* #141311 */
+    --surface: 28 27 24;      /* #1C1B18 */
+    --sunken: 36 35 31;
+    --line: 46 44 39;         /* #2E2C27 */
+    --line-strong: 65 63 56;
+    --ink: 237 235 229;       /* #EDEBE5 */
+    --on-ink: 20 19 17;       /* chữ trên nút chính */
+    --muted: 155 150 138;
+    --accent: 232 120 70;
+    --accent-soft: 51 35 26;
+    --ok: 120 190 135;
+    --ok-soft: 30 43 32;
+    --warn: 217 164 65;
+    --warn-soft: 45 37 20;
+    --err: 240 125 112;
+    --err-soft: 51 32 29;
+    color-scheme: dark;
+  }
+}

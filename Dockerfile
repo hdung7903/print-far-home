@@ -26,7 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         cups cups-client cups-bsd cups-filters ghostscript poppler-utils \
         printer-driver-brlaser printer-driver-ptouch printer-driver-gutenprint \
         foomatic-db-compressed-ppds openprinting-ppds \
-        usbutils fonts-dejavu-core fonts-liberation fonts-noto-core \
+        usbutils curl fonts-dejavu-core fonts-liberation fonts-noto-core \
     && if [ "$INSTALL_LIBREOFFICE" = "true" ]; then \
         apt-get install -y --no-install-recommends \
             libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui ; \

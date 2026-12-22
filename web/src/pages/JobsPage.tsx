@@ -1,11 +1,27 @@
+import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { FileText, Printer, XCircle, Loader2, Inbox } from "lucide-react";
+import { RotateCcw } from "lucide-react";
 import { api } from "../api";
-import { JobBadge, NO_CANCEL } from "../components/Badges";
-import { formatSize, relTime } from "../util";
+import { NO_CANCEL, TERMINAL } from "../components/Badges";
+import { ApprovalActions } from "../components/Approval";
+import { Empty, PageTitle, Spinner } from "../components/ui";
+import { cn, dayKey, dayLabel, formatSize, timeOfDay } from "../util";
 import { optionChips } from "../printopts";
-import type { Role } from "../types";
+import { reprintFor, rememberJob } from "../reprint";
+import type { Job, JobStatus, Role } from "../types";
+
+const STATUS: Record<JobStatus, { label: string; cls: string }> = {
+  pending_approval: { label: "Chờ chủ máy duyệt", cls: "text-warn" },
+  queued: { label: "Đang chờ máy", cls: "text-warn" },
+  sent: { label: "Đã gửi", cls: "text-muted" },
+  downloading: { label: "Đang tải", cls: "text-muted" },
+  printing: { label: "Đang in", cls: "text-accent" },
+  canceling: { label: "Đang hủy", cls: "text-muted" },
+  completed: { label: "Đã in", cls: "text-ok" },
+  failed: { label: "Lỗi", cls: "text-err" },
+  canceled: { label: "Đã hủy", cls: "text-muted" },
+};
 
 export default function JobsPage({ role }: { role: Role }) {
   const qc = useQueryClient();
@@ -15,55 +31,78 @@ export default function JobsPage({ role }: { role: Role }) {
     onSuccess: () => { toast.success("Đã hủy lệnh in"); qc.invalidateQueries({ queryKey: ["jobs"] }); },
     onError: (e: Error) => toast.error(e.message),
   });
+  const again = useMutation({
+    mutationFn: async (j: Job) => {
+      const rec = reprintFor(j.id)!;
+      await api.getUpload(rec.upload_id); // throws if the file was already removed
+      const nj = await api.createJob({ upload_id: rec.upload_id, agent_id: rec.agent_id, printer_id: rec.printer_id, options: rec.options });
+      rememberJob(nj.id, rec);
+      return nj;
+    },
+    onSuccess: () => { toast.success("Đã gửi lại lệnh in"); qc.invalidateQueries({ queryKey: ["jobs"] }); },
+    onError: () => toast.error("File gốc đã hết hạn nên không in lại được. Hãy chọn file lại ở trang In"),
+  });
+
+  const groups = useMemo(() => {
+    const out: { key: string; label: string; jobs: Job[] }[] = [];
+    for (const j of jobs.data ?? []) {
+      const k = dayKey(j.created_at);
+      const g = out[out.length - 1];
+      if (g && g.key === k) g.jobs.push(j); else out.push({ key: k, label: dayLabel(j.created_at), jobs: [j] });
+    }
+    return out;
+  }, [jobs.data]);
 
   return (
-    <div className="space-y-4">
-      <h1 className="text-2xl font-semibold">{role === "admin" ? "Lịch sử in" : "Lịch sử của tôi"}</h1>
-      {jobs.isLoading && <Loader2 className="h-5 w-5 animate-spin" aria-label="Đang tải" />}
-      {jobs.isError && <p role="alert" className="text-sm text-red-600">{(jobs.error as Error).message}</p>}
-      {jobs.data?.length === 0 && (
-        <div className="card p-8 text-center text-slate-500 dark:text-slate-400">
-          <Inbox className="mx-auto h-10 w-10" aria-hidden />
-          <p className="mt-2">Chưa có lệnh in nào</p>
-        </div>
-      )}
-      <ul className="space-y-3">
-        {jobs.data?.map((j) => (
-          <li key={j.id} className="card flex items-start gap-3 p-4">
-            {j.kind === "test" ? <Printer className="mt-0.5 h-5 w-5 shrink-0 text-slate-400" aria-hidden /> : <FileText className="mt-0.5 h-5 w-5 shrink-0 text-slate-400" aria-hidden />}
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="truncate font-medium">{j.kind === "test" ? "Trang in thử" : j.filename}</span>
-                <JobBadge status={j.status} />
-                {role === "admin" && j.mine && <span className="badge bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">của tôi</span>}
-              </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                {j.agent_name} · {j.printer_id} · {j.kind === "file" && `${formatSize(j.size)} · ${j.pages ? `${j.pages} trang × ` : ""}${j.options.copies ?? 1} bản · `}
-                <time dateTime={new Date(j.created_at * 1000).toISOString()} title={new Date(j.created_at * 1000).toLocaleString("vi-VN")}>
-                  {relTime(j.created_at)}
-                </time>
-              </div>
-              {j.kind === "file" && optionChips(j.options).length > 0 && (
-                <div className="flex flex-wrap gap-1">
-                  {optionChips(j.options).map((c) => (
-                    <span key={c} className="badge bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">{c}</span>
-                  ))}
-                </div>
-              )}
-              {j.message && (
-                <p className={j.status === "failed" ? "text-sm text-red-600 dark:text-red-400" : "text-sm text-slate-600 dark:text-slate-300"}>
-                  {j.message}
-                </p>
-              )}
-            </div>
-            {!NO_CANCEL.includes(j.status) && (
-              <button className="btn-danger !min-h-[36px] !px-3" onClick={() => cancel.mutate(j.id)} disabled={cancel.isPending && cancel.variables === j.id}>
-                <XCircle className="h-4 w-4" aria-hidden /> Hủy
-              </button>
-            )}
-          </li>
+    <div className="mx-auto max-w-3xl">
+      <PageTitle>{role === "admin" ? "Lịch sử in" : "Lịch sử của tôi"}</PageTitle>
+      {jobs.isLoading && <Spinner className="h-5 w-5 text-muted" />}
+      {jobs.isError && <p role="alert" className="text-sm text-err">{(jobs.error as Error).message}</p>}
+      {jobs.data?.length === 0 && <Empty title="Chưa có lệnh in nào">Các lần in sẽ hiện ở đây.</Empty>}
+      <div className="space-y-5">
+        {groups.map((g) => (
+          <section key={g.key} aria-label={g.label}>
+            <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted">{g.label}</h2>
+            <ul className="card divide-y divide-line">
+              {g.jobs.map((j) => {
+                const st = STATUS[j.status] ?? STATUS.queued;
+                const chips = j.kind === "file" ? optionChips(j.options) : [];
+                const canAgain = j.kind === "file" && TERMINAL.includes(j.status) && !!reprintFor(j.id);
+                return (
+                  <li key={j.id} className="flex items-start gap-2 px-3 py-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-baseline gap-2">
+                        <span className="truncate font-medium">{j.kind === "test" ? "Trang in thử" : j.filename}</span>
+                        <span className={cn("shrink-0 text-xs font-medium", st.cls)}>{st.label}</span>
+                      </div>
+                      <div className="text-xs text-muted">
+                        <time dateTime={new Date(j.created_at * 1000).toISOString()}>{timeOfDay(j.created_at)}</time>
+                        {" · "}{j.printer_id}
+                        {j.kind === "file" && <> · {j.pages ? `${j.pages} trang` : formatSize(j.size)}{(j.options.copies ?? 1) > 1 && ` × ${j.options.copies} bản`}</>}
+                        {role === "admin" && j.person_name && ` · ${j.person_name}`}
+                        {role === "admin" && !j.person_name && j.mine && " · của tôi"}
+                      </div>
+                      {chips.length > 0 && <div className="mt-0.5 text-xs text-muted">{chips.join(" · ")}</div>}
+                      {j.status === "pending_approval" && role !== "admin" && <p className="mt-0.5 text-xs text-muted">Lệnh sẽ được in sau khi chủ máy duyệt. Bạn có thể hủy nếu không cần nữa.</p>}
+                      {j.status === "canceled" && j.reject_reason && <p className="mt-0.5 text-xs text-err">Chủ máy từ chối: {j.reject_reason}</p>}
+                      {j.message && !(j.status === "canceled" && j.reject_reason) && <p className={cn("mt-0.5 text-xs", j.status === "failed" ? "text-err" : "text-muted")}>{j.message}</p>}
+                      {j.status === "pending_approval" && role === "admin" && <ApprovalActions job={j} />}
+                    </div>
+                    {canAgain && (
+                      <button className="btn-ghost btn-sm shrink-0" onClick={() => again.mutate(j)} disabled={again.isPending} aria-label={`In lại ${j.filename}`}>
+                        <RotateCcw className="h-4 w-4" aria-hidden strokeWidth={1.75} /> In lại
+                      </button>
+                    )}
+                    {!NO_CANCEL.includes(j.status) && (
+                      <button className="btn-quiet btn-sm shrink-0" onClick={() => cancel.mutate(j.id)} disabled={cancel.isPending && cancel.variables === j.id}>Hủy</button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
         ))}
-      </ul>
+      </div>
     </div>
   );
 }

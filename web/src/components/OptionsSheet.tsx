@@ -1,0 +1,173 @@
+import { useMemo, useState } from "react";
+import { ChevronDown, Minus, Plus, RectangleHorizontal, RectangleVertical } from "lucide-react";
+import type { Policy, PrintOptions, Printer, Upload } from "../types";
+import { pageImageUrl } from "../api";
+import { PRESETS, RANGE_RE, effectivePages, formatRanges, parseRanges } from "../printopts";
+import { cn } from "../util";
+import { Field, Seg, Sheet } from "./ui";
+
+type Props = {
+  open: boolean; onClose: () => void;
+  opts: PrintOptions;
+  set: <K extends keyof PrintOptions>(k: K, v: PrintOptions[K]) => void;
+  patch: (p: Partial<PrintOptions>) => void;
+  printer?: Printer;
+  current?: Upload;
+  summary: string;
+  policy?: Partial<Policy>;
+};
+
+export default function OptionsSheet({ open, onClose, opts, set, patch, printer, current, summary, policy }: Props) {
+  const [adv, setAdv] = useState(false);
+  const caps = printer?.capabilities;
+  const noDuplex = caps?.duplex === false;
+  const noColor = caps?.color === false;
+  const media = caps && caps.media.length ? caps.media : ["A4", "A5", "A6", "B5", "Letter", "Legal", "Executive"];
+  const trays = caps?.trays ?? [];
+  const qualities = caps && caps.quality.length ? caps.quality : (["draft", "normal", "high"] as const);
+  const forceMono = !!policy?.force_monochrome;
+  const maxCopies = Math.min(99, policy?.max_copies ?? 99);
+  const rangeBad = !!opts.page_ranges && !RANGE_RE.test(opts.page_ranges);
+
+  return (
+    <Sheet
+      open={open} onClose={onClose} title="Tùy chọn in"
+      footer={
+        <div className="flex items-center gap-3">
+          <p className="min-w-0 flex-1 text-xs text-muted">{summary}</p>
+          <button className="btn-primary" onClick={onClose}>Xong</button>
+        </div>
+      }
+    >
+      <div className="space-y-5">
+        <div className="flex flex-wrap gap-2" aria-label="Mẫu nhanh">
+          {PRESETS.map((p) => (
+            <button key={p.id} type="button" className="btn-ghost btn-sm" onClick={() => patch(p.patch)}>{p.label}</button>
+          ))}
+        </div>
+
+        <Field label="Số bản" hint={maxCopies < 99 ? `Chủ máy giới hạn tối đa ${maxCopies} bản mỗi lệnh` : undefined}>
+          <div className="flex items-center gap-3">
+            <div className="flex items-center rounded border border-line-strong">
+              <button className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0" aria-label="Giảm số bản" disabled={opts.copies <= 1} onClick={() => set("copies", Math.max(1, opts.copies - 1))}><Minus className="h-4 w-4" aria-hidden strokeWidth={1.75} /></button>
+              <input type="number" inputMode="numeric" min={1} max={maxCopies} aria-label="Số bản" value={opts.copies}
+                className="h-[44px] w-14 bg-transparent text-center text-base outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
+                onChange={(e) => set("copies", Math.min(maxCopies, Math.max(1, Number(e.target.value) || 1)))} />
+              <button className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0" aria-label="Tăng số bản" disabled={opts.copies >= maxCopies} onClick={() => set("copies", Math.min(maxCopies, opts.copies + 1))}><Plus className="h-4 w-4" aria-hidden strokeWidth={1.75} /></button>
+            </div>
+            <label className={cn("flex min-h-[44px] items-center gap-2 text-sm", opts.copies < 2 && "opacity-50")}>
+              <input type="checkbox" className="h-5 w-5 accent-ink" checked={opts.collate} disabled={opts.copies < 2} onChange={(e) => set("collate", e.target.checked)} />
+              Sắp xếp theo bộ
+            </label>
+          </div>
+        </Field>
+
+        <Field label="In hai mặt" hint={noDuplex ? "Máy in này không hỗ trợ in 2 mặt" : undefined}>
+          <Seg label="In hai mặt" value={opts.duplex} onChange={(v) => set("duplex", v)} disabled={noDuplex}
+            options={[{ v: "one-sided", label: "Một mặt" }, { v: "two-sided-long-edge", label: "2 mặt dài" }, { v: "two-sided-short-edge", label: "2 mặt ngắn" }]} />
+        </Field>
+
+        <Field label="Màu" hint={forceMono ? "Chủ máy chỉ cho in đen trắng" : noColor ? "Máy in này chỉ in đen trắng" : undefined}>
+          <Seg label="Màu" value={opts.color} onChange={(v) => set("color", v)} disabled={forceMono}
+            options={[{ v: "auto", label: "Tự động" }, { v: "monochrome", label: "Đen trắng" },
+              { v: "color", label: "Màu", disabled: noColor, title: noColor ? "Máy in không hỗ trợ in màu" : undefined }]} />
+        </Field>
+
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Khổ giấy">
+            <select className="input" aria-label="Khổ giấy" value={opts.media} onChange={(e) => set("media", e.target.value)}>
+              {media.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </Field>
+          <Field label="Số trang trên mặt">
+            <select className="input" aria-label="Số trang trên một mặt" value={opts.pages_per_sheet} onChange={(e) => set("pages_per_sheet", Number(e.target.value) as PrintOptions["pages_per_sheet"])}>
+              {[1, 2, 4, 6, 9, 16].map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </Field>
+        </div>
+
+        <Field label="Hướng giấy">
+          <Seg label="Hướng giấy" value={opts.orientation} onChange={(v) => set("orientation", v)}
+            options={[{ v: "auto", label: "Tự động" },
+              { v: "portrait", label: <><RectangleVertical className="h-4 w-4" aria-hidden strokeWidth={1.75} /> Dọc</> },
+              { v: "landscape", label: <><RectangleHorizontal className="h-4 w-4" aria-hidden strokeWidth={1.75} /> Ngang</> }]} />
+        </Field>
+
+        <div className="border-t border-line pt-1">
+          <button type="button" className="flex min-h-[44px] w-full items-center justify-between text-sm font-medium" aria-expanded={adv} aria-controls="opt-adv" onClick={() => setAdv((a) => !a)}>
+            Nâng cao
+            <ChevronDown className={cn("h-5 w-5 text-muted transition-transform", adv && "rotate-180")} aria-hidden strokeWidth={1.75} />
+          </button>
+          {adv && (
+            <div id="opt-adv" className="space-y-5 pt-3">
+              <Field label="Trang cần in (để trống = tất cả)" hint={rangeBad ? undefined : "Hoặc bấm vào trang bên dưới để bỏ chọn"}>
+                <input className={cn("input", rangeBad && "!border-err")} placeholder="Ví dụ: 1-3,5" value={opts.page_ranges} aria-invalid={rangeBad}
+                  onChange={(e) => set("page_ranges", e.target.value)} />
+                {rangeBad && <p role="alert" className="mt-1 text-xs text-err">Trang in không hợp lệ. Ví dụ: 1-3,5</p>}
+              </Field>
+              {current && <PagePicker upload={current} opts={opts} onRanges={(t) => set("page_ranges", t)} />}
+              <Field label="Lọc trang">
+                <Seg label="Lọc trang" value={opts.page_set} onChange={(v) => set("page_set", v)}
+                  options={[{ v: "all", label: "Tất cả" }, { v: "odd", label: "Trang lẻ" }, { v: "even", label: "Trang chẵn" }]} />
+                <label className="mt-1 flex min-h-[44px] items-center gap-2 text-sm">
+                  <input type="checkbox" className="h-5 w-5 accent-ink" checked={opts.reverse} onChange={(e) => set("reverse", e.target.checked)} />
+                  In ngược (trang cuối trước)
+                </label>
+              </Field>
+              <Field label="Tỉ lệ">
+                <Seg label="Tỉ lệ" value={opts.scaling} onChange={(v) => set("scaling", v)}
+                  options={[{ v: "fit", label: "Vừa" }, { v: "actual", label: "Thật" }, { v: "fill", label: "Phủ kín" }, { v: "custom", label: "% tùy ý" }]} />
+                {opts.scaling === "custom" && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <input type="number" inputMode="numeric" min={10} max={400} className="input !w-28" aria-label="Phần trăm tỉ lệ" value={opts.scale_percent}
+                      onChange={(e) => set("scale_percent", Math.min(400, Math.max(10, Number(e.target.value) || 100)))} />
+                    <span className="text-sm text-muted">% (10-400)</span>
+                  </div>
+                )}
+              </Field>
+              <Field label="Chất lượng">
+                <Seg label="Chất lượng" value={opts.quality} onChange={(v) => set("quality", v)}
+                  options={[{ v: "draft", label: "Nháp", disabled: !qualities.includes("draft") },
+                    { v: "normal", label: "Thường", disabled: !qualities.includes("normal") },
+                    { v: "high", label: "Cao", disabled: !qualities.includes("high") }]} />
+              </Field>
+              {trays.length > 0 && (
+                <Field label="Khay giấy">
+                  <select className="input" aria-label="Khay giấy" value={opts.tray} onChange={(e) => set("tray", e.target.value)}>
+                    <option value="">Tự động</option>
+                    {trays.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  </select>
+                </Field>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </Sheet>
+  );
+}
+
+function PagePicker({ upload, opts, onRanges }: { upload: Upload; opts: PrintOptions; onRanges: (t: string) => void }) {
+  const total = upload.pages;
+  const sel = useMemo(() => parseRanges(opts.page_ranges, total), [opts.page_ranges, total]);
+  const printed = useMemo(() => new Set(effectivePages(opts, total)), [opts, total]);
+  const toggle = (n: number) => {
+    const s = new Set(sel ?? []);
+    if (s.has(n)) s.delete(n); else s.add(n);
+    onRanges(formatRanges(s, total));
+  };
+  return (
+    <ul className="grid grid-cols-4 gap-2 sm:grid-cols-5" aria-label="Chọn trang">
+      {Array.from({ length: Math.min(total, 60) }, (_, i) => i + 1).map((n) => (
+        <li key={n}>
+          <button type="button" aria-pressed={printed.has(n)} onClick={() => toggle(n)}
+            className={cn("block w-full rounded border p-1", printed.has(n) ? "border-ink" : "border-line opacity-45")}>
+            <img src={pageImageUrl(upload.id, n, 160)} alt={`Trang ${n}`} loading="lazy" className="aspect-[3/4] w-full bg-white object-contain" />
+            <span className="mt-0.5 block text-center text-xs">{n}</span>
+          </button>
+        </li>
+      ))}
+      {total > 60 && <li className="col-span-full text-xs text-muted">Chỉ hiện 60 trang đầu, dùng ô "Trang cần in" cho phần còn lại.</li>}
+    </ul>
+  );
+}
