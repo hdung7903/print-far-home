@@ -119,6 +119,12 @@ class Abandoned(TimeoutError):
     """A worker thread did not come back in time (I/O cancel never completed)."""
 
 
+def cancel_grace(timeout: float) -> float:
+    """How long talk() waits for a cancelled I/O to complete. Short queries (the pre-flight) get a short grace so that
+    timeout + grace stays inside the runner's wall limit: the caller never moves on while our USB handle is open."""
+    return 0.25 if timeout < 2.0 else 2.0
+
+
 def run_with_timeout(fn, timeout: float):
     """Run fn() in a daemon thread; return (ok, value). A hung call is abandoned after `timeout` (value = Abandoned)."""
     import threading
@@ -292,7 +298,7 @@ class PjlProbe:
             with self.lock:   # busy is checked under the lock that also guards job submission
                 if self.busy(printer) or self.clock() < st["next"]:
                     return None
-                return list(st["reasons"]) if self._do(printer, port, model, PREFLIGHT_CAP - 0.3, PREFLIGHT_CAP) else None
+                return list(st["reasons"]) if self._do(printer, port, model, PREFLIGHT_CAP - cancel_grace(1.0) - 0.15, PREFLIGHT_CAP) else None
         except Exception as e:  # pragma: no cover
             log.debug("PJL preflight %s: %s", printer, e)
             return None
@@ -301,7 +307,7 @@ class PjlProbe:
         """One query with a hard wall-clock limit. Updates state; True on a parsed reply."""
         st = self._st(printer)
         now = self.clock()
-        ok, val = self.runner(lambda: self.opener(printer, port, model, timeout), wall if wall is not None else timeout + 0.5)
+        ok, val = self.runner(lambda: self.opener(printer, port, model, timeout), wall if wall is not None else timeout + cancel_grace(timeout) + 0.5)
         try:
             if not ok:
                 if isinstance(val, (Abandoned, Fatal)):
@@ -474,6 +480,7 @@ def talk(path: str, payload: bytes, timeout: float, force: bool = False) -> str:
     INVALID = ptr(-1).value
     t0 = time.monotonic()
     deadline = t0 + timeout
+    grace_ms = int(cancel_grace(timeout) * 1000)
     h = k32.CreateFileW(path, GENERIC_RW, SHARE_RW, None, OPEN_EXISTING, FLAG_OVERLAPPED, None)
     if h in (None, INVALID):
         raise OSError("không mở được thiết bị USB (lỗi %d; bình thường khi spooler đang giữ cổng)" % ctypes.get_last_error())
@@ -501,9 +508,9 @@ def talk(path: str, payload: bytes, timeout: float, force: bool = False) -> str:
         if k32.WaitForSingleObject(ev, max(0, int(wait_s * 1000))) != WAIT_OBJECT_0:
             k32.CancelIoEx(h, ctypes.byref(ov))
             if gore is not None:
-                done = bool(gore(h, ctypes.byref(ov), ctypes.byref(n), 2000, False)) or ctypes.get_last_error() != 258
+                done = bool(gore(h, ctypes.byref(ov), ctypes.byref(n), grace_ms, False)) or ctypes.get_last_error() != 258
             else:
-                done = k32.WaitForSingleObject(ev, 2000) == WAIT_OBJECT_0
+                done = k32.WaitForSingleObject(ev, grace_ms) == WAIT_OBJECT_0
             if not done:   # the kernel may still write into ov / buf / the handle: leak them on purpose
                 _LEAKED.append((h, ov, buf, ev))
                 stuck.append(1)

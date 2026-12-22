@@ -1,6 +1,6 @@
 # Changelog
 
-## Chưa phát hành
+## v2.5.5
 - **Agent 1.2.4, Windows phát hiện hết giấy / hết mực** (chỉ đọc, không ảnh hưởng việc in):
   - Đọc trạng thái máy in mỗi **15 giây** trên Windows (cấu hình `status_poll` / `PFH_STATUS_POLL`, 5-600 giây; Linux/macOS vẫn 60 giây).
   - Ghép nhiều nguồn: `GetPrinter` Status, bit Status của các job đang xếp hàng (`EnumJobs`: hết giấy 0x40, cần người xử lý 0x400, offline 0x20, bị chặn 0x200), WMI `Win32_Printer` (`DetectedErrorState`, `ExtendedDetectedErrorState`, `ExtendedPrinterStatus`, `PrinterState`; lỗi hoặc treo quá 6 giây thì bỏ qua và thử lại sau 5 phút).

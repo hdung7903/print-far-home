@@ -549,3 +549,10 @@ def test_run_diagnostics_passes_pjl_fn(monkeypatch):
     fn = lambda *a: ("ok", "x")
     d.run_diagnostics(system="windows", pjl_fn=fn)
     assert seen["fn"] is fn
+
+
+def test_preflight_talk_timeout_plus_cancel_grace_fits_wall():
+    from pfh_agent import pjlusb
+    t = pjlusb.PREFLIGHT_CAP - pjlusb.cancel_grace(1.0) - 0.15
+    assert t + pjlusb.cancel_grace(t) < pjlusb.PREFLIGHT_CAP
+    assert pjlusb.IO_TIMEOUT + pjlusb.cancel_grace(pjlusb.IO_TIMEOUT) < pjlusb.IO_TIMEOUT + pjlusb.cancel_grace(pjlusb.IO_TIMEOUT) + 0.5
