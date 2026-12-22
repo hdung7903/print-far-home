@@ -89,6 +89,7 @@ $([ -n "$ALLOW_HTTP_LINE" ] && echo "    <key>PFH_ALLOW_HTTP</key><string>1</str
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
   <key>StandardErrorPath</key><string>$DIR/agent.log</string>
   <key>StandardOutPath</key><string>$DIR/agent.log</string>
 </dict></plist>
@@ -209,6 +210,8 @@ cat > /etc/systemd/system/pfh-agent.service <<UNITEOF
 Description=Print Far Home agent
 After=network-online.target cups.service
 Wants=network-online.target
+# no start-rate limit: a crashing new version must keep being restarted so bootstrap can roll it back (3 attempts)
+StartLimitIntervalSec=0
 
 [Service]
 EnvironmentFile=/etc/pfh-agent.env
@@ -221,7 +224,7 @@ ProtectHome=true
 PrivateTmp=true
 # Restart=always: agent thoát mã 75 sau khi tự cập nhật và được systemd bật lại
 Restart=always
-RestartSec=3
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
