@@ -16,7 +16,8 @@ from .state import default_state_path
 def make_backend(cfg):
     if sys.platform == "win32":
         from .backends.windows import WindowsBackend
-        return WindowsBackend(only_brother=cfg.only_brother, sumatra=cfg.sumatra)
+        return WindowsBackend(only_brother=cfg.only_brother, sumatra=cfg.sumatra,
+                              pjl_status=getattr(cfg, "pjl_status", None))
     from .backends.cups import CupsBackend
     return CupsBackend(only_brother=cfg.only_brother, auto_setup=cfg.auto_setup)
 

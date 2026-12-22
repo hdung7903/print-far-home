@@ -15,7 +15,7 @@ log = logging.getLogger("pfh.printerstatus")
 
 STATES = ("idle", "printing", "stopped", "unknown")
 REASONS = ("media-empty", "media-jam", "media-low", "toner-low", "toner-empty", "marker-supply-low",
-           "marker-supply-empty", "door-open", "cover-open", "offline", "paused", "error")
+           "marker-supply-empty", "door-open", "cover-open", "offline", "paused", "error", "output-full", "attention")
 KINDS = ("toner", "drum", "ink", "other")
 MAX_MARKERS, MAX_REASONS, STALE_AFTER = 16, 20, 15 * 60.0
 COLOR_RE = re.compile(r"^(#[0-9a-fA-F]{3,8}|[A-Za-z]{3,20})$")
@@ -24,6 +24,7 @@ _CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u
 # user-facing text, most severe first: (reason, Vietnamese warning, blocks printing)
 WARNINGS = (("offline", "Máy in ngoại tuyến", True), ("media-jam", "Kẹt giấy", True), ("media-empty", "Hết giấy", True),
             ("door-open", "Nắp đang mở", True), ("cover-open", "Nắp đang mở", True),
+            ("attention", "Máy in cần được kiểm tra", True), ("output-full", "Khay ra giấy đã đầy", True),
             ("toner-empty", "Hết mực", False), ("marker-supply-empty", "Hết mực", False),
             ("toner-low", "Sắp hết mực", False), ("marker-supply-low", "Sắp hết mực", False),
             ("media-low", "Sắp hết giấy", False))
@@ -31,7 +32,8 @@ WARNINGS = (("offline", "Máy in ngoại tuyến", True), ("media-jam", "Kẹt g
 NOTIFY = {"media-empty": ("hết giấy", "Hết giấy"), "media-jam": ("kẹt giấy", "Kẹt giấy"),
           "door-open": ("đang mở nắp", "Nắp đang mở"), "cover-open": ("đang mở nắp", "Nắp đang mở"),
           "offline": ("ngoại tuyến", "Máy in ngoại tuyến"), "toner-low": ("sắp hết mực", "Sắp hết mực"),
-          "toner-empty": ("hết mực", "Hết mực")}
+          "toner-empty": ("hết mực", "Hết mực"), "output-full": ("đầy khay ra", "Khay ra giấy đã đầy"),
+          "attention": ("cần kiểm tra", "Máy in cần được kiểm tra")}
 
 _lock = threading.Lock()   # serialises read-modify-write of one agent's status map
 _last_status: dict[tuple[str, str], float] = {}
@@ -79,6 +81,12 @@ def summary(st: dict) -> tuple[str, bool]:
     if st.get("state") == "stopped":
         return "Máy in đã dừng", True
     return "", False
+
+
+def problem(st: dict) -> str:
+    """Reason code of the most severe warning ("" when none): lets the print page word the message per cause."""
+    reasons = set(st.get("reasons") or [])
+    return next((code for code, _t, _b in WARNINGS if code in reasons), "")
 
 
 def _load(row) -> dict:
@@ -141,7 +149,8 @@ def view(row, pid: str, role: str, online: bool, now: float | None = None) -> di
     if now - st.get("checked_at", 0) > STALE_AFTER:
         return None
     warning, blocking = summary(st)
-    out = {"state": st["state"], "warning": warning, "blocking": blocking, "checked_at": st["checked_at"]}
+    out = {"state": st["state"], "warning": warning, "blocking": blocking, "problem": problem(st),
+           "checked_at": st["checked_at"]}
     if role == "admin":
         out.update(reasons=st["reasons"], markers=st["markers"], accepting=st["accepting"])
     return out

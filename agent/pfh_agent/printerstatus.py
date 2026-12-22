@@ -19,15 +19,17 @@ GET_PRINTER_ATTRIBUTES = 0x000B
 REQUESTED = ("printer-state", "printer-state-reasons", "printer-is-accepting-jobs", "marker-names",
              "marker-levels", "marker-colors", "marker-types")
 
-# Normalised reason codes (the hub accepts exactly this set, see server/app/printerstatus.py).
+# Normalised reason codes (the hub accepts exactly this set; an old hub drops reasons it does not know,
+# so "output-full" / "attention" are simply ignored there; docs/CONTRACT-v9.md), see server/app/printerstatus.py).
 REASONS = ("media-empty", "media-jam", "media-low", "toner-low", "toner-empty", "marker-supply-low",
-           "marker-supply-empty", "door-open", "cover-open", "offline", "paused", "error")
+           "marker-supply-empty", "door-open", "cover-open", "offline", "paused", "error", "output-full", "attention")
 _REASON_ALIASES = {
     "media-needed": "media-empty", "media-empty": "media-empty", "media-jam": "media-jam",
     "media-low": "media-low", "toner-low": "toner-low", "toner-empty": "toner-empty",
     "marker-supply-low": "marker-supply-low", "marker-supply-empty": "marker-supply-empty",
     "door-open": "door-open", "cover-open": "cover-open", "offline": "offline", "shutdown": "offline",
     "connecting-to-device": "offline", "paused": "paused", "moving-to-paused": "paused",
+    "output-area-full": "output-full", "output-full": "output-full", "interlock": "door-open",
 }
 _SUFFIXES = ("-error", "-warning", "-report")
 
@@ -234,6 +236,83 @@ def status_from_win(status: int, attributes: int = 0, now: Optional[float] = Non
         state = "idle"
     return {"state": state, "reasons": reasons, "markers": [], "accepting": "offline" not in reasons and "paused" not in reasons,
             "checked_at": now if now is not None else time.time()}
+
+
+# ------------------------------------------------------------------ extra Windows sources (all read-only)
+
+# Reasons that stop the printer (state "stopped"); the others are warnings.
+BLOCKING = {"offline", "media-empty", "media-jam", "door-open", "toner-empty", "error", "paused", "output-full", "attention"}
+_ORDER = ("offline", "media-empty", "media-jam", "door-open", "toner-empty", "output-full", "attention", "error", "paused",
+          "media-low", "toner-low")
+
+# EnumJobs JOB_STATUS_* (winspool.h). Note OFFLINE is 0x20 and 0x8 is SPOOLING, not offline.
+JOB_PAPEROUT, JOB_OFFLINE, JOB_BLOCKED_DEVQ, JOB_USER_INTERVENTION = 0x40, 0x20, 0x200, 0x400
+JOB_GONE = 0x4 | 0x100 | 0x80   # deleting / deleted / printed: no longer tells anything about the printer
+
+
+def reasons_from_job_status(statuses) -> List[str]:
+    """Reasons implied by the Status bits of the printer's queued jobs: a job stuck on paper-out / user intervention /
+    offline / blocked tells the problem even when GetPrinter's Status is 0 (common with USB while idle)."""
+    out: List[str] = []
+    for st in statuses or []:
+        try:
+            st = int(st or 0)
+        except (TypeError, ValueError):
+            continue
+        if st & JOB_GONE:
+            continue
+        for bit, reason in ((JOB_PAPEROUT, "media-empty"), (JOB_USER_INTERVENTION, "attention"),
+                            (JOB_OFFLINE, "offline"), (JOB_BLOCKED_DEVQ, "attention")):
+            if st & bit and reason not in out:
+                out.append(reason)
+    return out
+
+
+# Win32_Printer DetectedErrorState / ExtendedDetectedErrorState (Microsoft docs; 0 unknown, 1 other, 2 no error)
+WMI_ERROR = {3: "media-low", 4: "media-empty", 5: "toner-low", 6: "toner-empty", 7: "door-open", 8: "media-jam",
+             9: "offline", 10: "attention", 11: "output-full"}
+# ExtendedPrinterStatus: 6 stopped printing, 7 offline, 8 paused, 9 error
+WMI_EXT_STATUS = {6: "attention", 7: "offline", 8: "paused", 9: "error"}
+# PrinterState (deprecated but still filled by many drivers)
+WMI_PRINTER_STATE = {1: "paused", 2: "error", 4: "media-jam", 5: "media-empty", 7: "attention", 8: "offline",
+                     12: "output-full", 13: "offline", 18: "toner-low", 19: "toner-empty", 21: "attention", 23: "door-open"}
+
+
+def reasons_from_wmi(detected=None, extended=None, ext_status=None, printer_state=None) -> List[str]:
+    out: List[str] = []
+
+    def add(r: Optional[str]) -> None:
+        if r and r not in out:
+            out.append(r)
+    for v in (detected, *(extended if isinstance(extended, (list, tuple)) else [extended])):
+        try:
+            add(WMI_ERROR.get(int(v)))
+        except (TypeError, ValueError):
+            pass
+    for table, v in ((WMI_EXT_STATUS, ext_status), (WMI_PRINTER_STATE, printer_state)):
+        try:
+            add(table.get(int(v)))
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def combine_status(base: Dict[str, Any], *extra: List[str]) -> Dict[str, Any]:
+    """Merge extra reason lists (job bits, WMI, PJL) into a status from status_from_win. A stronger reason replaces its
+    warning twin (toner-empty > toner-low, media-empty > media-low); blocking reasons force state "stopped"."""
+    reasons = set(base.get("reasons") or [])
+    for r in extra:
+        reasons.update(r or [])
+    if "toner-empty" in reasons:
+        reasons.discard("toner-low")
+    if "media-empty" in reasons:
+        reasons.discard("media-low")
+    out = dict(base)
+    out["reasons"] = [r for r in _ORDER if r in reasons] + sorted(reasons - set(_ORDER))
+    if BLOCKING & reasons:
+        out["state"] = "stopped"
+    out["accepting"] = "offline" not in reasons and "paused" not in reasons
+    return out
 
 
 def comparable(status: Dict[str, Any]) -> Dict[str, Any]:

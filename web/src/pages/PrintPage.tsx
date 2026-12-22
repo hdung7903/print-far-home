@@ -9,6 +9,7 @@ import PaperPreview from "../components/PaperPreview";
 import IntakeZone from "../components/IntakeZone";
 import JobStatusView from "../components/JobStatusView";
 import PrinterSheet, { pkey } from "../components/PrinterSheet";
+import { printerProblemText } from "../components/SupplyStatus";
 import { TONE_DOT, printerStatus } from "../components/Badges";
 import { Spinner } from "../components/ui";
 import { DEFAULT_OPTS, RANGE_RE, applyPolicy, clampToCaps, effectivePages, inAllowedHours, pageEstimate, smartDefaults, summaryLine } from "../printopts";
@@ -401,7 +402,7 @@ export default function PrintPage({ me }: { me: Me }) {
             {selected?.online && selected.status?.blocking && (
               <p role="status" className="mb-1 flex items-start gap-1.5 text-xs text-warn">
                 <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden strokeWidth={1.75} />
-                <span>{selected.name}: {selected.status.warning}. Bạn vẫn có thể gửi lệnh in, máy sẽ in khi hết lỗi.</span>
+                <span>{printerProblemText(selected.name, selected.status.problem, selected.status.warning)} Bạn vẫn có thể gửi lệnh in.</span>
               </p>
             )}
             <p className="mb-2 min-h-[20px] truncate text-sm" aria-live="polite">

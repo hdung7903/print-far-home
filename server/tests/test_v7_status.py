@@ -57,7 +57,7 @@ def test_store_view_and_notify_dedupe(clean):
     v = ps.view(row, "p1", "admin", True)
     assert v["blocking"] and v["warning"] == "Hết giấy" and "markers" in v
     u = ps.view(row, "p1", "user", True)
-    assert set(u) == {"state", "warning", "blocking", "checked_at"}
+    assert set(u) == {"state", "warning", "blocking", "problem", "checked_at"}
     assert ps.view(row, "p1", "user", True, now=time.time() + 3600) is None  # stale
 
 
@@ -95,7 +95,7 @@ def test_api_shape_and_websocket(clean):
             assert ap["status"]["markers"][0]["level"] == 15 and ap["status"]["reasons"] == ["door-open", "toner-low"]
             assert ap["status"]["warning"] == "Nắp đang mở" and ap["status"]["blocking"] is True
             up = [p for p in c.get("/api/printers").json() if p["agent_id"] == AG][0]
-            assert up["uri"] == "" and set(up["status"]) == {"state", "warning", "blocking", "checked_at"}
+            assert up["uri"] == "" and set(up["status"]) == {"state", "warning", "blocking", "problem", "checked_at"}
             assert "markers" not in json.dumps(up)
 
 
@@ -106,3 +106,20 @@ def test_status_throttle(clean, monkeypatch):
     assert ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st()}, now=t0)
     assert not ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st(state="printing")}, now=t0 + 2)
     assert ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st(state="printing")}, now=t0 + 6)
+
+
+def test_new_reasons_win_supplies(clean):
+    """output-full / attention are accepted (an old hub would drop them), warn and notify; users get `problem`."""
+    from app import db, printerstatus as ps
+    sent = clean
+    db.set_setting("telegram_bot_token", "123456:ABCDEFGHIJKLMNOP")
+    db.set_setting("telegram_chat_id", "42")
+    c = ps.clean(st(state="stopped", reasons=["output-full", "attention", "bogus"]))
+    assert c["reasons"] == ["output-full", "attention"]
+    assert ps.summary(c) == ("Máy in cần được kiểm tra", True)
+    assert ps.summary(st(reasons=["output-full"])) == ("Khay ra giấy đã đầy", True)
+    assert ps.problem(st(reasons=["toner-low", "media-empty"])) == "media-empty" and ps.problem(st()) == ""
+    assert ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st(state="stopped", reasons=["attention"])})
+    assert len(sent) == 1 and "cần được kiểm tra" in sent[0][2]
+    ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st(state="stopped", reasons=["attention"])})
+    assert len(sent) == 1   # same reason again: no new alert

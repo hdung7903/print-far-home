@@ -183,8 +183,16 @@ class Agent:
                 log.error("Lỗi liệt kê máy in: %s", e)
             await asyncio.sleep(PRINTER_POLL)
 
+    def status_poll(self) -> float:
+        """Seconds between status reads: config `status_poll`, else the backend's own (Windows 15 s), else 60 s."""
+        v = getattr(self.cfg, "status_poll", 0)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            return float(v)
+        b = getattr(self.backend, "STATUS_POLL", None)
+        return float(b) if isinstance(b, (int, float)) and b > 0 else STATUS_POLL
+
     async def _status_loop(self) -> None:
-        """Supply/state reporting: every STATUS_POLL s and right after each job; send on change or every STATUS_RESEND s."""
+        """Supply/state reporting: every status_poll() s and right after each job; send on change or every STATUS_RESEND s."""
         await asyncio.sleep(2.0)
         while True:
             try:
@@ -204,11 +212,11 @@ class Agent:
             kick = self._status_kick
             try:
                 if kick is not None:
-                    await asyncio.wait_for(kick.wait(), STATUS_POLL)
+                    await asyncio.wait_for(kick.wait(), self.status_poll())
                     kick.clear()
                     await asyncio.sleep(3.0)  # let CUPS update its marker levels after the job
                 else:
-                    await asyncio.sleep(STATUS_POLL)
+                    await asyncio.sleep(self.status_poll())
             except asyncio.TimeoutError:
                 pass
 

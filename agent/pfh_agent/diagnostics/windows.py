@@ -90,6 +90,26 @@ DETECTED_ERROR = {3: ("warn", "Sắp hết giấy", ""), 4: ("fail", "Hết gi�
                   10: ("warn", "Máy in yêu cầu bảo dưỡng", ""), 11: ("fail", "Khay ra giấy đã đầy", "Lấy giấy ra.")}
 
 
+def pjl_checks(queues: List[Tuple[str, str, str]], pjl_fn: Optional[Callable[[str, str, str], Tuple[str, str]]] = None) -> List[Dict[str, Any]]:
+    """One check line per Brother USB queue with the raw `@PJL INFO STATUS` reply (or why it could not be read)."""
+    out: List[Dict[str, Any]] = []
+    if pjl_fn is None:
+        if platform.system().lower() != "windows":
+            return out
+        from .. import pjlusb
+        pjl_fn = lambda n, port, drv: pjlusb.diagnostic_line(None, n, port, drv)  # noqa: E731
+    for name, port, driver in queues[:4]:
+        if not port.upper().startswith("USB"):
+            continue
+        try:
+            status, text = pjl_fn(name, port, driver)
+        except Exception as e:
+            status, text = "info", "@PJL INFO STATUS không đọc được: %s" % str(e)[:160]
+        out.append(chk("pjl_status", status, "%s (%s): %s" % (name, port, text), printer_id=name,
+                       title="Trạng thái PJL (giấy/mực) qua USB"))
+    return out
+
+
 # ------------------------------------------------------------------ parsers
 
 def as_list(text: str) -> List[Dict[str, Any]]:
@@ -284,8 +304,8 @@ def _duplex_of(name: str, port: str) -> Optional[bool]:
         return None
 
 
-def diagnose(dl: Deadline, runner: Optional[Callable[..., Any]] = None, duplex_fn: Optional[Callable[[str, str], Optional[bool]]] = None
-             ) -> Tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
+def diagnose(dl: Deadline, runner: Optional[Callable[..., Any]] = None, duplex_fn: Optional[Callable[[str, str], Optional[bool]]] = None,
+             pjl_fn: Optional[Callable[[str, str, str], Tuple[str, str]]] = None) -> Tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
     release, version = platform.release(), platform.version()
     try:
         if int(version.split(".")[2]) >= 22000:
@@ -315,12 +335,14 @@ def diagnose(dl: Deadline, runner: Optional[Callable[..., Any]] = None, duplex_f
         else:
             checks.append(chk("usb_conflict", "ok", "%s: Windows PnP không báo lỗi (Status %s)." % (dev_label(d), d["_status"] or "OK")))
 
+    queues_for_pjl: List[Tuple[str, str, str]] = []
     p = run_cmd(PS + [PS_PRINTERS], 30, dl, runner)
     data = parse_json_obj(p.out) if p.ok else {}
     if not p.ok:
         checks.append(chk("spooler_running", "warn", "Không đọc được trạng thái máy in/Spooler: %s" % (p.text[:160] or p.error),
                           "Chạy: Get-Service Spooler trong PowerShell."))
         queues: List[Dict[str, Any]] = []
+        printers = []
     else:
         sp = str(data.get("spooler") or "")
         if sp.lower() == "running":
@@ -341,10 +363,12 @@ def diagnose(dl: Deadline, runner: Optional[Callable[..., Any]] = None, duplex_f
             dup = dfn(pr["Name"], str(pr.get("PortName", "")))
             if dup is not None:
                 q["duplex"], q["duplex_known"] = dup, True
+        queues_for_pjl = [(str(pr.get("Name", "")), str(pr.get("PortName", "")), str(pr.get("DriverName", ""))) for pr in printers]
         link_devices(devices, queues)
         if not queues and devices:
             pass  # queue_exists check below reports it
         checks += queue_checks(devices, queues, is_win=True)
+    checks += pjl_checks(queues_for_pjl, pjl_fn)
     try:
         from ..state import default_state_path
         checks.append(chk("agent_log", "ok", "File log của agent: %s (xoay vòng 1 MB x 3)." %

@@ -1,5 +1,14 @@
 # Changelog
 
+## Chưa phát hành
+- **Agent 1.2.4, Windows phát hiện hết giấy / hết mực** (chỉ đọc, không ảnh hưởng việc in):
+  - Đọc trạng thái máy in mỗi **15 giây** trên Windows (cấu hình `status_poll` / `PFH_STATUS_POLL`, 5-600 giây; Linux/macOS vẫn 60 giây).
+  - Ghép nhiều nguồn: `GetPrinter` Status, bit Status của các job đang xếp hàng (`EnumJobs`: hết giấy 0x40, cần người xử lý 0x400, offline 0x20, bị chặn 0x200), WMI `Win32_Printer` (`DetectedErrorState`, `ExtendedDetectedErrorState`, `ExtendedPrinterStatus`, `PrinterState`; lỗi hoặc treo quá 6 giây thì bỏ qua và thử lại sau 5 phút).
+  - Thử nghiệm: hỏi thẳng máy in Brother qua USB bằng PJL `@PJL INFO STATUS` (chỉ ctypes, I/O overlapped giới hạn 3 giây, chỉ khi không có job nào đang in hay nằm trong hàng đợi; mở thiết bị thất bại là bình thường nên lùi dần 30 giây đến 10 phút, chỉ ghi INFO một lần). Bật mặc định cho máy Brother cổng USB; tắt bằng `pjl_status=false` / `PFH_PJL_STATUS=0`.
+  - Chẩn đoán Windows có thêm dòng "Trạng thái PJL (giấy/mực) qua USB" hiện nguyên văn trả lời hoặc lý do không đọc được.
+  - Thêm lý do `output-full` (khay ra giấy đầy) và `attention` (máy in cần được kiểm tra). Hub cũ bỏ qua hai lý do này.
+- **Hub/web**: Trang Thiết bị hiện nhãn đỏ cho Hết giấy / Hết mực / Kẹt giấy / Mở nắp, nhãn vàng cho Sắp hết giấy / Sắp hết mực. Trang in và trang theo dõi lệnh in hiện rõ lý do máy in đang dừng ("Máy in đang hết giấy - job sẽ in khi có giấy"). Trạng thái cho người dùng thêm trường `problem`. Cảnh báo Telegram cho `output-full` và `attention` khi mới xuất hiện (dedupe như cũ).
+
 ## v2.5.4
 - **Agent 1.2.3, in Windows nhanh và dễ chẩn đoán hơn**:
   - Job đang xếp sau lệnh in của người khác trong hàng đợi Windows hiện "Đang chờ N lệnh in khác trong hàng đợi Windows" (chỉ đếm số lệnh, không ghi tên tài liệu của người khác); khi tới lượt thì về "Đang in". Việc vào/ra trạng thái chờ gửi lên hub ngay, số N thay đổi mới bị giãn 10 giây.
