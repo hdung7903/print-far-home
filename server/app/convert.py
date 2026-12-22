@@ -6,6 +6,7 @@ import shutil
 import signal
 import threading
 import subprocess
+import sys
 import weakref
 import tempfile
 from pathlib import Path
@@ -162,15 +163,33 @@ def net_isolation() -> list[str]:
     return _net_prefix
 
 
-def _limit_soffice() -> None:
-    try:
-        import resource
-        b = SOFFICE_MAX_MEM_MB << 20
-        resource.setrlimit(resource.RLIMIT_AS, (b, b))
-        f = int(os.environ.get("SOFFICE_MAX_FSIZE_MB", "512")) << 20
-        resource.setrlimit(resource.RLIMIT_FSIZE, (f, f))
-    except Exception:
-        pass
+TOO_BIG = "File quá lớn để chuyển đổi"
+_LIMIT_PY = ("import os,sys\n"
+             "try:\n"
+             " import resource\n"
+             " a,f=int(sys.argv[1]),int(sys.argv[2])\n"
+             " if a>0: resource.setrlimit(resource.RLIMIT_AS,(a,a))\n"
+             " if f>0: resource.setrlimit(resource.RLIMIT_FSIZE,(f,f))\n"
+             "except Exception: pass\n"
+             "os.execvp(sys.argv[3],sys.argv[3:])\n")
+
+
+def limit_prefix() -> list[str]:
+    """Command prefix that applies RLIMIT_AS / RLIMIT_FSIZE inside the child just before exec (no preexec_fn: that is
+    unsafe in a threaded server). prlimit(1) when present, else a tiny python wrapper. [] off POSIX or when disabled
+    (macOS ignores RLIMIT_AS in practice; Windows has no rlimits: only the timeout applies there)."""
+    if os.name != "posix" or SOFFICE_MAX_MEM_MB <= 0:
+        return []
+    b = SOFFICE_MAX_MEM_MB << 20
+    f = int(os.environ.get("SOFFICE_MAX_FSIZE_MB", "512")) << 20
+    if shutil.which("prlimit"):
+        return ["prlimit", f"--as={b}", f"--fsize={f}", "--"]
+    return [sys.executable, "-c", _LIMIT_PY, str(b), str(f)]
+
+
+def killed_by_limit(rc: int) -> bool:
+    """soffice died from a signal (SIGKILL/SIGABRT/SIGSEGV from an exhausted address space), not a normal failure exit."""
+    return rc < 0 or rc in (134, 137, 139)
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
@@ -189,12 +208,11 @@ def _soffice(src: Path, work: Path, fmt: str) -> subprocess.CompletedProcess:
     prof = work / "profile"
     (prof / "user").mkdir(parents=True, exist_ok=True)
     (prof / "user" / "registrymodifications.xcu").write_text(MACRO_XCU, encoding="utf-8")
-    cmd = net_isolation() + [config.SOFFICE, "--headless", "--norestore", "--nolockcheck", "--nodefault", "--nologo",
+    cmd = net_isolation() + limit_prefix() + [config.SOFFICE, "--headless", "--norestore", "--nolockcheck", "--nodefault", "--nologo",
            f"-env:UserInstallation={prof.as_uri()}", "--convert-to", fmt, "--outdir", str(work), str(src)]
     with _soffice_gate:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
-                                start_new_session=(os.name == "posix"),
-                                preexec_fn=(_limit_soffice if os.name == "posix" and SOFFICE_MAX_MEM_MB > 0 else None))
+                                start_new_session=(os.name == "posix"))
         try:
             out, err = proc.communicate(timeout=SOFFICE_TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -216,7 +234,9 @@ def soffice_convert(src: Path, fmt: str, out: Path) -> None:
         except SofficeTimeout:
             raise HTTPException(400, "File quá lớn hoặc quá phức tạp để chuyển đổi (quá thời gian chờ)")
         if proc.returncode != 0 or not res.exists():
-            log.error("soffice failed: %s %s", proc.stdout, proc.stderr)
+            log.error("soffice failed (rc=%s): %s %s", proc.returncode, proc.stdout, proc.stderr)
+            if killed_by_limit(proc.returncode):
+                raise HTTPException(400, TOO_BIG)
             raise HTTPException(400, "Không chuyển được file sang PDF. Nếu file có mật khẩu, hãy bỏ mật khẩu rồi tải lại")
         shutil.move(str(res), out)
     finally:
@@ -242,7 +262,9 @@ def _office_to_pdf(src: Path, out: Path, single_page_sheets: bool = False) -> No
         except SofficeTimeout:
             raise HTTPException(400, "File quá lớn hoặc quá phức tạp để chuyển đổi (quá thời gian chờ)")
         if proc.returncode != 0 or not res.exists():
-            log.error("soffice failed: %s %s", proc.stdout, proc.stderr)
+            log.error("soffice failed (rc=%s): %s %s", proc.returncode, proc.stdout, proc.stderr)
+            if killed_by_limit(proc.returncode):
+                raise HTTPException(400, TOO_BIG)
             raise HTTPException(400, "Không chuyển được file sang PDF. Nếu file có mật khẩu, hãy bỏ mật khẩu rồi tải lại")
         shutil.move(str(res), out)
     finally:
@@ -262,9 +284,12 @@ BUSY_MSG = "Tệp PDF quá phức tạp hoặc bị lỗi"
 async def run_limited(fn, *args, timeout: float | None = None):
     """Run a blocking CPU/memory heavy function in a thread, at most 2 at a time (optional timeout)."""
     async with _slots():
-        if timeout is None:
-            return await asyncio.to_thread(fn, *args)
-        return await asyncio.wait_for(asyncio.to_thread(fn, *args), timeout)
+        try:
+            if timeout is None:
+                return await asyncio.to_thread(fn, *args)
+            return await asyncio.wait_for(asyncio.to_thread(fn, *args), timeout)
+        except MemoryError:
+            raise HTTPException(400, TOO_BIG)
 
 
 async def run_pdf(fn, *args, timeout: float = pdfwork.TIMEOUT):

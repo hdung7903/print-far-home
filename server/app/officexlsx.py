@@ -76,6 +76,8 @@ def inspect_workbook(path: Path) -> list[dict]:
     import openpyxl
     try:
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    except MemoryError:
+        raise
     except Exception as e:
         log.warning("openpyxl load failed: %s", e)
         raise OfficeError(400, BAD_XLSX)
@@ -113,6 +115,8 @@ def prepare_xlsx(src: Path, dst: Path, selected: list[str], scaling: str) -> Non
         raise OfficeError(400, "Kiểu co giãn không hợp lệ")
     try:
         wb = openpyxl.load_workbook(src, keep_vba=False, data_only=True)
+    except MemoryError:
+        raise
     except Exception as e:
         log.warning("openpyxl load failed: %s", e)
         raise OfficeError(400, BAD_XLSX)

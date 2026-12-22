@@ -35,7 +35,8 @@ MAX_SHEET_XML = 20 * 1024 * 1024  # one xl/worksheets/*.xml above this (uncompre
 MAX_EMBEDDED = 20 * 1024 * 1024  # one embedded package / OLE object above this is refused
 EMBED_PREFIXES = ("xl/embeddings/", "word/embeddings/", "ppt/embeddings/")
 MAX_DERIVED = 6  # cached derived PDFs per upload
-TOO_BIG = "File quá lớn để chuyển đổi"
+TOO_BIG = convert.TOO_BIG
+BAD_XLSX = "Không đọc được file Excel (file hỏng hoặc không hợp lệ)"
 KIND_NAME = {".xls": "Excel", ".xlsx": "Excel", ".ods": "Excel", ".csv": "Excel", ".doc": "Word", ".docx": "Word",
              ".odt": "Word", ".ppt": "PowerPoint", ".pptx": "PowerPoint", ".odp": "PowerPoint"}
 
@@ -48,38 +49,84 @@ def _locked(ext: str) -> HTTPException:
     return HTTPException(400, f"File {KIND_NAME.get(ext, 'Office')} có mật khẩu — không in được")
 
 
-def precheck(path: Path, ext: str) -> None:
-    """Reject password-protected files and zip bombs before anything parses the file."""
+ZIP_MAGIC = b"PK\x03\x04"
+BIN_EXT = {".doc", ".xls", ".ppt"}  # OLE binary formats
+TEXTY_RE = re.compile(rb"^(?:\xef\xbb\xbf)?\s*(?:<\?xml|<html|<!doctype|<!--|<[a-z])", re.I)
+BAD_FILE = "File không hợp lệ hoặc bị hỏng"
+
+
+def sniff(path: Path) -> str:
+    """Real container of the file, whatever its extension (LibreOffice sniffs content too): zip, ole, rtf, xml or other."""
     with path.open("rb") as f:
-        head = f.read(8)
+        head = f.read(512)
+    if head.startswith(ZIP_MAGIC):
+        return "zip"
+    if head.startswith(OLE_MAGIC):
+        return "ole"
+    if head.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"{\\rtf"):
+        return "rtf"
+    if TEXTY_RE.match(head) or head[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return "xml"
+    return "other"
+
+
+def zip_flavour(path: Path) -> str:
+    """'odf' or 'ooxml' for a zip, from the mimetype entry / [Content_Types].xml."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = set(z.namelist())
+            if "mimetype" in names and z.read("mimetype")[:64].startswith(b"application/vnd.oasis.opendocument"):
+                return "odf"
+            if "[Content_Types].xml" in names:
+                return "ooxml"
+            if "META-INF/manifest.xml" in names:
+                return "odf"
+    except (zipfile.BadZipFile, OSError, KeyError):
+        pass
+    return "ooxml"
+
+
+def precheck(path: Path, ext: str) -> None:
+    """Reject password-protected files, zip bombs and files whose real format differs from the extension in a way that
+    would bypass our checks, before anything parses the file."""
+    kind = sniff(path)
     if ext in ZIP_EXT:
-        if head.startswith(OLE_MAGIC):  # OOXML wrapped in an OLE container = encrypted
+        if kind == "ole":  # OOXML wrapped in an OLE container = encrypted
             raise _locked(ext)
-        if not zipfile.is_zipfile(path):
-            raise HTTPException(400, "File không hợp lệ hoặc bị hỏng")
-        try:
-            with zipfile.ZipFile(path) as z:
-                infos = z.infolist()
-                if len(infos) > MAX_ENTRIES:
+        if kind != "zip":
+            raise HTTPException(400, BAD_FILE)
+    elif ext in BIN_EXT or ext == ".rtf":
+        if kind == "xml":  # LibreOffice would import it as flat XML/HTML and follow its links
+            raise HTTPException(400, "File có đuôi " + ext + " nhưng nội dung là XML/HTML. Hãy mở rồi lưu lại thành "
+                                + {".doc": ".docx", ".xls": ".xlsx", ".ppt": ".pptx", ".rtf": ".docx"}[ext] + " hoặc xuất PDF")
+    if kind != "zip":
+        return
+    if not zipfile.is_zipfile(path):
+        raise HTTPException(400, BAD_FILE)
+    flavour = zip_flavour(path)
+    try:
+        with zipfile.ZipFile(path) as z:
+            infos = z.infolist()
+            if len(infos) > MAX_ENTRIES:
+                raise HTTPException(400, TOO_BIG)
+            total = 0
+            for i in infos:
+                total += i.file_size
+                low = i.filename.lower()
+                if i.file_size > MAX_EMBEDDED and (low.startswith(EMBED_PREFIXES) or low.endswith(".bin")):
                     raise HTTPException(400, TOO_BIG)
-                total = 0
-                for i in infos:
-                    total += i.file_size
-                    low = i.filename.lower()
-                    if i.file_size > MAX_EMBEDDED and (low.startswith(EMBED_PREFIXES) or low.endswith(".bin")):
-                        raise HTTPException(400, TOO_BIG)
-                    if i.file_size > (1 << 20) and i.file_size > MAX_RATIO * max(1, i.compress_size):
-                        raise HTTPException(400, TOO_BIG)
-                if total > MAX_UNZIPPED:
+                if i.file_size > (1 << 20) and i.file_size > MAX_RATIO * max(1, i.compress_size):
                     raise HTTPException(400, TOO_BIG)
-                if ext in (".odt", ".ods", ".odp"):
-                    try:
-                        if b"encryption-data" in z.read("META-INF/manifest.xml"):
-                            raise _locked(ext)
-                    except KeyError:
-                        pass
-        except zipfile.BadZipFile:
-            raise HTTPException(400, "File không hợp lệ hoặc bị hỏng")
+            if total > MAX_UNZIPPED:
+                raise HTTPException(400, TOO_BIG)
+            if flavour == "odf":
+                try:
+                    if b"encryption-data" in z.read("META-INF/manifest.xml"):
+                        raise _locked(ext)
+                except KeyError:
+                    pass
+    except zipfile.BadZipFile:
+        raise HTTPException(400, BAD_FILE)
 
 
 REL_RE = re.compile(rb"<(?:\w+:)?Relationship\b[^>]*?/?>", re.S)
@@ -112,11 +159,55 @@ def _rtf_clean(data: bytes) -> bytes:
     return RTF_OBJLINK_RE.sub(b"", data)
 
 
+TARGET_RE = re.compile(rb'(\sTarget\s*=\s*)(["\']).*?\2', re.S)
+TMODE_RE = re.compile(rb'\sTargetMode\s*=\s*(["\'])External\1', re.S)
+SVG_HREF_RE = re.compile(rb'(\s(?:xlink:)?href\s*=\s*)(["\'])(.*?)\2', re.S | re.I)
+SVG_URL_RE = re.compile(rb"url\(\s*(?![\"']?\s*(?:#|data:))[^)]*\)", re.I)
+SVG_IMPORT_RE = re.compile(rb"@import[^;{}]*;?", re.I)
+EMPTY_SVG = b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'
+MEDIA_DIRS = ("word/media/", "ppt/media/", "xl/media/", "pictures/", "media/")
+
+
+def _svg_clean(data: bytes) -> bytes:
+    """Neutralise an SVG so it can not make LibreOffice read local files or the network: every href/xlink:href that is not
+    data: or a #fragment is emptied, CSS url()/@import to anything else is dropped; DOCTYPE/entities or odd encodings
+    replace the whole image by an empty one."""
+    head = data[:4096].lower()
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff") or b"<!entity" in head or b"<!doctype" in head or b"\x00" in data[:64]:
+        return EMPTY_SVG
+    def href(m):
+        v = m.group(3).strip()
+        return m.group(0) if v.startswith((b"#", b"data:")) and b"&" not in v[:6] else m.group(1) + m.group(2) + m.group(2)
+    data = SVG_HREF_RE.sub(href, data)
+    data = SVG_URL_RE.sub(b"none", data)
+    return SVG_IMPORT_RE.sub(b"", data)
+
+
+def _is_svg_entry(low: str, head: bytes) -> bool:
+    if low.endswith((".svg", ".svgz")):
+        return True
+    return low.startswith(MEDIA_DIRS) and head.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<")
+
+
+def _clean_svg_entry(data: bytes, gz: bool) -> bytes:
+    if gz:
+        import gzip
+        try:
+            raw = gzip.decompress(data)
+        except Exception:
+            return gzip.compress(EMPTY_SVG)
+        return gzip.compress(_svg_clean(raw))
+    return _svg_clean(data)
+
+
 def strip_external_links(path: Path, ext: str) -> None:
-    """Drop everything LibreOffice would fetch while importing: OOXML TargetMode="External" relationships except
-    hyperlinks (linked images, OLE links, external workbooks, templates), ODF xlink:href of images/sections/objects/
-    table sources that point outside the package, and RTF INCLUDEPICTURE/INCLUDETEXT/LINK fields. Rewrites in place."""
-    if ext == ".rtf":
+    """Drop everything LibreOffice would fetch while importing, by the real content type (not the extension): OOXML
+    TargetMode="External" relationships except hyperlinks (linked images, OLE links, external workbooks, templates) are
+    pointed at an inert internal target (never deleted: parts such as externalLinkN.xml still reference their r:id);
+    ODF xlink:href of images/sections/objects/table sources outside the package are blanked; SVG images inside packages
+    lose every external href; RTF INCLUDEPICTURE/INCLUDETEXT/LINK fields are neutralised. Rewrites in place."""
+    kind = sniff(path)
+    if kind == "rtf":
         try:
             data = path.read_bytes()
             new = _rtf_clean(data)
@@ -125,12 +216,14 @@ def strip_external_links(path: Path, ext: str) -> None:
         except OSError as e:
             log.warning("strip rtf failed: %s", e)
         return
-    if ext not in (".docx", ".xlsx", ".pptx") + ODF_EXT:
+    if kind != "zip":
         return
+    odf = zip_flavour(path) == "odf"
     def fix(m):
         t = m.group(0)
-        if b"External" in t and b"/hyperlink" not in t and re.search(rb'TargetMode\s*=\s*["\']External["\']', t):
-            return b""
+        if b"External" in t and b"/hyperlink" not in t and TMODE_RE.search(t):
+            t = TMODE_RE.sub(b"", t)
+            return TARGET_RE.sub(lambda g: g.group(1) + g.group(2) + b"#" + g.group(2), t, count=1)
         return t
     tmp = path.with_suffix(path.suffix + ".strip")
     changed = False
@@ -138,20 +231,28 @@ def strip_external_links(path: Path, ext: str) -> None:
         with zipfile.ZipFile(path) as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
             for info in zin.infolist():
                 clean = None
-                if info.filename.endswith(".rels") and ext not in ODF_EXT:
+                low = info.filename.lower()
+                if info.filename.endswith(".rels") and not odf:
                     clean = lambda d: REL_RE.sub(fix, d)
-                elif ext in ODF_EXT and info.filename in ODF_PARTS and info.file_size <= MAX_UNZIPPED:
+                elif odf and info.filename in ODF_PARTS and info.file_size <= MAX_UNZIPPED:
                     clean = _odf_clean
+                elif info.file_size <= MAX_UNZIPPED and not info.is_dir():
+                    with zin.open(info) as fi:
+                        head = fi.read(256)
+                    if _is_svg_entry(low, head):
+                        clean = lambda d, gz=low.endswith(".svgz"): _clean_svg_entry(d, gz)
                 if clean:
                     data = zin.read(info)
                     new = clean(data)
                     changed |= new != data
                     zi = zipfile.ZipInfo(info.filename, info.date_time)
                     zi.compress_type = info.compress_type
+                    zi.external_attr = info.external_attr
                     zout.writestr(zi, new)
                 else:
                     zi = zipfile.ZipInfo(info.filename, info.date_time)
                     zi.compress_type = info.compress_type
+                    zi.external_attr = info.external_attr
                     with zin.open(info) as fi, zout.open(zi, "w") as fo:
                         shutil.copyfileobj(fi, fo, 1 << 20)
         if changed:
@@ -206,6 +307,7 @@ def to_xlsx_source(src: Path, ext: str, dst: Path) -> bool:
             csv_to_xlsx(src, dst)
         else:
             convert.soffice_convert(src, "xlsx", dst)
+            strip_external_links(dst, ".xlsx")  # LibreOffice may have written external workbook links
         return True
     except CsvTooBig:
         log.warning("csv too large for the xlsx path, converting as is")
@@ -318,6 +420,12 @@ def _ingest_calc(src: Path, ext: str, out: Path, upload_id: str) -> dict | None:
         d = derived_path(upload_id, options_hash(selected, scaling))
         _render_derived(upload_id, selected, scaling, d, checked=True)
         shutil.copyfile(d, out)
+    except HTTPException as e:
+        dst.unlink(missing_ok=True)
+        if e.detail == BAD_XLSX:  # openpyxl can not read it: plain LibreOffice conversion of the stripped file
+            log.warning("openpyxl failed on stripped workbook, plain conversion")
+            return None
+        raise
     except BaseException:
         dst.unlink(missing_ok=True)
         raise

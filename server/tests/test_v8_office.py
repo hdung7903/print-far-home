@@ -1,9 +1,12 @@
 import io
+import re
 import shutil
+import subprocess
 import zipfile
 
 import openpyxl
 import pytest
+from fastapi import HTTPException
 from pypdf import PdfReader
 
 from .test_v2 import _mk_agent, client, mkjob, pdf_pages, up  # noqa: F401  (sets env first)
@@ -315,3 +318,124 @@ def test_strip_external_links(tmp_path):
 def test_net_isolation_detect_is_cached():
     a = convert.net_isolation()
     assert convert.net_isolation() is a and isinstance(a, list)
+
+
+def _xlsx_with_external_link(tmp_path):
+    base = make_xlsx(tmp_path / "base.xlsx")
+    out = tmp_path / "ext.xlsx"
+    ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    with zipfile.ZipFile(base) as zi, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zo:
+        for n in zi.namelist():
+            d = zi.read(n)
+            if n == "[Content_Types].xml":
+                d = d.replace(b"</Types>", b'<Override PartName="/xl/externalLinks/externalLink1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"/></Types>')
+            elif n == "xl/workbook.xml":
+                d = re.sub(rb"(</sheets>)", rb'\1<externalReferences><externalReference r:id="rId99"/></externalReferences>', d, count=1)
+                if b'xmlns:r=' not in d:
+                    d = d.replace(b"<workbook ", b'<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ', 1)
+            elif n == "xl/_rels/workbook.xml.rels":
+                d = d.replace(b"</Relationships>", f'<Relationship Id="rId99" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink" Target="externalLinks/externalLink1.xml"/></Relationships>'.encode())
+            zo.writestr(n, d)
+        zo.writestr("xl/externalLinks/externalLink1.xml",
+                    '<?xml version="1.0"?><externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><externalBook r:id="rId1">'
+                    '<sheetNames><sheetName val="S"/></sheetNames></externalBook></externalLink>')
+        zo.writestr("xl/externalLinks/_rels/externalLink1.xml.rels",
+                    f'<?xml version="1.0"?><Relationships xmlns="{ns}"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath" Target="file:///etc/secret.xlsx" TargetMode="External"/></Relationships>')
+    return out
+
+
+def test_external_link_xlsx_survives_stripping(client, tmp_path, fake_soffice):
+    p = _xlsx_with_external_link(tmp_path)
+    openpyxl.load_workbook(p)  # the fixture itself is valid
+    r = up(client, p.read_bytes(), "e.xlsx")
+    assert r.status_code == 200, r.text
+    assert r.json()["upload"]["office"]["sheets"]
+    q = tmp_path / "q.xlsx"
+    q.write_bytes(p.read_bytes())
+    officeprep.strip_external_links(q, ".xlsx")
+    with zipfile.ZipFile(q) as z:
+        rel = z.read("xl/externalLinks/_rels/externalLink1.xml.rels").decode()
+    assert "file:" not in rel and "External" not in rel and 'Id="rId1"' in rel
+    openpyxl.load_workbook(q)
+
+
+def test_openpyxl_failure_falls_back_to_plain_conversion(client, tmp_path, fake_soffice, monkeypatch):
+    def boom(*a, **k):
+        raise HTTPException(400, officeprep.BAD_XLSX)
+    monkeypatch.setattr(officeprep, "inspect_raw", boom)
+    r = up(client, xlsx_bytes(tmp_path), "f.xlsx")
+    assert r.status_code == 200 and r.json()["upload"]["office"]["note"].startswith("Không đọc được danh sách sheet")
+
+
+SVG_EVIL = (b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
+            b'<image href="file:///etc/passwd"/><use xlink:href="http://x/y.svg#a"/><use xlink:href="#ok"/>'
+            b'<image href="data:image/png;base64,AAAA"/><rect style="fill:url(file:///x);stroke:url(#g)"/></svg>')
+
+
+def test_svg_in_package_loses_external_refs(tmp_path):
+    for ext, media in ((".docx", "word/media/a.svg"), (".odt", "Pictures/a.svg"), (".pptx", "ppt/media/z.png")):
+        p = tmp_path / f"s{ext}"
+        with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", "<Types/>")
+            if ext == ".odt":
+                z.writestr("mimetype", "application/vnd.oasis.opendocument.text", zipfile.ZIP_STORED)
+            z.writestr(media, SVG_EVIL)  # .png name but SVG content is cleaned too
+        officeprep.strip_external_links(p, ext)
+        with zipfile.ZipFile(p) as z:
+            d = z.read(media)
+        assert b"file:" not in d and b"http://x" not in d and b'href="#ok"' in d and b"data:image/png" in d and b"url(#g)" in d
+    q = tmp_path / "e.docx"
+    with zipfile.ZipFile(q, "w") as z:
+        z.writestr("word/media/e.svg", b'<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/passwd">]><svg>&x;</svg>')
+    officeprep.strip_external_links(q, ".docx")
+    with zipfile.ZipFile(q) as z:
+        assert b"ENTITY" not in z.read("word/media/e.svg")
+
+
+def test_sniff_overrides_extension(tmp_path):
+    zp = tmp_path / "x.doc"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("word/_rels/document.xml.rels",
+                   '<Relationships><Relationship Id="a" Type="x/image" Target="file:///etc/passwd" TargetMode="External"/></Relationships>')
+    officeprep.precheck(zp, ".doc")
+    officeprep.strip_external_links(zp, ".doc")  # zip content with an OLE extension is still stripped as OOXML
+    with zipfile.ZipFile(zp) as z:
+        assert b"file:" not in z.read("word/_rels/document.xml.rels")
+    for ext in (".doc", ".xls", ".ppt", ".rtf"):
+        for body in (b'<?xml version="1.0"?><x/>', b"\xef\xbb\xbf  <html></html>", b"<!DOCTYPE html>"):
+            p = tmp_path / f"h{ext}"
+            p.write_bytes(body)
+            with pytest.raises(HTTPException) as e:
+                officeprep.precheck(p, ext)
+            assert "XML/HTML" in e.value.detail
+    r = tmp_path / "r.doc"
+    r.write_bytes(rb'{\rtf1 {\field{\*\fldinst INCLUDEPICTURE "file:///etc/passwd"}{\fldrslt }}}')
+    officeprep.strip_external_links(r, ".doc")
+    assert b"INCLUDEPICTURE" not in r.read_bytes()
+    odt = tmp_path / "n.docx"
+    odt.write_bytes(b"{\\rtf1 hi}")
+    with pytest.raises(HTTPException):
+        officeprep.precheck(odt, ".docx")
+
+
+def test_limit_prefix_and_killed_mapping(monkeypatch):
+    pre = convert.limit_prefix()
+    assert pre and any(a.startswith("--as=") for a in pre) or pre[:2][1:2] == ["-c"]
+    monkeypatch.setattr(shutil, "which", lambda n: None)
+    pre = convert.limit_prefix()
+    assert pre[1] == "-c"
+    import subprocess as sp, sys as _sys
+    r = sp.run(pre + [_sys.executable, "-c", "import resource;print(resource.getrlimit(resource.RLIMIT_AS)[0])"], capture_output=True, text=True)
+    assert r.stdout.strip() == str(convert.SOFFICE_MAX_MEM_MB << 20)
+    assert convert.killed_by_limit(-9) and convert.killed_by_limit(137) and not convert.killed_by_limit(1)
+
+
+def test_soffice_killed_reports_too_big(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SOFFICE", "/fake/soffice")
+    monkeypatch.setattr(convert, "_soffice", lambda s, w, f: subprocess.CompletedProcess([], -6, "", "bad_alloc"))
+    p = tmp_path / "a.docx"
+    p.write_bytes(b"x")
+    with pytest.raises(HTTPException) as e:
+        convert._office_to_pdf(p, tmp_path / "o.pdf")
+    assert e.value.detail == "File quá lớn để chuyển đổi"
