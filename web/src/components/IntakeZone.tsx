@@ -21,7 +21,7 @@ type Props = {
 
 /** True on touch-first devices (no hover, coarse pointer): drag-and-drop / Ctrl+V wording does not apply. */
 function useCoarse() {
-  const q = "(pointer: coarse)";
+  const q = "(pointer: coarse) and (hover: none)";
   const [coarse, setCoarse] = useState(() => typeof matchMedia === "function" && matchMedia(q).matches);
   useEffect(() => {
     if (typeof matchMedia !== "function") return;
@@ -100,7 +100,12 @@ export default function IntakeZone({ onFiles, onLink, maxMb, exts, officeSupport
   return (
     <section aria-label="Thêm file để in" className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start lg:gap-6">
       {coarse ? (
-        <div className="rounded-lg border border-line bg-surface p-4">
+        <div
+          onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
+          onDragLeave={() => setDrag(false)}
+          onDrop={(e) => { e.preventDefault(); setDrag(false); onFiles(Array.from(e.dataTransfer.files)); }}
+          className={cn("rounded-lg border bg-surface p-4", drag ? "border-ink" : "border-line")}
+        >
           <h1 className="text-xl">Chọn file để in</h1>
           <p className="mt-1 text-sm text-muted">Ảnh, PDF, Word, Excel, PowerPoint. Tối đa {maxMb} MB mỗi file.{noOffice}</p>
           <button className="btn-primary mt-4 min-h-[52px] w-full text-lg" onClick={() => inputRef.current?.click()}>
