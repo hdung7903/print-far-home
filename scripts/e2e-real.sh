@@ -11,7 +11,7 @@ export PFH_E2E_ADMIN_PASSWORD=${PFH_E2E_ADMIN_PASSWORD:-e2e-admin-password-1234}
 export PFH_E2E_SHARE_PASSWORD=${PFH_E2E_SHARE_PASSWORD:-e2e-share-1234}
 PRINT=http://127.0.0.1:18950
 ADMIN=http://127.0.0.1:18951
-DC=(docker compose -f docker-compose.e2e.yml -p pfh-e2e)
+DC=(docker compose -f "$ROOT/docker-compose.e2e.yml" -p pfh-e2e)
 OUT=${E2E_OUT:-$ROOT/e2e-real-artifacts}
 JAR=$(mktemp)
 mkdir -p "$OUT"
