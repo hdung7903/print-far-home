@@ -150,6 +150,21 @@ def test_owner_scoping_and_print_channel_subscribe():
         assert anon.get("/api/push/key").status_code == 401
 
 
+def test_logout_unsubscribes_only_callers_endpoint():
+    from app import db
+    db.x("DELETE FROM push_subs")
+    with admin() as a:
+        c1, _ = person_client(a, "Logout A")
+        c2, _ = person_client(a, "Logout B")
+        assert c1.post("/api/push/subscribe", json=sub(APPLE)).status_code == 200
+        assert c2.post("/api/push/subscribe", json=sub(FCM)).status_code == 200
+        assert c1.post("/api/logout", json={"endpoint": APPLE}).status_code == 200
+        assert db.q1("SELECT 1 FROM push_subs WHERE endpoint=?", (APPLE,)) is None
+        assert db.q1("SELECT 1 FROM push_subs WHERE endpoint=?", (FCM,)) is not None
+        assert c2.post("/api/logout", json={"endpoint": APPLE}).status_code == 200
+        assert db.q1("SELECT 1 FROM push_subs WHERE endpoint=?", (FCM,)) is not None
+
+
 def test_csrf_guard_applies():
     with admin() as a:
         r = a.post("/api/push/subscribe", json=sub(APPLE), headers={"Origin": "https://evil.example.com"})

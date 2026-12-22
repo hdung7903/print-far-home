@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import agent_ws, audit, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, linkimport, monitor, notify, pairing, pdfprep, pdfwork, people, policy, printerstatus, uploads
+from . import agent_ws, audit, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, linkimport, monitor, notify, pairing, pdfprep, pdfwork, people, policy, printerstatus, uploads, webpush
 
 log = logging.getLogger("pfh.routes")
 router = APIRouter()
@@ -84,9 +84,13 @@ async def login(body: LoginBody, request: Request, response: Response):
 
 
 @router.post("/api/logout")
-def logout(request: Request, response: Response):
+def logout(request: Request, response: Response, body: dict | None = None):
     name = auth.cookie_name(channel.channel_of(request.scope))
-    auth.revoke(request.cookies.get(name))
+    token = request.cookies.get(name)
+    current = auth.current(request)
+    if body and isinstance(body.get("endpoint"), str) and current:
+        webpush.unsubscribe(current["owner"], body["endpoint"])
+    auth.revoke(token)
     response.delete_cookie(name)
     if channel.channel_of(request.scope) == "print":
         response.delete_cookie(auth.CLIENT_COOKIE)
