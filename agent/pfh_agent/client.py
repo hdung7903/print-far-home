@@ -183,8 +183,16 @@ class Agent:
                 log.error("Lỗi liệt kê máy in: %s", e)
             await asyncio.sleep(PRINTER_POLL)
 
+    def status_poll(self) -> float:
+        """Seconds between status reads: config `status_poll`, else the backend's own (Windows 15 s), else 60 s."""
+        v = getattr(self.cfg, "status_poll", 0)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            return float(v)
+        b = getattr(self.backend, "STATUS_POLL", None)
+        return float(b) if isinstance(b, (int, float)) and b > 0 else STATUS_POLL
+
     async def _status_loop(self) -> None:
-        """Supply/state reporting: every STATUS_POLL s and right after each job; send on change or every STATUS_RESEND s."""
+        """Supply/state reporting: every status_poll() s and right after each job; send on change or every STATUS_RESEND s."""
         await asyncio.sleep(2.0)
         while True:
             try:
@@ -204,11 +212,11 @@ class Agent:
             kick = self._status_kick
             try:
                 if kick is not None:
-                    await asyncio.wait_for(kick.wait(), STATUS_POLL)
+                    await asyncio.wait_for(kick.wait(), self.status_poll())
                     kick.clear()
                     await asyncio.sleep(3.0)  # let CUPS update its marker levels after the job
                 else:
-                    await asyncio.sleep(STATUS_POLL)
+                    await asyncio.sleep(self.status_poll())
             except asyncio.TimeoutError:
                 pass
 
@@ -334,7 +342,7 @@ class Agent:
         """Run the read-only diagnostics in a thread (hard cap DIAG_TIMEOUT) and send the report."""
         from . import diagnostics
         try:
-            report = await asyncio.wait_for(asyncio.to_thread(diagnostics.run_diagnostics), DIAG_TIMEOUT + 8)
+            report = await asyncio.wait_for(asyncio.to_thread(diagnostics.run_diagnostics, pjl_fn=getattr(self.backend, "pjl_diagnostic", None)), DIAG_TIMEOUT + 8)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -525,8 +533,13 @@ class Agent:
             kind = msg.get("kind", "file")
             title = msg.get("filename") or "upload.pdf"
             log.info("Job %s (%s) -> %s", run.job_id, kind, printer_id)
+            pre = ""
+            try:   # sequential and capped (~2 s): returns before anything is submitted to the printer
+                pre = await asyncio.to_thread(self.backend.preflight, printer_id) or ""
+            except Exception as e:
+                log.debug("Preflight %s: %s", printer_id, e)
             if kind == "test":
-                await self._status(run, "printing", "Đang in trang in thử")
+                await self._status(run, "printing", pre or "Đang in trang in thử")
                 run.handle = await asyncio.to_thread(self.backend.print_test_page, printer_id)
                 self._persist(run)
             else:
@@ -539,7 +552,7 @@ class Agent:
                 if run.canceled:
                     await self._status(run, "canceled", "Đã hủy")
                     return
-                await self._status(run, "printing", "Đang gửi tới máy in")
+                await self._status(run, "printing", pre or "Đang gửi tới máy in")
                 run.handle = await asyncio.to_thread(
                     self.backend.print_pdf, printer_id, path, msg.get("options") or {}, title, run.job_id,
                     preprocessed=[str(x) for x in (msg.get("preprocessed") or []) if isinstance(x, str)])

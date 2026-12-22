@@ -96,6 +96,11 @@ class Backend(abc.ABC):
         """Normalised supply/state (printerstatus.status_*); None when the backend cannot tell."""
         return None
 
+    def preflight(self, printer_id: str) -> str:
+        """Called (in a thread, strictly before print_pdf) to learn of a stopped printer: returns a job message or ''.
+        Must be fast (capped) and never raise."""
+        return ""
+
     @abc.abstractmethod
     def print_pdf(self, printer_id: str, path: str, options: Dict[str, Any], title: str, job_id: str = "",
                   preprocessed: Optional[List[str]] = None) -> Any:

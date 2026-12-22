@@ -57,7 +57,7 @@ def test_store_view_and_notify_dedupe(clean):
     v = ps.view(row, "p1", "admin", True)
     assert v["blocking"] and v["warning"] == "Hết giấy" and "markers" in v
     u = ps.view(row, "p1", "user", True)
-    assert set(u) == {"state", "warning", "blocking", "checked_at"}
+    assert set(u) == {"state", "warning", "blocking", "problem", "checked_at"}
     assert ps.view(row, "p1", "user", True, now=time.time() + 3600) is None  # stale
 
 
@@ -95,7 +95,7 @@ def test_api_shape_and_websocket(clean):
             assert ap["status"]["markers"][0]["level"] == 15 and ap["status"]["reasons"] == ["door-open", "toner-low"]
             assert ap["status"]["warning"] == "Nắp đang mở" and ap["status"]["blocking"] is True
             up = [p for p in c.get("/api/printers").json() if p["agent_id"] == AG][0]
-            assert up["uri"] == "" and set(up["status"]) == {"state", "warning", "blocking", "checked_at"}
+            assert up["uri"] == "" and set(up["status"]) == {"state", "warning", "blocking", "problem", "checked_at"}
             assert "markers" not in json.dumps(up)
 
 
@@ -106,3 +106,63 @@ def test_status_throttle(clean, monkeypatch):
     assert ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st()}, now=t0)
     assert not ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st(state="printing")}, now=t0 + 2)
     assert ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st(state="printing")}, now=t0 + 6)
+
+
+def test_new_reasons_win_supplies(clean):
+    """output-full / attention are accepted (an old hub would drop them), warn and notify; users get `problem`."""
+    from app import db, printerstatus as ps
+    sent = clean
+    db.set_setting("telegram_bot_token", "123456:ABCDEFGHIJKLMNOP")
+    db.set_setting("telegram_chat_id", "42")
+    c = ps.clean(st(state="stopped", reasons=["output-full", "attention", "bogus"]))
+    assert c["reasons"] == ["output-full", "attention"]
+    assert ps.summary(c) == ("Máy in cần được kiểm tra", False)
+    assert ps.summary(st(reasons=["output-full"])) == ("Khay ra giấy đã đầy", False)
+    assert ps.problem(st(reasons=["toner-low", "media-empty"])) == "media-empty" and ps.problem(st()) == ""
+    assert ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st(state="stopped", reasons=["attention"])})
+    assert len(sent) == 1 and "cần được kiểm tra" in sent[0][2]
+    ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st(state="stopped", reasons=["attention"])})
+    assert len(sent) == 1   # same reason again: no new alert
+
+
+def test_warning_reason_is_non_blocking_and_silent(clean):
+    from app import db, printerstatus as ps
+    sent = clean
+    db.set_setting("telegram_bot_token", "123456:ABCDEFGHIJKLMNOP")
+    db.set_setting("telegram_chat_id", "42")
+    assert ps.clean(st(reasons=["warning"]))["reasons"] == ["warning"]
+    assert ps.summary(st(reasons=["warning"])) == ("Máy in có cảnh báo", False)
+    assert ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st(reasons=["warning"])})
+    assert sent == []
+
+
+def test_toner_low_flapping_alerts_once_per_12h(clean, monkeypatch):
+    from app import db, notify, printerstatus as ps
+    sent = clean
+    db.set_setting("telegram_bot_token", "123456:ABCDEFGHIJKLMNOP")
+    db.set_setting("telegram_chat_id", "42")
+    clock = [1000.0]
+    monkeypatch.setattr(notify.time, "monotonic", lambda: clock[0])
+    t = [time.time()]
+
+    def push(reasons):
+        t[0] += 10
+        assert ps.on_status(AG, "Nhà v5", {"printer": "p1", "status": st(reasons=reasons)}, now=t[0])
+    push(["toner-low"])
+    assert len(sent) == 1
+    for _ in range(3):                      # flaps around the threshold across jobs, 20 min apart
+        clock[0] += 20 * 60
+        push([])
+        push(["toner-low"])
+    assert len(sent) == 1
+    clock[0] += 12 * 3600 + 1               # 12 h later it may alert again
+    push([])
+    push(["toner-low"])
+    assert len(sent) == 2
+    # a blocking reason still uses the short 15 min window
+    push(["media-empty"])
+    assert len(sent) == 3
+    clock[0] += 16 * 60
+    push([])
+    push(["media-empty"])
+    assert len(sent) == 4

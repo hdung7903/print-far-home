@@ -10,7 +10,7 @@ import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from .. import printerstatus
+from .. import pjlusb, printerstatus
 from ..diagnostics.common import generic_driver_flag
 from ..capabilities import capabilities_from_win, empty_capabilities
 from .base import Backend, BackendError, make_test_pdf, normalize_options, preprocessed_set
@@ -160,9 +160,49 @@ class WinJob:
         self.timing_logged = False
 
 
+JOB_TIMEOUT_LIVE = 1800.0
+WMI_TIMEOUT = 6.0
+WMI_BACKOFF = 300.0
+WMI_CACHE = 60.0
+run_with_timeout = pjlusb.run_with_timeout
+PREFLIGHT_MSG = (("media-empty", "Máy in đang hết giấy — job sẽ in khi có giấy"),
+                 ("toner-empty", "Máy in đang hết mực — job sẽ in khi thay mực"),
+                 ("media-jam", "Máy in đang kẹt giấy — job sẽ in khi gỡ giấy kẹt"),
+                 ("door-open", "Máy in đang mở nắp — job sẽ in khi đóng nắp"))
+
+
+def wmi_printer_row(printer: str) -> Dict[str, Any]:
+    """Win32_Printer fields for one queue through pywin32's COM (read-only). Raises when WMI is unavailable."""
+    import pythoncom  # type: ignore
+    import win32com.client  # type: ignore
+    pythoncom.CoInitialize()
+    try:
+        name = printer.replace("\\", "\\\\").replace("'", "\\'")
+        svc = win32com.client.GetObject("winmgmts:")
+        for r in svc.ExecQuery("SELECT DetectedErrorState, ExtendedDetectedErrorState, ExtendedPrinterStatus "
+                                 "FROM Win32_Printer WHERE Name='%s'" % name):
+            return {"detected": r.DetectedErrorState, "extended": r.ExtendedDetectedErrorState,
+                    "ext_status": r.ExtendedPrinterStatus}
+        return {}
+    finally:
+        pythoncom.CoUninitialize()
+
+
 class WindowsBackend(Backend):
-    def __init__(self, only_brother: bool = True, sumatra: str = ""):
+    STATUS_POLL = 15.0   # client.py polls printer_status this often on Windows (USB status changes are only seen live)
+
+    def __init__(self, only_brother: bool = True, sumatra: str = "", pjl_status: Optional[bool] = None):
         self.only_brother = only_brother
+        self.pjl_cfg = pjl_status            # None = auto: on for Brother printers on a USB port
+        import threading
+        self._io_lock = threading.Lock()      # job submission and the PJL probe never overlap
+        self._pjl = pjlusb.PjlProbe(True, busy=self._printing_on, force=(pjl_status is True), lock=self._io_lock)
+        self._hold = printerstatus.ReasonHold()
+        self._wmi_cache: Dict[str, Tuple[float, List[str]]] = {}
+        self._wmi_dead = False
+        self._live: List[WinJob] = []        # our submitted jobs (the PJL probe must never run while one prints)
+        self._wmi_off: Dict[str, float] = {}   # printer -> no WMI before this time
+        self.wmi_fn = wmi_printer_row
         self.sumatra_cfg = sumatra
         self._caps_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self.sumatra_rejected: List[Tuple[str, str]] = []
@@ -218,19 +258,97 @@ class WindowsBackend(Backend):
                         **generic_driver_flag(name, driver)})
         return out
 
+    def _printer_info(self, printer_id: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        """(GetPrinter level 2, EnumJobs level 1); raises when the printer cannot be opened."""
+        h = win32print.OpenPrinter(printer_id)
+        try:
+            info = win32print.GetPrinter(h, 2)
+            try:
+                jobs = list(win32print.EnumJobs(h, 0, 999, 1))
+            except Exception as e:
+                log.debug("EnumJobs %s: %s", printer_id, e)
+                jobs = []
+        finally:
+            win32print.ClosePrinter(h)
+        return info, jobs
+
     def printer_status(self, printer_id: str) -> Optional[Dict[str, Any]]:
+        """GetPrinter Status + EnumJobs Status bits + WMI + (experimental, rare) PJL over USB, merged and debounced.
+        Every extra source is optional: any failure only drops that source."""
         if win32print is None:
             return None
         try:
-            h = win32print.OpenPrinter(printer_id)
-            try:
-                info = win32print.GetPrinter(h, 2)
-            finally:
-                win32print.ClosePrinter(h)
+            info, jobs = self._printer_info(printer_id)
         except Exception as e:
             log.debug("GetPrinter %s: %s", printer_id, e)
             return printerstatus.unknown_status()
-        return printerstatus.status_from_win(info.get("Status", 0), info.get("Attributes", 0))
+        port, driver = str(info.get("pPortName") or ""), str(info.get("pDriverName") or "")
+        base = printerstatus.status_from_win(info.get("Status", 0), info.get("Attributes", 0))
+        extra = [printerstatus.reasons_from_jobs(jobs), self._wmi_reasons(printer_id)]
+        printing = bool(int(info.get("Status", 0) or 0) & printerstatus.ST_PRINTING) or any(
+            int(j.get("Status") or 0) & printerstatus.JOB_PRINTING and not int(j.get("Status") or 0) & printerstatus.JOB_PAPEROUT
+            for j in jobs)
+        if printing and "media-empty" not in base["reasons"] + extra[0] + extra[1]:
+            # the printer is printing: remembered paper / toner / jam / door reasons are stale
+            self._pjl.clear_blocking(printer_id)
+            self._hold.forget(printer_id, pjlusb.HARD)
+        if self._pjl_wanted(printer_id, driver, port):
+            problem = bool(pjlusb.HARD & set(base["reasons"] + extra[0] + extra[1]))
+            extra.append(self._pjl.reasons(printer_id, port, driver, problem=problem))
+        return printerstatus.combine_status(base, *extra, hold=lambda rs: self._hold.apply(printer_id, rs))
+
+    def preflight(self, printer_id: str) -> str:
+        """Strictly before a job is submitted: one PJL query capped at 1.5 s (skipped in backoff, when disabled, or when
+        any spool job exists). The job is submitted regardless; a stopped printer only changes the job message."""
+        if win32print is None:
+            return ""
+        try:
+            info, _jobs = self._printer_info(printer_id)
+            port, driver = str(info.get("pPortName") or ""), str(info.get("pDriverName") or "")
+            if not self._pjl_wanted(printer_id, driver, port):
+                return ""
+            rs = self._pjl.preflight(printer_id, port, driver)
+        except Exception as e:
+            log.debug("preflight %s: %s", printer_id, e)
+            return ""
+        return next((m for r, m in PREFLIGHT_MSG if rs and r in rs), "")
+
+    def pjl_diagnostic(self, printer_id: str, port: str, driver: str):
+        """Diagnostics line for @PJL INFO STATUS through the probe path (honours pjl_status, busy, EnumJobs)."""
+        if self.pjl_cfg is False:
+            return "info", "@PJL INFO STATUS: tắt (pjl_status=false)"
+        if not self._pjl_wanted(printer_id, driver, port):
+            return "info", "@PJL INFO STATUS: không áp dụng (không phải máy Brother cổng USB)"
+        return self._pjl.diagnose(printer_id, port, driver)
+
+    def _pjl_wanted(self, printer_id: str, driver: str, port: str) -> bool:
+        if self.pjl_cfg is False or not connection_of_port(port) == "usb":
+            return False
+        if self.pjl_cfg is True:
+            return True
+        return "brother" in (printer_id + " " + driver).lower()
+
+    def _wmi_reasons(self, printer_id: str) -> List[str]:
+        if self._wmi_dead:
+            return []
+        now = time.monotonic()
+        hit = self._wmi_cache.get(printer_id)
+        if hit and now - hit[0] < WMI_CACHE:
+            return list(hit[1])
+        if now < self._wmi_off.get(printer_id, 0.0):
+            return []
+        ok, val = run_with_timeout(lambda: self.wmi_fn(printer_id), WMI_TIMEOUT)
+        if not ok:
+            if isinstance(val, pjlusb.Abandoned):
+                self._wmi_dead = True
+                log.warning("WMI %s: lệnh đọc không kết thúc — tắt WMI cho tới khi khởi động lại agent", printer_id)
+            else:
+                self._wmi_off[printer_id] = now + WMI_BACKOFF   # missing pywin32 COM etc.: stop asking for a while
+                log.debug("WMI %s: %s", printer_id, val)
+            return []
+        rs = printerstatus.reasons_from_wmi(val.get("detected"), val.get("extended"), val.get("ext_status"))
+        self._wmi_cache[printer_id] = (now, rs)
+        return rs
 
     # ---- sumatra
     def _sumatra_candidates(self) -> List[str]:
@@ -346,17 +464,19 @@ class WindowsBackend(Backend):
                 build_sumatra_settings(options, preprocessed, tray_ids),
                 "-silent", "-exit-when-done", path]
         log.info("Sumatra: %s", args)
-        before = self._spool_ids(printer_id)
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         errfile = tempfile.TemporaryFile()  # a file (not a pipe) can never fill up and block Sumatra
         try:
-            proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=errfile, creationflags=flags)
+            with self._io_lock:   # a PJL probe in flight finishes first; none starts while we submit
+                before = self._spool_ids(printer_id)
+                proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=errfile, creationflags=flags)
         except OSError as e:
             errfile.close()
             self._rm_copy(copy)
             raise BackendError("Không chạy được SumatraPDF: %s" % e)
         job = WinJob(printer_id, title, proc, before, errfile=errfile, tag=tag)
         job.copy = copy
+        self._live.append(job)
         return job
 
     @staticmethod
@@ -396,6 +516,7 @@ class WindowsBackend(Backend):
                          if int(j["JobId"]) in recorded and tag in str(j.get("pDocument") or "")}
         job.submitted_at = float(record.get("submitted_at") or time.time())
         job.exited_at = time.time()
+        self._live.append(job)
         return job
 
     def print_test_page(self, printer_id: str) -> WinJob:
@@ -410,8 +531,15 @@ class WindowsBackend(Backend):
         job.cleanup = tmp
         return job
 
+    def _printing_on(self, printer: str) -> bool:
+        """True when a job of ours is unfinished (<= 30 min old) or the spooler queue has any job (the port is in use)."""
+        now = time.time()
+        self._live = [j for j in self._live if j.state == "printing" and now - j.submitted_at < JOB_TIMEOUT_LIVE]
+        return any(j.printer == printer for j in self._live) or bool(self._enum_jobs(printer))
+
     def _finish(self, job: WinJob, state: str, msg: str = "") -> str:
         job.state, job.message = state, msg
+        self._pjl.schedule(job.printer)   # look at the printer again ~60 s after a job
         self._log_timing(job, state)
         if job.errfile is not None:
             try:

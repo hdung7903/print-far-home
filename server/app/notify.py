@@ -17,9 +17,11 @@ CHAT_RE = re.compile(r"^(-?[0-9]{1,20}|@[A-Za-z0-9_]{4,64})$")
 API = "https://api.telegram.org"
 TIMEOUT = 10.0
 DEDUPE = 15 * 60.0
+LONG_DEDUPE = 12 * 3600.0   # supply-level warnings (toner-low, media-low, warning) that can flap around a threshold
 
 _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pfh-notify")
 _seen: dict[tuple[str, str], float] = {}
+_window: dict[tuple[str, str], float] = {}   # only keys with a non-default dedupe window
 _lock = threading.Lock()
 
 
@@ -109,16 +111,19 @@ def _submit(fn, *args) -> None:
     _pool.submit(fn, *args)
 
 
-def emit(kind: str, subject: str, text: str, link_path: str | None = None) -> bool:
-    """Queue a notification unless unconfigured or the same (kind, subject) was sent within 15 minutes."""
+def emit(kind: str, subject: str, text: str, link_path: str | None = None, dedupe: float = DEDUPE) -> bool:
+    """Queue a notification unless unconfigured or the same (kind, subject) was sent within `dedupe` s (default 15 minutes)."""
     try:
         now = time.monotonic()
         with _lock:
-            for k in [k for k, t in _seen.items() if now - t > DEDUPE]:
+            for k in [k for k, t in _seen.items() if now - t > _window.get(k, DEDUPE)]:
                 del _seen[k]
+                _window.pop(k, None)
             if (kind, subject) in _seen:
                 return False
             _seen[(kind, subject)] = now
+            if dedupe != DEDUPE:
+                _window[(kind, subject)] = dedupe
         pushed = webpush.admin_alert(kind, text, link_path) > 0  # Web Push to admin devices, independent of Telegram
         if config() is None:
             return pushed
@@ -132,3 +137,4 @@ def emit(kind: str, subject: str, text: str, link_path: str | None = None) -> bo
 def reset() -> None:
     with _lock:
         _seen.clear()
+        _window.clear()

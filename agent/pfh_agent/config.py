@@ -21,6 +21,8 @@ class Config:
     auto_setup: bool = True
     sumatra: str = ""
     auto_update: bool = True
+    status_poll: float = 0.0              # seconds between printer status reads; 0 = default (15 on Windows, 60 elsewhere)
+    pjl_status: Optional[bool] = None     # experimental PJL query over USB (Windows); None = auto (Brother on USB)
 
 
 _TRUE = {"1", "true", "yes", "on", "y"}
@@ -105,6 +107,14 @@ def load_config(argv: Optional[Sequence[str]] = None,
     cfg.auto_update = (parse_bool(filedata.get("auto_update"), True)
                        and not args.no_auto_update
                        and not parse_bool(environ.get("PFH_NO_AUTO_UPDATE"), False))
+
+    try:
+        sp = float(pick("status_poll", None, "PFH_STATUS_POLL") or 0)
+    except (TypeError, ValueError):
+        sp = 0.0
+    cfg.status_poll = max(5.0, min(sp, 600.0)) if sp > 0 else 0.0
+    pj = pick("pjl_status", None, "PFH_PJL_STATUS")
+    cfg.pjl_status = None if pj in (None, "") else parse_bool(pj, True)
 
     if not cfg.server:
         raise ConfigError("Thiếu --server / PFH_SERVER")

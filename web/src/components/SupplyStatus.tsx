@@ -15,8 +15,25 @@ const REASON_VI: Record<string, string> = {
   offline: "Máy in ngoại tuyến",
   paused: "Máy in đang tạm dừng",
   error: "Máy in báo lỗi",
+  "output-full": "Khay ra giấy đã đầy",
+  attention: "Máy in cần được kiểm tra",
+  warning: "Máy in có cảnh báo",
 };
+/** Reasons that only warn (amber); everything else stops the printer (red). */
+const WARN_ONLY = new Set(["media-low", "toner-low", "marker-supply-low", "warning"]);
 const KIND_VI: Record<PrinterSupply["kind"], string> = { toner: "Mực", drum: "Trống", ink: "Mực nước", other: "Vật tư" };
+
+/** Sentence for the print page: what is wrong with the target printer and what happens to the job. */
+export function printerProblemText(name: string, problem: string | undefined, warning: string): string {
+  switch (problem) {
+    case "media-empty": return `${name} đang hết giấy — job sẽ in khi có giấy.`;
+    case "toner-empty": case "marker-supply-empty": return `${name} đang hết mực — job sẽ in khi thay mực.`;
+    case "media-jam": return `${name} đang kẹt giấy — job sẽ in khi gỡ giấy kẹt.`;
+    case "door-open": case "cover-open": return `${name} đang mở nắp — job sẽ in khi đóng nắp.`;
+    case "output-full": return `${name} có khay ra giấy đã đầy — job sẽ in khi lấy giấy ra.`;
+    default: return `${name}: ${warning}. Job sẽ in khi máy hết lỗi.`;
+  }
+}
 
 export function reasonText(code: string): string {
   return REASON_VI[code] ?? code;
@@ -52,12 +69,13 @@ export function SupplyStatus({ report }: { report?: PrinterReport | null }) {
   const markers = report.markers ?? [];
   const texts = Array.from(new Set(reasons.map(reasonText)));
   if (!texts.length && !markers.length) return null;
+  const tone = (r: string) => (WARN_ONLY.has(r) ? "tone-warn" : "tone-err");
   return (
     <div className="mt-2 space-y-2">
       {texts.length > 0 && (
-        <p className={cn("flex flex-wrap items-center gap-1.5 text-sm", report.blocking ? "text-err" : "text-warn")}>
+        <p className={cn("flex flex-wrap items-center gap-1.5 text-sm", reasons.some((r) => !WARN_ONLY.has(r)) ? "text-err" : "text-warn")}>
           <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden strokeWidth={1.75} />
-          {texts.map((t) => <span key={t} className={cn("badge", report.blocking ? "tone-err" : "tone-warn")}>{t}</span>)}
+          {Array.from(new Map(reasons.map((r) => [reasonText(r), tone(r)] as const))).map(([t, c]) => <span key={t} className={cn("badge", c)}>{t}</span>)}
         </p>
       )}
       {markers.length > 0 && <ul className="space-y-1.5" aria-label="Vật tư">{markers.map((m, i) => <SupplyBar key={i} m={m} />)}</ul>}

@@ -15,6 +15,8 @@ export type PrinterReport = {
   state: "idle" | "printing" | "stopped" | "unknown";
   warning: string;
   blocking: boolean;
+  /** Most severe reason code (media-empty, toner-empty, ...), "" when fine. Absent on an old hub. */
+  problem?: string;
   checked_at: number;
   reasons?: string[];
   markers?: PrinterSupply[];

@@ -32,7 +32,8 @@ Agent báo vật tư và trạng thái từng máy in; hub lưu, hiển thị v�
 ```
 status = {"state": "idle|printing|stopped|unknown",
           "reasons": ["media-empty","media-jam","media-low","toner-low","toner-empty","marker-supply-low",
-                      "marker-supply-empty","door-open","cover-open","offline","paused","error"],
+                      "marker-supply-empty","door-open","cover-open","offline","paused","error",
+                      "output-full","attention"],   // 2 reason cuối từ agent 1.2.4; hub cũ bỏ qua
           "markers": [{"name": str, "level": 0..100 | null, "kind": "toner|drum|ink|other", "color": "#rrggbb" | ""}],
           "accepting": bool, "checked_at": <epoch agent>}
 ```
@@ -41,7 +42,7 @@ status = {"state": "idle|printing|stopped|unknown",
 - Linux/macOS: IPP `Get-Printer-Attributes` tới CUPS (`CUPS_SERVER` dạng host[:port], mặc định `localhost:631`, đường `/printers/<queue>`), thư viện chuẩn,
   không thêm phụ thuộc: `printer-state`, `printer-state-reasons` (bỏ hậu tố `-error/-warning/-report`), `printer-is-accepting-jobs`,
   `marker-names/levels/colors/types`. Mức âm (không rõ) -> `null`. Không đọc được (CUPS qua socket, lỗi, hết hạn 5 s) -> `state: "unknown"`.
-- Windows: `GetPrinter` level 2 `Status`/`Attributes` -> reasons (offline, media-empty, media-jam, door-open, toner-low, toner-empty, error, paused); không có `markers`.
+- Windows (agent >= 1.2.4, mỗi 15 s): `GetPrinter` level 2 + bit Status của `EnumJobs` + WMI `Win32_Printer` + (thử nghiệm, cờ `pjl_status`) PJL `@PJL INFO STATUS` qua USB, gộp lại; xem docs/CONTRACT-v9.md. Bản cũ: `GetPrinter` level 2 `Status`/`Attributes` -> reasons (offline, media-empty, media-jam, door-open, toner-low, toner-empty, error, paused); không có `markers`.
 
 ### Hub
 - Kiểm tra chặt (`server/app/printerstatus.py`): chỉ nhận máy in agent đã khai trong `printers`, state/reasons/kind theo danh sách trên (mục lạ bị bỏ),
