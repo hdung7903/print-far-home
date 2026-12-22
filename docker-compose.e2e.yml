@@ -6,7 +6,7 @@ services:
     build: .
     image: pfh-e2e-hub
     environment:
-      APP_PASSWORD: e2e-admin-password-1234
+      APP_PASSWORD: ${PFH_E2E_ADMIN_PASSWORD:-e2e-admin-password-1234}
       ENABLE_LOCAL_AGENT: "false"
       PUBLIC_URL: http://hub:8000       # what the install command points the print PC at
       ALLOW_HTTP_INSTALL: "true"

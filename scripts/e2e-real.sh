@@ -17,6 +17,7 @@ JAR=$(mktemp)
 mkdir -p "$OUT"
 
 log() { printf '\n== %s\n' "$*"; }
+pwjson() { python3 -c 'import json,sys; print(json.dumps({"password": sys.argv[1]}))' "$1"; }
 admin() { # admin METHOD PATH [json]
   curl -fsS -X "$1" -b "$JAR" -c "$JAR" -H "Origin: $ADMIN" -H 'Content-Type: application/json' ${3:+-d "$3"} "$ADMIN$2"
 }
@@ -41,7 +42,7 @@ if [ "${SKIP_BUILD:-}" = 1 ]; then "${DC[@]}" up -d --wait; else "${DC[@]}" up -
 AGENT=$("${DC[@]}" ps -q agent)
 
 log "admin login"
-admin POST /api/login "{\"password\":\"$PFH_E2E_ADMIN_PASSWORD\"}" >/dev/null
+admin POST /api/login "$(pwjson "$PFH_E2E_ADMIN_PASSWORD")" >/dev/null
 
 log "pairing: open window, run the REAL installer in the print PC, approve the code"
 CMD_JSON=$(admin GET '/api/agents/pair-command')
@@ -80,7 +81,7 @@ log "setup wizard is not under test here: mark it done"
 admin POST /api/setup/done >/dev/null
 
 log "share password for the user flows"
-admin PUT /api/settings/share-password "{\"password\":\"$PFH_E2E_SHARE_PASSWORD\"}" >/dev/null
+admin PUT /api/settings/share-password "$(pwjson "$PFH_E2E_SHARE_PASSWORD")" >/dev/null
 
 log "playwright (real-hub projects)"
 cd web

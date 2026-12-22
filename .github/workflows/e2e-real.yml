@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: e2e-real-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   e2e-real:
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'e2e-real'

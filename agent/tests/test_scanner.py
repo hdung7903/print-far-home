@@ -419,3 +419,10 @@ def test_parse_options_default_with_nested_brackets():
     assert o["mode"]["default"] == "24bit Color[Fast]"
     assert sc.map_modes(o["mode"]["values"]) == {"Color": "24bit Color[Fast]", "Lineart": "Black & White", "Gray": "True Gray"}
     assert "brightness" not in o and o["resolution"]["default"] == "200"
+
+
+def test_parse_options_default_is_last_bracket_group():
+    # a value containing " [" must not swallow the following values into the default
+    o = sc.parse_options("    --mode Gray [Error Diffusion]|Color [Color]\n")
+    assert o["mode"]["default"] == "Color"
+    assert o["mode"]["values"] == ["Gray [Error Diffusion]", "Color"]
