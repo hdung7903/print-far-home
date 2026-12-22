@@ -8,12 +8,14 @@
   /* Last-resort net: a stray wide element must never make the page pan sideways
      (clip, unlike hidden, creates no scroll container so sticky keeps working). */
   html, body { overflow-x: clip; max-width: 100%; }
-  /* Grid/flex children default to min-width:auto and refuse to shrink below their
-     content (iOS date/select controls especially): let them shrink. */
-  .grid > *, .flex > .input { min-width: 0; }
+  @supports not (overflow-x: clip) { body { overflow-x: hidden; } }
+  .flex > .input { min-width: 0; }
   input, select, textarea { max-width: 100%; }
-  input[type="date"], input[type="time"] { display: block; min-width: 0; -webkit-appearance: none; appearance: none; }
-  input::-webkit-date-and-time-value { text-align: left; min-height: 1.5em; }
+  /* iOS date/time controls have a large intrinsic width and refuse to shrink. */
+  @media (pointer: coarse) {
+    input[type="date"], input[type="time"] { display: block; min-width: 0; -webkit-appearance: none; appearance: none; }
+    input::-webkit-date-and-time-value { text-align: left; min-height: 1.5em; }
+  }
   body {
     @apply bg-paper font-sans text-sm text-ink antialiased;
     font-variant-numeric: tabular-nums;

@@ -70,3 +70,17 @@ test('share target: confirm chip before importing a link', async ({ page }) => {
   await chip.getByRole('button', { name: 'Nhập link' }).click();
   await expect(page.getByRole('list', { name: 'Danh sách file' }).getByText('chia-se.pdf')).toBeVisible();
 });
+
+test('no horizontal overflow at 320px (print + history)', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await login(page);
+  const fits = () => page.evaluate(() => {
+    // Measure without the overflow-x: clip safety net so it can't mask a real overflow.
+    for (const el of [document.documentElement, document.body]) el.style.overflowX = 'visible';
+    return document.documentElement.scrollWidth <= window.innerWidth;
+  });
+  expect(await fits()).toBe(true);
+  await page.getByRole('button', { name: 'Lịch sử' }).click();
+  await expect(page.getByRole('heading', { name: 'Lịch sử của tôi' })).toBeVisible();
+  expect(await fits()).toBe(true);
+});
