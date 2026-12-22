@@ -1,5 +1,6 @@
 """Windows backend honesty: job_state never says 'completed' without proof of a spool job; logging; driver flag."""
 import io
+import os
 import logging
 import sys
 
@@ -58,7 +59,7 @@ def test_fast_poll_catches_short_lived_job(monkeypatch):
 
 
 def test_normal_flow_completes_when_spool_drains(monkeypatch):
-    b, job = make(monkeypatch, [[{"JobId": 9, "pDocument": "x", "Status": 0}], []])
+    b, job = make(monkeypatch, [[{"JobId": 9, "pDocument": "pfh-j1.pdf", "Status": 0}], []])
     assert b.job_state(job) == "printing"
     assert b.job_state(job) == "completed"
 
@@ -66,7 +67,11 @@ def test_normal_flow_completes_when_spool_drains(monkeypatch):
 def test_jobs_seen_while_sumatra_runs_count(monkeypatch):
     b, job = make(monkeypatch, [[{"JobId": 3, "pDocument": "pfh-j1.pdf", "Status": 0}], []])
     job.proc = Proc(None)
+    clock = [0.0]
+    monkeypatch.setattr(w.time, "time", lambda: clock[0])
+    monkeypatch.setattr(w.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
     assert b.job_state(job) == "printing" and job.seen_spool
+    assert clock[0] <= w.RUN_SAMPLE_WINDOW + w.FAST_STEP   # bounded sampling
     job.proc = Proc(0)
     assert b.job_state(job) == "completed"
 
@@ -159,3 +164,108 @@ def test_redaction_covers_tracebacks():
         rec = logging.LogRecord("x", logging.ERROR, __file__, 1, "failed", None, sys.exc_info())
     out = fmt.format(rec)
     assert "SEKRET-TOKEN" not in out and "***" in out
+
+
+def test_foreign_job_after_exit_cannot_fake_success_and_is_not_cancelled(monkeypatch):
+    stranger = {"JobId": 77, "pDocument": "someone-else.docx", "Status": 0}
+    b, job = make(monkeypatch, [[stranger]])
+    clock = [0.0]
+    monkeypatch.setattr(w.time, "time", lambda: clock[0])
+    monkeypatch.setattr(w.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    assert b.job_state(job) == "printing"
+    assert job.spool_ids == set() and not job.seen_spool
+    deleted = []
+    class FW:
+        JOB_CONTROL_DELETE = 5
+        @staticmethod
+        def OpenPrinter(n): return 1
+        @staticmethod
+        def ClosePrinter(h): pass
+        @staticmethod
+        def SetJob(h, jid, *a): deleted.append(jid)
+    monkeypatch.setattr(w, "win32print", FW)
+    b._enum_jobs = lambda p: [stranger]
+    b.cancel(job)
+    assert deleted == []
+    clock[0] += w.NO_JOB_GRACE + 1
+    job2 = w.WinJob("P", "t", Proc(0), set(), tag="pfh-j1")
+    b._enum_jobs = lambda p: [stranger]
+    job2.exited_at = clock[0] - w.NO_JOB_GRACE - 1
+    assert b.job_state(job2) == "failed" and job2.message == w.NO_SPOOL_MSG
+
+
+def test_untagged_new_job_adopted_only_while_running(monkeypatch):
+    j = {"JobId": 3, "pDocument": "weird name", "Status": 0}
+    b, job = make(monkeypatch, [[j]])
+    job.proc = Proc(None)
+    b._observe(job)
+    assert job.spool_ids == {3}
+
+
+def test_cancel_deletes_only_ours(monkeypatch):
+    ours = {"JobId": 5, "pDocument": "pfh-j1.pdf", "Status": 0}
+    other = {"JobId": 6, "pDocument": "other.pdf", "Status": 0}
+    b, job = make(monkeypatch, [[ours, other]])
+    job.proc = Proc(0)
+    deleted = []
+    class FW:
+        JOB_CONTROL_DELETE = 5
+        @staticmethod
+        def OpenPrinter(n): return 1
+        @staticmethod
+        def ClosePrinter(h): pass
+        @staticmethod
+        def SetJob(h, jid, *a): deleted.append(jid)
+    monkeypatch.setattr(w, "win32print", FW)
+    b.cancel(job)
+    assert deleted == [5]
+
+
+def test_job_vanishing_after_error_or_delete_fails(monkeypatch):
+    for st in (0x4, 0x100, 0x2, 0x40 | 0x4):
+        b, job = make(monkeypatch, [[{"JobId": 5, "pDocument": "pfh-j1.pdf", "Status": st}], []])
+        assert b.job_state(job) == "printing"
+        assert b.job_state(job) == "failed", st
+        assert job.message
+    # printed + deleting (normal teardown) is fine
+    b, job = make(monkeypatch, [[{"JobId": 5, "pDocument": "pfh-j1.pdf", "Status": 0x80 | 0x4}], []])
+    b.job_state(job)
+    assert b.job_state(job) == "completed"
+
+
+def test_paused_bit_message():
+    assert "tạm dừng" in w.WindowsBackend.job_problem(0x1)
+
+
+def test_supervised_win32_skips_stderr_handler(monkeypatch, tmp_path):
+    from pfh_agent import app
+    monkeypatch.setattr(app.sys, "platform", "win32")
+    monkeypatch.setenv("PFH_SUPERVISED", "1")
+    monkeypatch.setattr(app, "log_file_path", lambda: str(tmp_path / "agent.log"))
+    root = logging.getLogger()
+    before = list(root.handlers)
+    try:
+        app.setup_logging()
+        new = [h for h in root.handlers if h not in before]
+        assert new and all(not (type(h) is logging.StreamHandler) for h in new)
+        assert any(isinstance(h, app._SafeRotatingFileHandler) for h in new)
+    finally:
+        for h in list(root.handlers):
+            if h not in before:
+                root.removeHandler(h)
+                h.close()
+
+
+def test_rotation_failure_falls_back_once(monkeypatch, tmp_path):
+    from pfh_agent import app
+    h = app._SafeRotatingFileHandler(str(tmp_path / "agent.log"), maxBytes=50, backupCount=3, encoding="utf-8")
+    def deny(*a, **k):
+        raise PermissionError("held by old supervisor")
+    monkeypatch.setattr(os, "rename", deny)
+    monkeypatch.setattr(os, "replace", deny, raising=False)
+    lg = logging.Logger("t")
+    lg.addHandler(h)
+    for i in range(10):
+        lg.warning("line %d %s", i, "x" * 40)         # must not raise / print tracebacks
+    h.close()
+    assert (tmp_path / ("agent.%d.log" % os.getpid())).exists()

@@ -65,6 +65,38 @@ def log_file_path() -> str:
     return os.path.join(os.path.dirname(default_state_path()), "agent.log")
 
 
+try:
+    from logging.handlers import RotatingFileHandler as _RFH
+except Exception:  # pragma: no cover
+    _RFH = logging.FileHandler
+
+
+class _SafeRotatingFileHandler(_RFH):
+    """Windows: rename fails (PermissionError) while another process, e.g. an old 1.2.0 supervisor, holds
+    agent.log open as the child's stdout. Never spam tracebacks: fall back once to agent.<pid>.log, and
+    if that rotation fails too stop rotating."""
+    _fell_back = False
+
+    def doRollover(self) -> None:
+        try:
+            super().doRollover()
+            return
+        except OSError:
+            pass
+        if not self._fell_back:
+            self._fell_back = True
+            self.baseFilename = os.path.join(os.path.dirname(self.baseFilename), "agent.%d.log" % os.getpid())
+        else:
+            self.maxBytes = 0  # no more rotation attempts
+        try:
+            if self.stream:
+                self.stream.close()
+            self.stream = self._open()
+        except OSError:
+            self.stream = None
+            self.maxBytes = 0
+
+
 def setup_logging() -> _Redact:
     """stderr everywhere (journald on Linux). Windows additionally gets a rotating file
     %LOCALAPPDATA%\\pfh-agent\\agent.log (1 MB x 3): pythonw has no console to read."""
@@ -73,14 +105,15 @@ def setup_logging() -> _Redact:
     redact = _Redact()
     fmt = _RedactFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s", redact)
     handlers: list = []
-    if sys.stderr is not None:
+    # Supervised on Windows: stderr is agent-console.log (rotates only at supervisor start), keep it for crashes only
+    supervised = sys.platform == "win32" and bool(os.environ.get("PFH_SUPERVISED"))
+    if sys.stderr is not None and not supervised:
         handlers.append(logging.StreamHandler(sys.stderr))
     if sys.platform == "win32":
         try:
-            from logging.handlers import RotatingFileHandler
             path = log_file_path()
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            handlers.append(RotatingFileHandler(path, maxBytes=1024 * 1024, backupCount=3, encoding="utf-8"))
+            handlers.append(_SafeRotatingFileHandler(path, maxBytes=1024 * 1024, backupCount=3, encoding="utf-8"))
         except OSError as e:
             if sys.stderr is not None:
                 sys.stderr.write("pfh-agent: cannot open log file: %s\n" % e)

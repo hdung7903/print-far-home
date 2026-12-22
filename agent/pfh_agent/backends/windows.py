@@ -30,11 +30,14 @@ TRACK_TIMEOUT = 120.0
 # NO_JOB_GRACE seconds after exit before declaring failure.
 FAST_WINDOW = 3.0
 FAST_STEP = 0.2
+RUN_SAMPLE_WINDOW = 2.5   # per job_state call while Sumatra runs: sample every FAST_STEP, bounded
+JOB_PRINTED = 0x80
+JOB_FAILED_BITS = 0x2 | 0x4 | 0x100 | 0x20 | 0x40 | 0x200 | 0x400   # error/deleting/deleted/offline/paperout/blocked/user
 NO_JOB_GRACE = 20.0
 NO_SPOOL_MSG = ("SumatraPDF không gửi được trang nào vào hàng đợi in của Windows — kiểm tra driver máy in "
                 "(Chẩn đoán) hoặc in thử từ Windows")
 # JOB_STATUS_* bits (winspool.h) that mean the spooled job is stuck on a problem
-JOB_ERRORS = ((0x2, "lỗi"), (0x20, "máy in offline"), (0x40, "hết giấy"),
+JOB_ERRORS = ((0x1, "đang tạm dừng"), (0x2, "lỗi"), (0x4, "đang bị xóa"), (0x100, "đã bị xóa"), (0x20, "máy in offline"), (0x40, "hết giấy"),
               (0x200, "bị chặn ở máy in"), (0x400, "cần người dùng xử lý"))
 CAPS_TTL = 5 * 60.0
 # DeviceCapabilities ids
@@ -130,6 +133,7 @@ class WinJob:
         self.tag = tag                      # substring of the spool pDocument that identifies our job
         self.submitted_at = time.time()
         self.copy: Optional[str] = None     # temp pfh-<job_id>.pdf handed to Sumatra
+        self.last_status: Dict[int, int] = {}   # spool id -> last Status seen while it was queued
         self.seen_spool = False             # a spool job of ours was observed at least once
 
 
@@ -352,20 +356,25 @@ class WindowsBackend(Backend):
 
     def _observe(self, job: WinJob) -> List[Dict[str, Any]]:
         """Enumerate the spooler once and record which jobs are ours. Returns our jobs still queued.
-        Ours = new since submit (before_ids) or carrying our document tag. Resumed jobs (after an agent
-        restart) only trust the ids recorded before, never unknown ones."""
+        Ours = carries our document tag (always), or is a new untagged job while Sumatra is still
+        running. After Sumatra exits untagged new jobs are strangers and never adopted (they could
+        otherwise turn a swallowed job into a fake success, or get deleted by cancel()). Resumed jobs
+        (after an agent restart) only trust the ids recorded before."""
         jobs = self._enum_jobs(job.printer)
         if not job.resumed:
+            running = job.proc is not None and job.proc.poll() is None
             for j in jobs:
                 jid = j["JobId"]
-                if jid not in job.before_ids or (job.tag and job.tag in str(j.get("pDocument") or "")):
+                tagged = bool(job.tag) and job.tag in str(j.get("pDocument") or "")
+                if tagged or (running and jid not in job.before_ids):
                     if jid not in job.spool_ids:
-                        # Logged so real-hardware runs show whether Sumatra's spool name carries our tag
-                        # (needed before matching on the tag alone, which would ignore other users' jobs).
+                        # Logged so real-hardware runs show whether Sumatra's spool name carries our tag.
                         log.info("Spool job %s for %s: document=%r tag=%r", jid, job.title, j.get("pDocument"), job.tag)
                     job.spool_ids.add(jid)
-        if job.spool_ids & {j["JobId"] for j in jobs}:
+        cur = {j["JobId"]: j for j in jobs}
+        for jid in job.spool_ids & set(cur):
             job.seen_spool = True
+            job.last_status[jid] = int(cur[jid].get("Status") or 0)
         return [j for j in jobs if j["JobId"] in job.spool_ids]
 
     def job_state(self, job: WinJob) -> str:
@@ -384,7 +393,13 @@ class WindowsBackend(Backend):
             if time.time() - job.started > 300:
                 job.proc.kill()
                 return self._finish(job, "failed", "SumatraPDF treo quá lâu")
-            self._observe(job)  # catch short-lived spool jobs while Sumatra is still running
+            # Catch short-lived spool jobs while Sumatra runs: sample fast, bounded so the call stays short.
+            end = time.time() + RUN_SAMPLE_WINDOW
+            while True:
+                self._observe(job)
+                if time.time() >= end or job.proc.poll() is not None:
+                    break
+                time.sleep(FAST_STEP)
             return "printing"
         if rc != 0:
             err = ""
@@ -419,16 +434,23 @@ class WindowsBackend(Backend):
             log.warning("Job %s: SumatraPDF thoát mã 0 nhưng không thấy job nào trong spooler của %s",
                         job.title, job.printer)
             return self._finish(job, "failed", NO_SPOOL_MSG)
+        # Gone from the spooler. Success only if its last sighting does not say it was deleted / errored.
+        for jid in sorted(job.spool_ids):
+            st = job.last_status.get(jid, 0)
+            if st & JOB_FAILED_BITS and not st & JOB_PRINTED:
+                why = self.job_problem(st) or "job bị lỗi"
+                return self._finish(job, "failed", "Job biến mất khỏi hàng đợi in khi %s" % why.replace(
+                    "Hàng đợi in Windows: job ", "").replace(" — kiểm tra máy in", ""))
         return self._finish(job, "completed")
 
     def job_message(self, job: WinJob) -> str:
         return job.message
 
     def cancel(self, job: WinJob) -> None:
+        if not job.resumed:
+            self._observe(job)  # while Sumatra may still run: adopts tagged jobs (+ untagged new ones only if running)
         if job.proc is not None and job.proc.poll() is None:
             job.proc.kill()
-        if not job.resumed:
-            job.spool_ids |= (self._spool_ids(job.printer) - job.before_ids)
         if win32print is not None and job.spool_ids:
             try:
                 h = win32print.OpenPrinter(job.printer)

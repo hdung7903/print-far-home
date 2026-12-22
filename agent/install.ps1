@@ -2,6 +2,7 @@
 # Usage (PowerShell):  $env:PFH_SERVER="https://print.example.com"; $env:PFH_TOKEN="xxxx"; irm $env:PFH_SERVER/agent/install.ps1 | iex
 # PFH_TOKEN co the de trong: installer se chay "pfh-agent pair" (ghep noi bang ma) truoc khi bat task.
 $ErrorActionPreference = "Stop"
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $sumatraVersion = "3.6.1"
 $sumatraSha256_64 = "98b33a518d42986856d225064b0cd2d3643ecf78cbf84ab873d26cc51877a544"
 $sumatraSha256_32 = "670e694a5c91633d28ab0df689b4dbf92021183cfe82270ae552cb617a0a07ed"
@@ -107,16 +108,21 @@ function Install-SumatraPortable {
     $url = "https://www.sumatrapdfreader.org/dl/rel/$sumatraVersion/$name"
     $zip = Join-Path $env:TEMP "SumatraPDF-$sumatraVersion-$arch.zip"
     $tmp = Join-Path $env:TEMP ([Guid]::NewGuid().ToString())
-    Invoke-WebRequest $url -OutFile $zip -UseBasicParsing
-    $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-    if ($got -ne $expected) { Remove-Item $zip -ErrorAction SilentlyContinue; throw "SHA-256 SumatraPDF khong khop: $got" }
-    Expand-Archive -Path $zip -DestinationPath $tmp -Force
-    $exe = Get-ChildItem $tmp -Filter "SumatraPDF*.exe" -Recurse | Select-Object -First 1
-    if (-not $exe) { throw "Goi SumatraPDF khong co SumatraPDF.exe" }
-    $dest = Join-Path $env:LOCALAPPDATA "SumatraPDF"
-    New-Item -ItemType Directory -Path $dest -Force | Out-Null
-    Move-Item $exe.FullName (Join-Path $dest "SumatraPDF.exe") -Force
-    Remove-Item $zip,$tmp -Recurse -Force -ErrorAction SilentlyContinue
+    try {
+        Invoke-WebRequest $url -OutFile $zip -UseBasicParsing
+        $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+        if ($got -ne $expected) { Remove-Item $zip -ErrorAction SilentlyContinue; throw "SHA-256 SumatraPDF khong khop: $got" }
+        Expand-Archive -Path $zip -DestinationPath $tmp -Force
+        $exe = Get-ChildItem $tmp -Filter "SumatraPDF*.exe" -Recurse | Select-Object -First 1
+        if (-not $exe) { throw "Goi SumatraPDF khong co SumatraPDF.exe" }
+        $dest = Join-Path $env:LOCALAPPDATA "SumatraPDF"
+        New-Item -ItemType Directory -Path $dest -Force | Out-Null
+        Move-Item $exe.FullName (Join-Path $dest "SumatraPDF.exe") -Force
+    } catch {
+        throw ("Khong tai/giai nen duoc SumatraPDF: " + $_.Exception.Message + ". Hay tai SumatraPDF thu cong va chep SumatraPDF.exe vao %LOCALAPPDATA%\SumatraPDF, hoac dat PFH_SUMATRA=<duong dan SumatraPDF.exe> roi chay lai.")
+    } finally {
+        Remove-Item $zip,$tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 Refresh-Path
