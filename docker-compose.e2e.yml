@@ -1,0 +1,32 @@
+# Real-hub end-to-end harness (scripts/e2e-real.sh): the real hub image + a "print PC" container running the real agent
+# against a fake Brother printer (CUPS + brlaser, file backend) and a fake scanimage. Never used in production.
+name: pfh-e2e
+services:
+  hub:
+    build: .
+    image: pfh-e2e-hub
+    environment:
+      APP_PASSWORD: ${PFH_E2E_ADMIN_PASSWORD:-e2e-admin-password-1234}
+      ENABLE_LOCAL_AGENT: "false"
+      PUBLIC_URL: http://hub:8000       # what the install command points the print PC at
+      ALLOW_HTTP_INSTALL: "true"
+    ports:
+      - "127.0.0.1:18950:8000"   # print channel
+      - "127.0.0.1:18951:8001"   # admin channel (loopback only, like production)
+    volumes:
+      - hubdata:/data
+  agent:
+    build:
+      context: docker/e2e
+      dockerfile: agent.Dockerfile
+    hostname: e2e-print-pc
+    depends_on:
+      hub:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/agent-ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+volumes:
+  hubdata:
