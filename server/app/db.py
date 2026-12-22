@@ -57,6 +57,15 @@ CREATE TABLE IF NOT EXISTS scans (
 CREATE INDEX IF NOT EXISTS scans_owner ON scans(owner, created_at);
 CREATE TABLE IF NOT EXISTS telegram_printed (
   upload_id TEXT PRIMARY KEY, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS passkeys (
+  id TEXT PRIMARY KEY, credential_id TEXT NOT NULL UNIQUE, public_key BLOB NOT NULL,
+  sign_count INTEGER NOT NULL DEFAULT 0, identity TEXT NOT NULL, owner TEXT NOT NULL,
+  share_epoch INTEGER NOT NULL DEFAULT 0, label TEXT NOT NULL DEFAULT '', user_handle TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL, last_used_at REAL);
+CREATE INDEX IF NOT EXISTS passkeys_identity ON passkeys(identity);
+CREATE TABLE IF NOT EXISTS passkey_challenges (
+  challenge TEXT PRIMARY KEY, kind TEXT NOT NULL, bind TEXT NOT NULL DEFAULT '', user_handle TEXT NOT NULL DEFAULT '',
+  expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS printer_pause (
   agent_id TEXT NOT NULL, printer_id TEXT NOT NULL, paused_at REAL NOT NULL, PRIMARY KEY(agent_id, printer_id));
 """

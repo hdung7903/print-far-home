@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 
-from . import agent_ws, audit, auth, channel, config, convert, db, hub, local_agent, monitor, pairing, pdfwork, routes, routes_push, routes_queue, routes_scan, routes_v6, scans, telegram_bot, uploads as uploads_mod
+from . import agent_ws, audit, auth, channel, config, convert, db, hub, local_agent, monitor, pairing, pdfwork, routes, routes_passkeys, routes_push, routes_queue, routes_scan, routes_v6, scans, telegram_bot, uploads as uploads_mod
 from .upload_guard import UploadGuard
 
 log = logging.getLogger("pfh")
@@ -118,6 +118,7 @@ app.include_router(routes.router)
 app.include_router(routes_v6.router)
 app.include_router(routes_queue.router)
 app.include_router(routes_push.router)
+app.include_router(routes_passkeys.router)
 app.include_router(routes_scan.router)
 
 

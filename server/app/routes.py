@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import agent_ws, audit, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, jobqueue, linkimport, monitor, notify, officeprep, pairing, pdfprep, pdfwork, people, policy, printerstatus, uploads, webpush
+from . import agent_ws, audit, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, jobqueue, linkimport, monitor, notify, officeprep, pairing, pdfprep, pdfwork, passkeys, people, policy, printerstatus, uploads, webpush
 
 log = logging.getLogger("pfh.routes")
 router = APIRouter()
@@ -50,8 +50,11 @@ def _set_cookie(request: Request, response: Response, name: str, value: str, max
 def whoami(request: Request):
     ch = channel.channel_of(request.scope)
     p = auth.current(request)
-    return {"channel": ch, "authenticated": p is not None, "role": p["role"] if p else None,
-            "share_enabled": auth.share_enabled()}
+    out = {"channel": ch, "authenticated": p is not None, "role": p["role"] if p else None,
+           "share_enabled": auth.share_enabled()}
+    if ch == "print":  # passkeys exist on the public print site only
+        out.update(passkeys=passkeys.available(), passkey_rp_id=passkeys.rp_id())
+    return out
 
 
 @router.post("/api/login")
@@ -1192,6 +1195,7 @@ def patch_person(pid: str, body: PersonPatch):
         db.x("UPDATE people SET disabled=? WHERE id=?", (int(body.disabled), pid))
         if body.disabled:
             db.x("DELETE FROM push_subs WHERE owner=?", (people.owner_of(pid),))
+            db.x("DELETE FROM passkeys WHERE identity=?", (people.owner_of(pid),))
     if "daily_page_limit" in sent:
         db.x("UPDATE people SET daily_page_limit=? WHERE id=?", (body.daily_page_limit, pid))
     audit.log("admin", "person_update", pid, ", ".join(sorted(k for k in sent if k in ("name", "disabled", "daily_page_limit"))))

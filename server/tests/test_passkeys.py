@@ -1,0 +1,323 @@
+"""Passkeys: real WebAuthn registration/assertion built with a software ES256 authenticator ("none" attestation)."""
+import base64
+import hashlib
+import json
+import os
+import struct
+import time
+
+import cbor2
+import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from .test_flow import TestClient, admin_app  # noqa: F401  (sets env first)
+from .test_v3 import ADMIN_PW, SHARE_PW
+
+ORIGIN = "https://print.example.com"
+RP = "print.example.com"
+
+
+def b64(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def unb64(s: str) -> bytes:
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+class Authenticator:
+    def __init__(self, uv=True):
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        self.cid = os.urandom(32)
+        self.count = 0
+        self.flags = 0x01 | (0x04 if uv else 0)  # UP | UV
+
+    def _client(self, typ, challenge, origin=ORIGIN):
+        return json.dumps({"type": typ, "challenge": challenge, "origin": origin, "crossOrigin": False}).encode()
+
+    def create(self, options, origin=ORIGIN):
+        nums = self.key.public_key().public_numbers()
+        cose = cbor2.dumps({1: 2, 3: -7, -1: 1, -2: nums.x.to_bytes(32, "big"), -3: nums.y.to_bytes(32, "big")})
+        auth = (hashlib.sha256(RP.encode()).digest() + bytes([self.flags | 0x40]) + struct.pack(">I", self.count)
+                + b"\0" * 16 + struct.pack(">H", len(self.cid)) + self.cid + cose)
+        cd = self._client("webauthn.create", options["challenge"], origin)
+        att = cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": auth})
+        return {"id": b64(self.cid), "rawId": b64(self.cid), "type": "public-key",
+                "response": {"clientDataJSON": b64(cd), "attestationObject": b64(att)}, "clientExtensionResults": {}}
+
+    def get(self, options, count=None, origin=ORIGIN):
+        self.count = self.count + 1 if count is None else count
+        auth = hashlib.sha256(RP.encode()).digest() + bytes([self.flags]) + struct.pack(">I", self.count)
+        cd = self._client("webauthn.get", options["challenge"], origin)
+        sig = self.key.sign(auth + hashlib.sha256(cd).digest(), ec.ECDSA(hashes.SHA256()))
+        return {"id": b64(self.cid), "rawId": b64(self.cid), "type": "public-key",
+                "response": {"clientDataJSON": b64(cd), "authenticatorData": b64(auth), "signature": b64(sig),
+                             "userHandle": b64(b"x")}, "clientExtensionResults": {}}
+
+
+@pytest.fixture(autouse=True)
+def clean(monkeypatch):
+    from app import auth, config, db
+    monkeypatch.setattr(config, "COOKIE_SECURE", False)
+    monkeypatch.setattr(config, "ADMIN_NETWORKS", "tailscale")
+    auth.reset_limiter()
+    monkeypatch.setattr(auth, "MAX_HOLD", 0.0)
+    if db._conn is None:
+        db.init()
+    db.x("DELETE FROM passkeys")
+    db.x("DELETE FROM passkey_challenges")
+    db.x("DELETE FROM people")
+    auth.set_share(SHARE_PW)
+    yield
+    db.del_setting(auth.SHARE_KEY)
+    db.x("DELETE FROM sessions")
+    db.x("DELETE FROM passkeys")
+    auth.reset_limiter()
+
+
+def pub(ip="8.8.4.4"):
+    from app.main import public_app
+    return TestClient(public_app, base_url="http://192.168.1.2", client=(ip, 5), headers={"user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) Version/18 Safari/605.1"})
+
+
+def guest():
+    c = pub()
+    assert c.post("/api/login", json={"password": SHARE_PW}).status_code == 200
+    return c
+
+
+def person_client():
+    from app import people
+    pid = people.create("Lan")["id"]
+    _inv, tok = people.create_invite("Lan", pid, 5, 24)
+    c = pub()
+    assert c.post("/api/invites/redeem", json={"token": tok}).status_code == 200
+    return c, pid
+
+
+def register(c, a=None):
+    a = a or Authenticator()
+    o = c.post("/api/passkeys/register/options").json()
+    r = c.post("/api/passkeys/register/verify", json={"credential": a.create(o)})
+    return a, r
+
+
+def passkey_login(a, ip="8.8.4.4", **kw):
+    c = pub(ip)
+    o = c.post("/api/passkeys/login/options").json()
+    return c, c.post("/api/passkeys/login/verify", json={"credential": a.get(o, **kw)})
+
+
+def test_availability_and_whoami(monkeypatch):
+    from app import config, passkeys
+    c = pub()
+    w = c.get("/api/whoami").json()
+    assert w["passkeys"] is True and w["passkey_rp_id"] == RP
+    for url, ok in (("", False), ("http://print.example.com", False), ("http://localhost:8090", True),
+                    ("https://1.2.3.4", False), ("https://print.example.com", True)):
+        monkeypatch.setattr(config, "PUBLIC_URL", url)
+        assert passkeys.available() is ok
+    monkeypatch.setattr(config, "PUBLIC_URL", "")
+    assert c.get("/api/whoami").json()["passkeys"] is False
+    assert c.post("/api/passkeys/login/options").status_code == 404
+
+
+def test_options_shape_and_requires_session():
+    c = guest()
+    o = c.post("/api/passkeys/register/options").json()
+    sel = o["authenticatorSelection"]
+    assert sel["residentKey"] == "required" and sel["userVerification"] == "required"
+    assert o["rp"]["id"] == RP and len(unb64(o["challenge"])) == 32
+    assert pub().post("/api/passkeys/register/options").status_code == 401
+    lo = pub().post("/api/passkeys/login/options").json()
+    assert lo["userVerification"] == "required" and not lo.get("allowCredentials")
+
+
+def test_register_login_guest_and_listing():
+    c = guest()
+    a, r = register(c)
+    assert r.status_code == 200 and r.json()["passkey"]["label"] == "iPhone · Safari"
+    assert len(c.get("/api/passkeys").json()) == 1
+    c2, r2 = passkey_login(a)
+    assert r2.status_code == 200
+    assert c2.get("/api/me").status_code == 200
+    # guests keep their owner bucket and see only their own passkeys
+    assert c2.get("/api/passkeys").json()[0]["id"] == r.json()["passkey"]["id"]
+    other = guest()
+    assert other.get("/api/passkeys").json() == []
+    kid = r.json()["passkey"]["id"]
+    assert other.delete(f"/api/passkeys/{kid}").status_code == 404
+    assert c2.patch(f"/api/passkeys/{kid}", json={"label": "  iPhone\nmới "}).status_code == 200
+    assert c2.get("/api/passkeys").json()[0]["label"] == "iPhone mới"
+    assert c2.delete(f"/api/passkeys/{kid}").status_code == 200
+    assert passkey_login(a)[1].status_code == 401
+
+
+def test_register_person_login_as_person():
+    c, pid = person_client()
+    a, r = register(c)
+    assert r.status_code == 200 and r.json()["passkey"]["identity"] == f"p:{pid}"
+    c2, r2 = passkey_login(a)
+    assert r2.status_code == 200
+    assert c2.get("/api/me").json()["person"]["id"] == pid
+    c3 = pub()  # another device of the same person sees the whole list
+    o = c3.post("/api/passkeys/login/options").json()
+    assert c3.post("/api/passkeys/login/verify", json={"credential": Authenticator().get(o)}).status_code == 401
+
+
+def test_challenge_single_use_expiry_and_binding():
+    from app import db
+    c = guest()
+    a = Authenticator()
+    o = c.post("/api/passkeys/register/options").json()
+    cred = a.create(o)
+    assert c.post("/api/passkeys/register/verify", json={"credential": cred}).status_code == 200
+    assert c.post("/api/passkeys/register/verify", json={"credential": cred}).status_code == 400  # replay
+    # expired
+    o = c.post("/api/passkeys/register/options").json()
+    db.x("UPDATE passkey_challenges SET expires=?", (time.time() - 1,))
+    assert c.post("/api/passkeys/register/verify", json={"credential": Authenticator().create(o)}).status_code == 400
+    # bound to the session that asked
+    o = c.post("/api/passkeys/register/options").json()
+    d = guest()
+    assert d.post("/api/passkeys/register/verify", json={"credential": Authenticator().create(o)}).status_code == 400
+    # login challenge reuse
+    lc = pub()
+    lo = lc.post("/api/passkeys/login/options").json()
+    ok = lc.post("/api/passkeys/login/verify", json={"credential": a.get(lo)})
+    assert ok.status_code == 200
+    assert lc.post("/api/passkeys/login/verify", json={"credential": a.get(lo)}).status_code == 401
+    lo = lc.post("/api/passkeys/login/options").json()
+    db.x("UPDATE passkey_challenges SET expires=?", (time.time() - 1,))
+    assert lc.post("/api/passkeys/login/verify", json={"credential": a.get(lo)}).status_code == 401
+
+
+def test_wrong_origin_and_unknown_credential_same_message():
+    c = guest()
+    o = c.post("/api/passkeys/register/options").json()
+    assert c.post("/api/passkeys/register/verify", json={"credential": Authenticator().create(o, origin="https://evil.example")}).status_code == 400
+    a, _ = register(c)
+    p = pub()
+    o = p.post("/api/passkeys/login/options").json()
+    bad = p.post("/api/passkeys/login/verify", json={"credential": a.get(o, origin="https://evil.example")})
+    o = p.post("/api/passkeys/login/options").json()
+    unknown = p.post("/api/passkeys/login/verify", json={"credential": Authenticator().get(o)})
+    assert bad.status_code == unknown.status_code == 401 and bad.json() == unknown.json()
+
+
+def test_sign_count_regression_rejected():
+    c = guest()
+    a, _ = register(c)
+    assert passkey_login(a, count=10)[1].status_code == 200
+    assert passkey_login(a, count=10)[1].status_code == 401   # replayed counter
+    assert passkey_login(a, count=5)[1].status_code == 401    # went backwards
+    assert passkey_login(a, count=11)[1].status_code == 200
+
+
+def test_requires_user_verification():
+    c = guest()
+    o = c.post("/api/passkeys/register/options").json()
+    assert c.post("/api/passkeys/register/verify", json={"credential": Authenticator(uv=False).create(o)}).status_code == 400
+
+
+def test_share_change_and_clear_kill_guest_passkeys(monkeypatch):
+    from app import auth, db
+    c = guest()
+    a, _ = register(c)
+    assert passkey_login(a)[1].status_code == 200
+    # even if rows survived, a stale epoch must not log in
+    ep = auth.share_epoch()
+    db.set_setting(auth.EPOCH_KEY, str(ep + 1))
+    assert passkey_login(a)[1].status_code == 401
+    db.set_setting(auth.EPOCH_KEY, str(ep))
+    assert passkey_login(a)[1].status_code == 200
+    auth.set_share("another-share-pass")
+    assert db.q1("SELECT COUNT(*) AS n FROM passkeys")["n"] == 0
+    assert passkey_login(a)[1].status_code == 401
+    c = pub()
+    assert c.post("/api/login", json={"password": "another-share-pass"}).status_code == 200
+    a, _ = register(c)
+    auth.clear_share()
+    assert passkey_login(a)[1].status_code == 401
+
+
+def test_person_delete_disable_revoke_kill_passkeys():
+    from app import db, people
+    for how in ("delete", "disable", "revoke"):
+        c, pid = person_client()
+        a, r = register(c)
+        assert passkey_login(a)[1].status_code == 200
+        with TestClient(admin_app, base_url="https://testserver", client=("100.100.2.2", 5)) as ad:
+            assert ad.post("/api/login", json={"password": ADMIN_PW}).status_code == 200
+            if how == "delete":
+                assert ad.delete(f"/api/people/{pid}").status_code == 200
+            elif how == "disable":
+                assert ad.patch(f"/api/people/{pid}", json={"disabled": True}).status_code == 200
+            else:
+                assert ad.post(f"/api/people/{pid}/sessions/revoke").status_code == 200
+        assert db.q1("SELECT COUNT(*) AS n FROM passkeys")["n"] == 0
+        assert passkey_login(a)[1].status_code == 401
+        people.delete(pid)
+
+
+def test_disabled_person_cannot_login_even_with_row():
+    from app import db
+    c, pid = person_client()
+    a, _ = register(c)
+    db.x("UPDATE people SET disabled=1 WHERE id=?", (pid,))
+    assert passkey_login(a)[1].status_code == 401
+
+
+def test_limit_per_identity():
+    from app import passkeys
+    c, _ = person_client()
+    for _ in range(passkeys.MAX_PER_IDENTITY):
+        assert register(c)[1].status_code == 200
+    assert c.post("/api/passkeys/register/options").status_code == 409
+
+
+def test_admin_channel_has_no_passkeys_and_admin_manages():
+    c, pid = person_client()
+    a, r = register(c)
+    g = guest()
+    register(g)
+    with TestClient(admin_app, base_url="https://testserver", client=("100.100.2.2", 5)) as ad:
+        assert ad.post("/api/passkeys/login/options").status_code == 404
+        assert "passkeys" not in ad.get("/api/whoami").json()
+        assert ad.post("/api/login", json={"password": ADMIN_PW}).status_code == 200
+        assert ad.post("/api/passkeys/register/options").status_code == 404
+        assert ad.get("/api/passkeys").status_code == 404
+        lst = ad.get(f"/api/people/{pid}/passkeys").json()
+        assert len(lst) == 1 and "public_key" not in lst[0]
+        gl = ad.get("/api/settings/passkeys").json()
+        assert len(gl["guests"]) == 1
+        assert ad.delete(f"/api/settings/passkeys/{lst[0]['id']}").status_code == 404  # wrong identity
+        assert ad.delete(f"/api/settings/passkeys/{gl['guests'][0]['id']}").status_code == 200
+        assert ad.delete(f"/api/people/{pid}/passkeys/{lst[0]['id']}").status_code == 200
+    assert passkey_login(a)[1].status_code == 401
+
+
+def test_print_channel_hides_admin_passkey_endpoints_and_csrf():
+    c = guest()
+    assert c.get("/api/settings/passkeys").status_code == 404
+    assert c.get("/api/people/x/passkeys").status_code == 404
+    r = c.post("/api/passkeys/register/options", headers={"Origin": "https://evil.example"})
+    assert r.status_code == 403
+    r = pub().post("/api/passkeys/login/options", headers={"Sec-Fetch-Site": "cross-site"})
+    assert r.status_code == 403
+
+
+def test_login_failures_rate_limited_and_audited(monkeypatch):
+    from app import auth, audit, config
+    monkeypatch.setattr(config, "LOGIN_MAX_FAILURES", 3)
+    a = Authenticator()
+    for _ in range(3):
+        assert passkey_login(a)[1].status_code == 401
+    p = pub()
+    assert p.post("/api/passkeys/login/options").status_code == 429
+    assert any(x["action"] == "passkey_login_fail" for x in audit.listing(20))
+    auth.reset_limiter()
+    a2, _ = register(guest())
+    assert passkey_login(a2)[1].status_code == 200
+    assert any(x["action"] == "passkey_login" for x in audit.listing(20))

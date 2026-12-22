@@ -154,6 +154,17 @@ export type WhoAmI = {
   authenticated: boolean;
   role: Role | null;
   share_enabled: boolean;
+  passkeys?: boolean;        // print channel only: the hub can do WebAuthn (PUBLIC_URL is https)
+  passkey_rp_id?: string | null;
+};
+
+export type PasskeyInfo = { id: string; label: string; created_at: number; last_used_at: number | null; identity: string };
+/** WebAuthn options as JSON from the server (binary fields are base64url strings). */
+export type WebAuthnOptions = {
+  challenge: string; user?: { id: string; name: string; displayName: string };
+  excludeCredentials?: { id: string; type: "public-key"; transports?: string[] }[];
+  allowCredentials?: { id: string; type: "public-key"; transports?: string[] }[];
+  [k: string]: unknown;
 };
 
 export type Settings = {

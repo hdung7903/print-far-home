@@ -1,7 +1,10 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Fingerprint } from "lucide-react";
 import { api } from "../api";
 import Wordmark from "../components/Wordmark";
 import { Spinner } from "../components/ui";
+import { conditionalAvailable, loginWithPasskey, passkeyErrorText, passkeysUsable } from "../passkey";
+import type { WhoAmI } from "../types";
 
 function InviteInvalid() {
   return (
@@ -26,10 +29,41 @@ export function ShareDisabled({ inviteInvalid = false }: { inviteInvalid?: boole
   );
 }
 
-export default function Login({ onDone, admin = false, inviteInvalid = false }: { onDone: () => void; admin?: boolean; inviteInvalid?: boolean }) {
+export default function Login({ onDone, admin = false, inviteInvalid = false, who }: { onDone: () => void; admin?: boolean; inviteInvalid?: boolean; who?: WhoAmI }) {
   const [pw, setPw] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pkBusy, setPkBusy] = useState(false);
+  const usable = !admin && passkeysUsable(who);
+  const ctl = useRef<AbortController | null>(null);
+
+  // Autofill UI ("autocomplete=username webauthn"): pending until the person picks a passkey from the keyboard bar.
+  useEffect(() => {
+    if (!usable) return;
+    const ac = new AbortController();
+    ctl.current = ac;
+    conditionalAvailable().then((ok) => {
+      if (!ok || ac.signal.aborted) return;
+      loginWithPasskey({ conditional: true, signal: ac.signal }).then(onDone).catch(() => { /* aborted or cancelled */ });
+    });
+    return () => ac.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [usable]);
+
+  const passkey = async () => {
+    ctl.current?.abort(); // a pending conditional request would block the modal one
+    setPkBusy(true);
+    setErr("");
+    try {
+      await loginWithPasskey();
+      onDone();
+    } catch (e2) {
+      const m = passkeyErrorText(e2);
+      setErr(m);
+    } finally {
+      setPkBusy(false);
+    }
+  };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,11 +91,19 @@ export default function Login({ onDone, admin = false, inviteInvalid = false }: 
               {admin ? "Nhập APP_PASSWORD trong file .env của máy chủ." : "Có link mời? Mở link đó là vào được. Nếu không, nhập mật khẩu do chủ máy cung cấp."}
             </p>
           </div>
+          {usable && (
+            <>
+              <button type="button" className="btn-primary w-full !min-h-[52px] !text-base" onClick={passkey} disabled={pkBusy || busy}>
+                {pkBusy ? <Spinner /> : <Fingerprint className="h-5 w-5" aria-hidden strokeWidth={1.75} />} Đăng nhập bằng passkey (Face ID / vân tay)
+              </button>
+              <p className="text-center text-xs text-muted">hoặc dùng mật khẩu</p>
+            </>
+          )}
           <div>
             <label htmlFor="pw" className="label">{admin ? "Mật khẩu quản trị" : "Mật khẩu"}</label>
             <input
-              id="pw" type="password" autoFocus autoComplete={admin ? "current-password" : "off"}
-              className="input" value={pw} onChange={(e) => setPw(e.target.value)}
+              id="pw" type="password" autoFocus={!usable} autoComplete={admin ? "current-password" : usable ? "username webauthn" : "off"}
+              className="input !text-base" value={pw} onChange={(e) => setPw(e.target.value)}
               aria-invalid={!!err} aria-describedby={err ? "pw-err" : undefined}
             />
             {err && <p id="pw-err" role="alert" className="mt-1 text-sm text-err">{err}</p>}
