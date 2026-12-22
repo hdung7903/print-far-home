@@ -24,3 +24,14 @@ def _telegram_no_network(monkeypatch):
     telegram_bot._me.clear()
     telegram_bot._codes.clear()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _webpush_no_network(monkeypatch, tmp_path):
+    """Web Push must never reach a real push service from tests; test_v7 installs its own recorder."""
+    from app import webpush
+    monkeypatch.setattr(webpush, "_post", lambda endpoint, headers, body: 201)
+    monkeypatch.setattr(webpush, "_submit", lambda fn, *a: fn(*a))  # synchronous: deterministic
+    webpush.reset_key()
+    yield
+    webpush.reset_key()

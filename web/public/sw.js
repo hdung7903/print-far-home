@@ -1,4 +1,4 @@
-/* Print Far Home service worker: handles ONLY POST /share-target (Android share sheet).
+/* Print Far Home service worker: handles POST /share-target (Android share sheet) and Web Push (push, notificationclick).
    Stores the shared payload in IndexedDB and redirects to the print page, which consumes it.
    No caching, no other fetch handling. */
 const DB = "pfh-share";
@@ -50,6 +50,42 @@ async function handleShare(request) {
   }
   return Response.redirect("/#/print?shared=1", 303);
 }
+
+// ---- Web Push (docs/CONTRACT-v7.md): payload is {title, body, url, tag}; only same-origin paths are opened.
+self.addEventListener("push", (event) => {
+  let d = {};
+  try {
+    d = event.data ? event.data.json() : {};
+  } catch (_) {
+    /* show the generic notification */
+  }
+  const title = typeof d.title === "string" && d.title ? d.title : "Print Far Home";
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body: typeof d.body === "string" ? d.body : "",
+      icon: "/icons/icon-192.png",
+      badge: "/icons/icon-192.png",
+      tag: typeof d.tag === "string" && d.tag ? d.tag : undefined,
+      data: { url: typeof d.url === "string" && d.url.startsWith("/") && !d.url.startsWith("//") ? d.url : "/#/print" },
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = new URL(event.notification.data && event.notification.data.url ? event.notification.data.url : "/#/print", self.location.origin).href;
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
+      for (const c of list) {
+        if (new URL(c.url).origin === self.location.origin && "focus" in c) {
+          if ("navigate" in c) return c.navigate(target).then((w) => (w || c).focus()).catch(() => c.focus());
+          return c.focus();
+        }
+      }
+      return self.clients.openWindow(target);
+    }),
+  );
+});
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);

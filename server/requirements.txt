@@ -5,3 +5,4 @@ pillow>=10.0
 pypdf>=6.0
 pypdfium2>=4.30
 httpx>=0.27,<0.30  # linkimport swaps the private AsyncHTTPTransport._pool; re-verify SSRF tests before bumping
+cryptography>=42,<48

@@ -8,7 +8,7 @@ import uuid
 
 from fastapi import WebSocket
 
-from . import db, notify, pdfprep
+from . import db, notify, pdfprep, webpush
 
 log = logging.getLogger("pfh.hub")
 
@@ -116,6 +116,8 @@ def set_status(job_id: str, status: str, message: str = "", expected_updated_at:
         remove_file(job_id)
     if n > 0 and status == "failed":
         _notify_failed(job_id, message)
+    if n > 0 and status in ("completed", "failed", "queued"):
+        webpush.job_event(job_id, {"queued": "approved"}.get(status, status))  # "queued" is only reachable from pending_approval
     return n > 0
 
 
@@ -132,6 +134,7 @@ def reject(job_id: str, reason: str = "") -> bool:
              ("Bị từ chối" + (f": {reason}" if reason else ""), reason, time.time(), job_id, db.PENDING))
     if n:
         remove_file(job_id)
+        webpush.job_event(job_id, "rejected", reason[:80])
     return n > 0
 
 

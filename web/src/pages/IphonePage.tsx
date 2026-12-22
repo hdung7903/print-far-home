@@ -6,6 +6,7 @@ import { api } from "../api";
 import { PageTitle, Seg, Spinner } from "../components/ui";
 import { cn, copyText, detectPlatform, isStandalone, relTime } from "../util";
 import TelegramConnect from "../components/TelegramConnect";
+import PushToggle from "../components/PushToggle";
 import type { CreatedToken, Me } from "../types";
 
 function Step({ n, title, children, done }: { n: number; title: string; children: React.ReactNode; done?: boolean }) {
@@ -130,6 +131,7 @@ export default function IphonePage({ me }: { me: Me }) {
         <Seg label="Thiết bị" value={tab} onChange={setTab} options={[{ v: "ios", label: "iPhone" }, { v: "android", label: "Android" }]} />
       </div>
       {tab === "ios" ? <IosGuide me={me} /> : <AndroidGuide />}
+      <PushToggle what="khi in xong, in lỗi hoặc được duyệt" />
       <TelegramConnect me={me} />
     </div>
   );

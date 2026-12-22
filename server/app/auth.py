@@ -92,6 +92,7 @@ def revoke(token: str | None) -> None:
 def revoke_users(include_people: bool = False) -> int:
     """Delete guest (share-password) user sessions and personal tokens; named people only when include_people."""
     devicetokens.revoke_users(include_people)
+    db.x("DELETE FROM push_subs WHERE role='user'" + ("" if include_people else " AND owner NOT LIKE 'p:%'"))
     if include_people:
         return db.x("DELETE FROM sessions WHERE role='user'")
     return db.x("DELETE FROM sessions WHERE role='user' AND person_id IS NULL")
@@ -105,6 +106,8 @@ def purge_sessions() -> None:
     now = time.time()
     db.x("DELETE FROM sessions WHERE expires < ?", (now,))
     db.x("DELETE FROM sessions WHERE role='admin' AND pw_fp != ?", (_pw_fp(),))
+    db.x("DELETE FROM push_subs WHERE role='admin' AND pw_fp != ?", (_pw_fp(),))
+    db.x("DELETE FROM push_subs WHERE owner LIKE 'p:%' AND substr(owner,3) NOT IN (SELECT id FROM people WHERE disabled=0)")
     sfp = _share_fp()
     if sfp is None:
         revoke_users()
