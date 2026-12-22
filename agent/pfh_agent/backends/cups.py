@@ -674,7 +674,9 @@ class CupsBackend(Backend):
                 "id": name, "name": name, "model": normalize_model(model) or model or name,
                 "uri": uri, "state": p["state"], "message": msg, "is_brother": brother,
                 "connection": connection_of(uri), "is_default": name == default,
-                "capabilities": self.queue_options(name)[1]})
+                "capabilities": self.queue_options(name)[1],
+                **({"driver_generic": True, "driver_hint": notes[name]}
+                   if notes.get(name) == GENERIC_NOTE else {})})
         for key, pr in problems.items():
             result.append({"id": key, "name": pr["model"] or "Brother", "model": pr["model"],
                            "uri": pr["uri"], "state": "no_driver", "message": pr["message"],

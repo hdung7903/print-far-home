@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Stethoscope, Plus, Trash2, Monitor, Server, Apple, Terminal, AlertTriangle, Loader2, Download, Copy, Check, Info, Printer as PrinterIcon } from "lucide-react";
 import { api } from "../api";
-import type { Agent, CreateAgentResult, PairLookup, PairNetwork, PairingRequest, Report, Via } from "../types";
+import type { Agent, CreateAgentResult, Job, PairLookup, PairNetwork, PairingRequest, Report, Via } from "../types";
 import { Sheet } from "../components/ui";
 import DiagnosticsView from "../components/DiagnosticsView";
 import { CapsSummary } from "../components/CapsSummary";
@@ -17,6 +17,19 @@ function OsIcon({ os }: { os: string }) {
   if (os === "darwin") return <Apple className={c} aria-label="macOS" />;
   if (os === "linux") return <Terminal className={c} aria-label="Linux" />;
   return <Server className={c} aria-label="Máy chủ" />;
+}
+
+/** Outcome of the last "In thử" on a printer: red with the agent's message when it failed. */
+function TestResult({ job, pending }: { job?: Job; pending: boolean }) {
+  if (!job) return pending ? <p role="status" className="mt-2 text-sm text-muted">In thử: đang chờ kết quả…</p> : null;
+  if (job.status === "completed") return <p role="status" className="mt-2 text-sm text-ok">In thử: máy in đã nhận và in xong.</p>;
+  if (job.status === "failed") return <p role="alert" className="mt-2 text-sm text-err">In thử lỗi: {job.message || "không rõ lý do"}</p>;
+  if (job.status === "canceled") return <p className="mt-2 text-sm text-muted">In thử đã bị hủy.</p>;
+  return (
+    <p role="status" className={cn("mt-2 text-sm", job.message ? "text-warn" : "text-muted")}>
+      In thử: đang xử lý{job.message ? ` — ${job.message}` : "…"}
+    </p>
+  );
 }
 
 export default function DevicesPage() {
@@ -55,11 +68,19 @@ export default function DevicesPage() {
     onSuccess: (r, id) => setReports((p) => ({ ...p, [id]: r })),
     onError: (e: Error) => toast.error(e.message),
   });
+  // Last test print per printer: the job is polled so the real outcome (not just "sent") is shown.
+  const [testJobs, setTestJobs] = useState<Record<string, string>>({});
   const test = useMutation({
     mutationFn: (v: { a: string; p: string }) => api.testPrint(v.a, v.p),
-    onSuccess: () => { toast.success("Đã gửi trang in thử"); qc.invalidateQueries({ queryKey: ["jobs"] }); },
+    onSuccess: (r, v) => {
+      toast.success("Đã gửi trang in thử, đang chờ kết quả từ máy in");
+      setTestJobs((m) => ({ ...m, [`${v.a}/${v.p}`]: r.job.id }));
+      qc.invalidateQueries({ queryKey: ["jobs"] });
+    },
     onError: (e: Error) => toast.error(e.message),
   });
+  const watching = Object.keys(testJobs).length > 0;
+  const jobs = useQuery({ queryKey: ["jobs"], queryFn: () => api.jobs(50), enabled: watching, refetchInterval: watching ? 3000 : false });
 
   return (
     <div className="space-y-4">
@@ -141,6 +162,7 @@ export default function DevicesPage() {
                     <ConnIcon c={p.connection} className="h-4 w-4 text-muted" />
                     <span className="font-medium">{p.name}</span>
                     <PrinterBadge printer={p} />
+                    {p.driver_generic && <span className="badge tone-warn">Driver chung</span>}
                     <span className="flex-1" />
                     <button
                       className="btn-ghost btn-sm"
@@ -159,6 +181,13 @@ export default function DevicesPage() {
                       <span>Đã phát hiện máy Brother nhưng chưa có driver{p.message && <> — {p.message}</>}</span>
                     </p>
                   )}
+                  {p.driver_generic && (
+                    <p className="mt-2 flex items-start gap-2 text-sm text-warn">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                      <span>{p.driver_hint || "Đang dùng driver chung: in được cơ bản nhưng có thể thiếu tính năng hoặc in sai. Cài driver chính hãng từ support.brother.com, agent tự nhận lại."}</span>
+                    </p>
+                  )}
+                  <TestResult job={jobs.data?.find((j) => j.id === testJobs[`${a.id}/${p.id}`])} pending={!!testJobs[`${a.id}/${p.id}`] && !jobs.data} />
                   {p.state !== "no_driver" && p.message && <p className="mt-1 text-xs text-muted">{p.message}</p>}
                 </li>
               ))}

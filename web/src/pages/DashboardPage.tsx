@@ -43,6 +43,9 @@ function PrinterRows({ d }: { d: Dashboard }) {
               <div className="truncate font-medium">{p.name}</div>
               <div className="truncate text-xs text-muted">{p.agent_name}</div>
             </div>
+            {p.driver_generic && (
+              <span className="badge tone-warn shrink-0" title={p.driver_hint}>Driver chung</span>
+            )}
             <span className={cn("flex shrink-0 items-center gap-1.5 text-sm", TONE_TEXT[st.tone])}>
               <span className={cn("h-2 w-2 rounded-full", TONE_DOT[st.tone])} aria-hidden />
               {st.label}

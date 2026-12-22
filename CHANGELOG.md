@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- **Agent 1.2.1, Windows không còn báo "thành công" giả**: SumatraPDF thoát mã 0 nhưng spooler không bao giờ thấy job thì in thử/in thường báo **lỗi** ("SumatraPDF không gửi được trang nào vào hàng đợi in của Windows - kiểm tra driver máy in"), thay vì "hoàn tất" sau 5 giây. Agent lấy mẫu spooler dày hơn ngay sau khi Sumatra thoát (job rất ngắn vẫn được thấy); job kẹt trong spooler vì lỗi / offline / hết giấy / cần xử lý hiện lý do ở trạng thái job.
+- **Log agent Windows**: `%LOCALAPPDATA%\pfh-agent\agent.log` (xoay vòng 1 MB x 3, không ghi token), hiện đường dẫn trong Chẩn đoán.
+- **Cảnh báo "Driver chung" (admin)**: máy in dùng class/generic driver (vd. "Brother Laser Type1 Class Driver") hiện nhãn vàng ở trang Thiết bị và Tổng quan kèm hướng dẫn cài driver chính hãng. Người dùng thường không thấy. Trường mới tuỳ chọn `driver_generic`/`driver_hint` (xem `docs/CONTRACT-v9.md`).
+- **Kết quả "In thử"** hiện ngay ở trang Thiết bị (đang xử lý / xong / lỗi màu đỏ kèm thông báo) thay vì chỉ "đã gửi".
+
 ## v2.5.0
 - **Test đầu-cuối với hub thật** (`scripts/e2e-real.sh`, workflow `E2E real hub` chạy tay hoặc khi gắn nhãn `e2e-real`): image hub production, agent cài bằng `install.sh` thật và ghép nối bằng mã thật, máy in Brother giả (CUPS + brlaser, ghi ra file) và `scanimage` giả kiểu brother4; Playwright 18 kịch bản trên iPhone (WebKit), Android (Chromium) và admin.
 - **Sửa quét Brother (agent 1.2.0)**: chế độ quét có mặc định lồng ngoặc như `[24bit Color[Fast]]` (driver brother4) từng bị bỏ qua nên chỉ còn chế độ màu; nay đọc đúng xám / đen trắng.

@@ -10,6 +10,7 @@ from . import __version__
 from . import bootstrap
 from .selfupdate import RESTART_EXIT_CODE
 from .config import ConfigError, load_config
+from .state import default_state_path
 
 
 def make_backend(cfg):
@@ -28,21 +29,71 @@ def _start_health_timer() -> None:
     t.start()
 
 
+class _Redact(logging.Filter):
+    """Defence in depth: the token must never reach a log file even if some message includes it."""
+    def __init__(self) -> None:
+        super().__init__()
+        self.secrets: list = []
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if self.secrets:
+            try:
+                msg = record.getMessage()
+            except Exception:
+                return True
+            if any(sec in msg for sec in self.secrets):
+                for sec in self.secrets:
+                    msg = msg.replace(sec, "***")
+                record.msg, record.args = msg, None
+        return True
+
+
+def log_file_path() -> str:
+    return os.path.join(os.path.dirname(default_state_path()), "agent.log")
+
+
+def setup_logging() -> _Redact:
+    """stderr everywhere (journald on Linux). Windows additionally gets a rotating file
+    %LOCALAPPDATA%\\pfh-agent\\agent.log (1 MB x 3): pythonw has no console to read."""
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    redact = _Redact()
+    handlers: list = []
+    if sys.stderr is not None:
+        handlers.append(logging.StreamHandler(sys.stderr))
+    if sys.platform == "win32":
+        try:
+            from logging.handlers import RotatingFileHandler
+            path = log_file_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            handlers.append(RotatingFileHandler(path, maxBytes=1024 * 1024, backupCount=3, encoding="utf-8"))
+        except OSError as e:
+            if sys.stderr is not None:
+                sys.stderr.write("pfh-agent: cannot open log file: %s\n" % e)
+    for h in handlers:
+        h.setFormatter(fmt)
+        h.addFilter(redact)
+        root.addHandler(h)
+    for noisy in ("httpx", "httpcore", "websockets"):  # request URLs / headers
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    return redact
+
+
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "pair":
         from .pair import run_pair
         return run_pair(args[1:])
-    logging.basicConfig(
-        stream=sys.stderr, level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    redact = setup_logging()
     log = logging.getLogger("pfh_agent")
     try:
         cfg = load_config(argv)
     except ConfigError as e:
         log.error("Cấu hình lỗi / config error: %s", e)
         return 2
+    if getattr(cfg, "token", None):
+        redact.secrets.append(cfg.token)
     log.info("Print Far Home agent %s, server=%s", __version__, cfg.server)
     _start_health_timer()
     from .client import Agent

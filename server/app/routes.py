@@ -201,7 +201,10 @@ def _printers(row, role: str = "admin") -> list[dict]:
     for p in plist if isinstance(plist, list) else []:
         if not isinstance(p, dict):
             continue
-        out.append({"agent_id": row["id"], "agent_name": row["name"], "online": online,
+        # CONTRACT-v9: generic-driver warning is for the admin who can fix it, never shown to users
+        drv = ({"driver_generic": True, "driver_hint": str(p.get("driver_hint", ""))[:300]}
+               if role == "admin" and p.get("driver_generic") is True else {})
+        out.append({**drv, "agent_id": row["id"], "agent_name": row["name"], "online": online,
                     "id": str(p.get("id", "")), "name": p.get("name", ""), "model": p.get("model", ""),
                     "uri": p.get("uri", "") if role == "admin" else "", "state": p.get("state", "unknown"),
                     "message": p.get("message", ""), "is_brother": bool(p.get("is_brother", False)),

@@ -95,9 +95,11 @@ def dashboard(now: float | None = None, month: str | None = None) -> dict:
     for a in db.q("SELECT * FROM agents ORDER BY created_at"):
         online = hub.is_online(a["id"])
         for p in _plist(a["printers_json"]):
+            drv = ({"driver_generic": True, "driver_hint": str(p.get("driver_hint", ""))[:300]}
+                   if p.get("driver_generic") is True else {})  # dashboard is admin-only
             printers.append({"agent_id": a["id"], "agent_name": a["name"], "printer_id": str(p.get("id", "")),
                              "name": p.get("name", ""), "state": p.get("state", "unknown"),
-                             "message": p.get("message", ""), "online": online})
+                             "message": p.get("message", ""), "online": online, **drv})
     day, d30 = policy.day_start(now), now - 30 * 86400
     t = db.q1("SELECT COUNT(*) AS jobs, COALESCE(SUM(CASE WHEN status!='canceled' THEN pages_estimate ELSE 0 END),0) AS pages, "
               "COALESCE(SUM(status='failed'),0) AS failed FROM jobs WHERE created_at>=? AND kind='file'", (day,))

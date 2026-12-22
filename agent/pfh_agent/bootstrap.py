@@ -305,7 +305,9 @@ def _supervise(argv: list) -> int:
     keeps dying within 30 s gives up after 12 tries (the scheduled task's restart-on-failure takes over)."""
     env = dict(os.environ, PFH_SUPERVISED="1")
     args = [sys.executable, "-m", "pfh_agent"] + list(argv)
-    log_path = os.path.join(state_dir(), "agent.log")
+    # agent.log is the child's rotating log (app.setup_logging); this file only catches what bypasses
+    # logging (tracebacks of a crash before logging is up, stray prints)
+    log_path = os.path.join(state_dir(), "agent-console.log")
     try:  # keep the log bounded: start fresh when it grows past 5 MB
         if os.path.getsize(log_path) > 5 * 1024 * 1024:
             os.replace(log_path, log_path + ".1")

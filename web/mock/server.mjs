@@ -41,14 +41,14 @@ const agents = [
   { id: "pc1", name: "PC nhà", hostname: "DESKTOP-9X", os: "windows", version: "1.0.0", online: false, last_seen: now() - 7200, created_at: now() - 5000, printers: [] },
 ];
 agents[0].printers = [printer(agents[0], {})];
-agents[1].printers = [printer(agents[1], { id: "Brother DCP", name: "Brother DCP-L2540DW", model: "DCP-L2540DW", connection: "network", is_default: false, capabilities: { duplex: null, color: null, media: [], trays: [], quality: [] } }),
+agents[1].printers = [printer(agents[1], { id: "Brother DCP", name: "Brother DCP-L2540DW", model: "DCP-L2540DW", connection: "network", is_default: false, driver_generic: true, driver_hint: "Đang dùng driver chung 'Brother Laser Type1 Class Driver' (Class Driver chung): in được cơ bản nhưng có thể thiếu tính năng hoặc in sai. Cài driver chính hãng DCP-L2540DW từ support.brother.com, agent tự nhận lại.", capabilities: { duplex: null, color: null, media: [], trays: [], quality: [] } }),
   printer(agents[1], { id: "nd", name: "Brother MFC-7860", model: "MFC-7860DW", state: "no_driver", message: "Cài driver Brother", is_default: false, capabilities: { duplex: false, color: false, media: [], trays: [], quality: [] } })];
 
 // --- v2.3: printer supply status (admin gets details, users only state/warning/blocking). Set door-open/media-empty to see the print warning.
 agents[0].printers[0].status = { state: "idle", warning: "Sắp hết mực", blocking: false, checked_at: now(), reasons: ["toner-low"], accepting: true,
   markers: [{ name: "Black Toner Cartridge", level: 18, kind: "toner", color: "#000000" }, { name: "Drum Unit", level: 72, kind: "drum", color: "" }] };
 agents[1].printers[0].status = null;
-const userView = (p) => ({ ...p, status: p.status ? { state: p.status.state, warning: p.status.warning, blocking: p.status.blocking, checked_at: p.status.checked_at } : null });
+const userView = ({ driver_generic, driver_hint, ...p }) => ({ ...p, status: p.status ? { state: p.status.state, warning: p.status.warning, blocking: p.status.blocking, checked_at: p.status.checked_at } : null });
 
 // --- v2: uploads / png / diagnose ---
 const uploads = new Map();
@@ -358,7 +358,7 @@ const handler = (channel) => async (req, res) => {
   if (p === "/api/dashboard") {
     const pend = jobs.filter((j) => j.status === "pending_approval").length;
     return send(res, 200, {
-      printers: flat().map((x) => ({ agent_id: x.agent_id, agent_name: x.agent_name, printer_id: x.id, name: x.name, state: x.state, message: x.message, online: x.online })),
+      printers: flat().map((x) => ({ agent_id: x.agent_id, agent_name: x.agent_name, printer_id: x.id, name: x.name, state: x.state, message: x.message, online: x.online, ...(x.driver_generic ? { driver_generic: true, driver_hint: x.driver_hint } : {}) })),
       today: { jobs: 11, pages: 87, failed: 1 }, pending_approval: pend, pending_pairing: pairing.length,
       alerts: [
         ...(agents.some((a) => !a.online) ? [{ level: "warn", text: "Máy tính \"PC nhà\" đã ngoại tuyến hơn 2 giờ", since: now() - 7200 }] : []),
@@ -561,7 +561,10 @@ const handler = (channel) => async (req, res) => {
   };
   if (p === "/api/printers/test") {
     const d = JSON.parse((await body(req)).toString());
-    return send(res, 200, { job: pub(mkjob("test", "test", 0, d.agent_id, d.printer_id, {})) });
+    const tj = mkjob("test", "test", 0, d.agent_id, d.printer_id, {});
+    // Demo: a test print on the generic-driver printer fails the way the real Windows agent reports it.
+    if (d.printer_id === "Brother DCP") setTimeout(() => { tj.status = "failed"; tj.updated_at = now(); tj.message = "SumatraPDF không gửi được trang nào vào hàng đợi in của Windows — kiểm tra driver máy in (Chẩn đoán) hoặc in thử từ Windows"; }, 800);
+    return send(res, 200, { job: pub(tj) });
   }
   if (p === "/api/uploads" && req.method === "POST") {
     const buf = await body(req);

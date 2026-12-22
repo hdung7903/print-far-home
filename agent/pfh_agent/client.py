@@ -550,6 +550,9 @@ class Agent:
                 state = await asyncio.to_thread(self.backend.job_state, run.handle)
                 if state == "printing":
                     self._persist(run)
+                    m = await asyncio.to_thread(self.backend.job_message, run.handle)
+                    if m and m != run.message and not run.canceled:
+                        await self._status(run, "printing", m)  # e.g. spooler job stuck on an error
                 if run.canceled:
                     await self._status(run, "canceled", "Đã hủy")
                     return

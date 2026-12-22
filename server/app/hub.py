@@ -91,7 +91,9 @@ def _sources(status: str) -> tuple[str, ...]:
     if status == "canceling":
         return ("sent", "downloading", "printing")
     if status in RANK:
-        return tuple(k for k, v in RANK.items() if v < RANK[status])
+        below = tuple(k for k, v in RANK.items() if v < RANK[status])
+        # "printing" -> "printing" only refreshes the message (e.g. spooler job stuck on an error)
+        return below + ("printing",) if status == "printing" else below
     return ()
 
 

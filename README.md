@@ -104,7 +104,7 @@ Vào web, mở **Máy in & thiết bị**, bấm **Thêm máy tính** rồi copy
 | Hệ điều hành | Cách cài |
 |---|---|
 | Linux (Debian/Ubuntu/Fedora/Arch) | `curl -fsSL <hub>/agent/install.sh \| sudo PFH_SERVER=… PFH_TOKEN=… sh`: cài CUPS, driver brlaser/ptouch và service systemd |
-| Windows | Lệnh PowerShell: tự cài Python + SumatraPDF, tạo Scheduled Task chạy khi đăng nhập. Windows tự cài driver Brother khi cắm USB |
+| Windows | Lệnh PowerShell: tự cài Python + SumatraPDF, tạo Scheduled Task chạy khi đăng nhập. Windows tự cài driver Brother khi cắm USB. Log agent: `%LOCALAPPDATA%\\pfh-agent\\agent.log` (xoay vòng, không chứa token); nếu trang Thiết bị báo "Driver chung", cài driver chính hãng từ support.brother.com |
 | macOS | Dùng chung `install.sh` (chạy bằng launchd). Thêm máy Brother trong System Settings, agent sẽ tự thấy |
 | Docker (Linux / Raspberry Pi) | `docker build -t pfh-agent agent/` rồi chạy lệnh Docker hiện trên web |
 
