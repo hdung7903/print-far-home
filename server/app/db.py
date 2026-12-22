@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS telegram_links (
   chat_id INTEGER PRIMARY KEY, person_id TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS telegram_jobs (
   job_id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS telegram_printed (
+  upload_id TEXT PRIMARY KEY, created_at REAL NOT NULL);
 """
 
 TERMINAL = ("completed", "failed", "canceled")

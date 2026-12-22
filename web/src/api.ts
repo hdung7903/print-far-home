@@ -108,7 +108,8 @@ export const api = {
     if (o.action) q.set("action", o.action);
     return request<AuditEntry[]>(`/api/audit?${q}`);
   },
-  restoreBackup: (data: unknown) => request<RestoreResult>("/api/backup/restore", json({ confirm: true, data })),
+  restoreBackup: (data: unknown, opts: { dryRun?: boolean; acceptForeign?: boolean } = {}) =>
+    request<RestoreResult>("/api/backup/restore", json({ confirm: true, data, dry_run: !!opts.dryRun, accept_foreign: !!opts.acceptForeign })),
   cancelJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 

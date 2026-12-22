@@ -279,8 +279,8 @@ export default function PrintPage({ me }: { me: Me }) {
             {pendingFiles.length > 5 && <li>và {pendingFiles.length - 5} file khác</li>}
           </ul>
           <div className="flex gap-2">
-            <button className="btn-primary" autoFocus onClick={() => { const f = pendingFiles; setPendingFiles(null); addFiles(f); }}>Thêm vào</button>
-            <button className="btn-quiet" onClick={() => setPendingFiles(null)}>Bỏ qua</button>
+            <button className="btn-primary" onClick={() => { const f = pendingFiles; setPendingFiles(null); addFiles(f); }}>Thêm vào</button>
+            <button className="btn-quiet" autoFocus onClick={() => setPendingFiles(null)}>Bỏ qua</button>
           </div>
         </div>
       )}
@@ -290,7 +290,7 @@ export default function PrintPage({ me }: { me: Me }) {
           <p className="break-all text-sm text-muted">{pendingLink}</p>
           <div className="flex gap-2">
             <button className="btn-primary" onClick={() => { const u = pendingLink; setPendingLink(null); setLinkValue(u); void importLink(u); }}>Nhập link</button>
-            <button className="btn-quiet" onClick={() => setPendingLink(null)}>Bỏ qua</button>
+            <button className="btn-quiet" autoFocus onClick={() => setPendingLink(null)}>Bỏ qua</button>
           </div>
         </div>
       )}

@@ -526,7 +526,7 @@ def test_audit_records_actions_without_secrets(tg):
         blob = json.dumps(rows)
         for secret in (TOK, TOK.split(":")[1], SHARE_PW, ADMIN_PW, inv["url"].split("/i/")[1], "x" * 14):
             assert secret not in blob
-        assert next(r for r in rows if r["action"] == "token_create" and r["actor"].startswith("p:"))["detail"] == "dt"
+        assert not [r for r in rows if r["action"] == "token_create" and r["actor"].startswith("p:")]  # user token churn not audited
         up = next(r for r in rows if r["action"] == "person_update")
         assert up["target"] == pid and "name" in up["detail"]
         # filters and cursor
@@ -808,7 +808,8 @@ def test_restore_revokes_guest_tokens_and_kicks_removed_agents(tg):
         hub.conns[AG] = ws
         db.x("INSERT INTO device_tokens(id,token_sha256,role,owner,label,created_at) VALUES('gid','x','user','g:guest','t',1)")
         assert db.q1("SELECT COUNT(*) n FROM device_tokens WHERE role='user'")["n"] == before + 1
-        assert a.post("/api/backup/restore", json={"confirm": True, "data": data}).status_code == 200
+        assert a.post("/api/backup/restore", json={"confirm": True, "data": data}).status_code == 400  # edited: signature broke
+        assert a.post("/api/backup/restore", json={"confirm": True, "data": data, "accept_foreign": True}).status_code == 200
         assert db.q1("SELECT COUNT(*) n FROM device_tokens WHERE role='user'")["n"] == 0
         assert ws.closed == 4401 and AG not in hub.conns
 

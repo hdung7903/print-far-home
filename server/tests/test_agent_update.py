@@ -42,6 +42,7 @@ def clean(monkeypatch):
     db.del_setting(agentupdate.SETTING)
     agentupdate._cache["key"] = None
     agentupdate._base.clear()
+    agentupdate._ok_from.clear()
     make_tar("2.0.0")
     yield
     for f in ("pfh_agent.tar.gz", "VERSION"):  # other test modules expect no bundle
@@ -76,7 +77,11 @@ def test_version_detection_and_compare():
     from app import config
     (config.AGENT_DIST / "VERSION").write_text("2.5.1\n")
     au._cache["key"] = None
-    assert au.bundled()[0] == "2.5.1"
+    assert au.bundled()[0] == ""  # VERSION disagrees with the package metadata: refuse to push anything
+    assert au.update_message(AG) is None
+    (config.AGENT_DIST / "VERSION").write_text("2.0.0\n")
+    au._cache["key"] = None
+    assert au.bundled()[0] == "2.0.0"
     assert au.is_newer("1.10.0", "1.9.9") and not au.is_newer("1.1.0", "1.1.0") and not au.is_newer("1.0.0", "1.1.0")
     assert not au.is_newer("2.0.0", "")  # unknown agent version: never push
 
@@ -161,3 +166,24 @@ def test_admin_only_on_print_channel():
     assert c.post(f"/api/agents/{AG}/update").status_code == 404
     assert c.put("/api/settings/agent-auto-update", json={"enabled": False}).status_code == 404
     assert c.get("/api/settings/agent-update").status_code == 404
+
+
+def test_same_version_after_ok_update_backs_off_and_pushes_are_audited():
+    import asyncio
+    from app import agentupdate as au, audit, db
+    db.x("DELETE FROM audit")
+    sent = []
+
+    class W:
+        headers, url = {"host": "h"}, type("U", (), {"scheme": "ws"})()
+
+        async def send_json(self, m): sent.append(m)
+    asyncio.run(au.on_hello(AG, W(), "1.0.0"))
+    assert len(sent) == 1 and [r["action"] for r in audit.listing(10)] == ["agent_update_push"]
+    au.on_result(AG, {"ok": True, "version": "2.0.0"})  # claims success...
+    asyncio.run(au.on_hello(AG, W(), "1.0.0"))          # ...but is back on the old version
+    assert len(sent) == 1  # no push loop
+    row = db.agent_by_id(AG)
+    assert "vẫn chạy bản 1.0.0" in row["last_update_error"]
+    asyncio.run(au.on_hello(AG, W(), "1.0.0"))
+    assert len(sent) == 1  # still backed off (BACKOFF window)

@@ -7,6 +7,7 @@ from . import db
 
 _log = logging.getLogger("pfh.audit")
 RETENTION = 180 * 86400.0
+MAX_ROWS = 50000
 _SECRET = re.compile(r"(inv_[A-Za-z0-9_-]{6,}|pfh_[A-Za-z0-9_-]{10,}|[0-9]{3,20}:[A-Za-z0-9_-]{20,}|/i/[A-Za-z0-9_-]{10,}|/s/[A-Za-z0-9_-]{10,})")
 
 
@@ -47,3 +48,4 @@ def listing(limit: int = 50, before: int | None = None, action: str | None = Non
 
 def purge() -> None:
     db.x("DELETE FROM audit WHERE ts<?", (time.time() - RETENTION,))
+    db.x("DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit) - ?", (MAX_ROWS,))  # keep the newest MAX_ROWS

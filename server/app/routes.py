@@ -661,16 +661,22 @@ def create_my_token(body: TokenBody, p: dict = Depends(auth.require_user)):
         raise HTTPException(400, "Tên mã phải dài từ 1 đến 40 ký tự")
     if devicetokens.count_group(p["role"], p["owner"]) >= devicetokens.MAX_PER_GROUP:
         raise HTTPException(400, f"Tối đa {devicetokens.MAX_PER_GROUP} mã cá nhân, hãy thu hồi bớt mã cũ")
+    if not devicetokens.rate_ok("tokens:" + p["owner"]):
+        raise HTTPException(429, "Thao tác quá nhanh, thử lại sau ít phút")
     tid, token = devicetokens.create(p["role"], p["owner"], label)
-    audit.log(audit.actor_of(p), "token_create", tid, label)
+    if p["role"] == "admin":  # user/guest token churn is not audited (keeps the log small)
+        audit.log("admin", "token_create", tid, label)
     return {"id": tid, "label": label, "token": token}
 
 
 @protected.delete("/api/me/tokens/{token_id}")
 def delete_my_token(token_id: str, p: dict = Depends(auth.require_user)):
+    if not devicetokens.rate_ok("tokens-del:" + p["owner"]):
+        raise HTTPException(429, "Thao tác quá nhanh, thử lại sau ít phút")
     if not devicetokens.delete(token_id, p["role"], p["owner"]):
         raise HTTPException(404, "Không tìm thấy mã")
-    audit.log(audit.actor_of(p), "token_revoke", token_id)
+    if p["role"] == "admin":
+        audit.log("admin", "token_revoke", token_id)
     return {"ok": True}
 
 
@@ -1053,10 +1059,12 @@ def put_shortcut_url(body: ShortcutBody):
     u = body.url.strip()
     if not u:
         db.del_setting(SHORTCUT_KEY)
+        audit.log("admin", "shortcut_url_clear")
         return {"ok": True, "shortcut_url": None}
     if not SHORTCUT_RE.match(u):
         raise HTTPException(400, "Link phím tắt phải có dạng https://www.icloud.com/shortcuts/<mã>")
     db.set_setting(SHORTCUT_KEY, u)
+    audit.log("admin", "shortcut_url_set")
     return {"ok": True, "shortcut_url": u}
 
 
@@ -1232,6 +1240,7 @@ def setup_status():
 @admin_only.post("/api/setup/done")
 def setup_done():
     db.set_setting("setup_done", "1")
+    audit.log("admin", "setup_done")
     return {"ok": True}
 
 

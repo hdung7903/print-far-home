@@ -9,6 +9,7 @@ import time
 
 from . import __version__
 from .selfupdate import RESTART_EXIT_CODE
+from .state import default_state_path
 from .config import ConfigError, load_config
 
 
@@ -55,9 +56,24 @@ def supervise(argv=None) -> int:
     import subprocess
     env = dict(os.environ, PFH_SUPERVISED="1")
     args = [sys.executable, "-m", "pfh_agent"] + list(sys.argv[1:] if argv is None else argv)
+    log_path = os.path.join(os.path.dirname(default_state_path()), "agent.log")
+    try:  # keep the log bounded: start fresh when it grows past 5 MB
+        if os.path.getsize(log_path) > 5 * 1024 * 1024:
+            os.replace(log_path, log_path + ".1")
+    except OSError:
+        pass
     while True:
-        rc = subprocess.call(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL)
+        try:
+            out = open(log_path, "ab")
+        except OSError:
+            out = None
+        try:
+            rc = subprocess.call(args, env=env, stdin=subprocess.DEVNULL,
+                                 stdout=out if out else subprocess.DEVNULL,
+                                 stderr=subprocess.STDOUT if out else subprocess.DEVNULL)
+        finally:
+            if out:
+                out.close()
         if rc != RESTART_EXIT_CODE:
             return rc
         time.sleep(2)

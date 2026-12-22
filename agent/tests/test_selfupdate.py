@@ -218,3 +218,18 @@ def test_ts_net_name_needs_https_for_updates():
     assert not selfupdate.secure_server("http://hub.tail1234.ts.net:8000")
     assert selfupdate.secure_server("https://hub.tail1234.ts.net")
     assert selfupdate.secure_server("http://100.101.102.103:8000")
+
+
+def test_windows_supervisor_logs_child_output_to_state_dir(tmp_path, monkeypatch):
+    import subprocess
+    monkeypatch.setattr(entry, "default_state_path", lambda: str(tmp_path / "state.json"))
+    seen = []
+
+    def fake_call(args, env=None, stdin=None, stdout=None, stderr=None):
+        seen.append((stdout, stderr))
+        stdout.write(b"child says hi\n")
+        return 0
+    monkeypatch.setattr(subprocess, "call", fake_call)
+    assert entry.supervise([]) == 0
+    assert seen[0][0] is not subprocess.DEVNULL and seen[0][1] == subprocess.STDOUT
+    assert (tmp_path / "agent.log").read_bytes() == b"child says hi\n"

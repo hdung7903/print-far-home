@@ -336,6 +336,8 @@ async def _on_callback(cb: dict) -> None:
     except HTTPException:
         return await send(cid, "File đã hết hạn, hãy gửi lại file.")
     if kind in ("v", "n"):
+        if not devicetokens.rate_ok(p["owner"]):
+            return await send(cid, "Bạn bấm quá nhanh (tối đa 10 lần mỗi phút), thử lại sau ít phút.")
         url = _preview_url(p["owner"], uid)
         https = (config.PUBLIC_URL or "").startswith("https://")
         kb = {"inline_keyboard": [[{"text": "Mở xem trước & tuỳ chọn", "url": url}]]} if https else None
@@ -346,11 +348,16 @@ async def _on_callback(cb: dict) -> None:
     if not target:
         return await send(cid, "Có nhiều máy in hoặc chưa có máy in sẵn sàng, hãy dùng \"Xem trước & tuỳ chọn\" để chọn máy.")
     agent, printer = target
+    # Claim the upload first: a repeated "In ngay" press (or a redelivered update) never makes a second job.
+    if db.x("INSERT OR IGNORE INTO telegram_printed(upload_id,created_at) VALUES(?,?)", (uid, time.time())) == 0:
+        return await send(cid, "File này đã được gửi in.")
     try:
         res = await routes.create_job(routes.JobBody(upload_id=uid, agent_id=agent["id"], printer_id=printer["id"]), p)
     except HTTPException as e:
+        db.x("DELETE FROM telegram_printed WHERE upload_id=?", (uid,))
         return await send(cid, str(e.detail))
     except Exception as e:
+        db.x("DELETE FROM telegram_printed WHERE upload_id=?", (uid,))
         log.warning("telegram print failed: %s", type(e).__name__)
         return await send(cid, "Không tạo được lệnh in, thử lại sau.")
     job = res["job"]
@@ -370,6 +377,7 @@ async def check_watches() -> int:
     """Message the chat of every Telegram-created job that reached a final state. Returns messages sent."""
     n = 0
     db.x("DELETE FROM telegram_jobs WHERE created_at<?", (time.time() - 7 * 86400,))
+    db.x("DELETE FROM telegram_printed WHERE created_at<?", (time.time() - 2 * 86400,))  # uploads live 24 h
     for w in db.q("SELECT w.job_id, w.chat_id, j.filename, j.status, j.message, j.pages_estimate, j.reject_reason "
                   "FROM telegram_jobs w LEFT JOIN jobs j ON j.id=w.job_id"):
         st = w["status"]
@@ -408,11 +416,29 @@ async def poll_once(tok: str, offset: int | None) -> int | None:
     for u in updates if isinstance(updates, list) else []:
         if isinstance(u, dict) and isinstance(u.get("update_id"), int):
             offset = max(offset or 0, u["update_id"] + 1)  # advance first: a poison update is never redelivered
+            save_offset(tok, offset)  # ...and persisted before handling, so a crash or restart cannot replay it
         try:
             await handle_update(u)
         except Exception as e:
             log.warning("telegram update failed: %s", type(e).__name__)
     return offset
+
+
+OFFSET_KEY = "telegram_offset"
+
+
+def _tok_tag(tok: str) -> str:
+    return hashlib.sha256(tok.encode()).hexdigest()[:12]
+
+
+def save_offset(tok: str, offset: int) -> None:
+    db.set_setting(OFFSET_KEY, f"{_tok_tag(tok)}:{offset}")
+
+
+def load_offset(tok: str) -> int | None:
+    """Offset persisted for this bot token (a different token means a different bot: start fresh)."""
+    tag, _, val = (db.get_setting(OFFSET_KEY) or "").partition(":")
+    return int(val) if tag == _tok_tag(tok) and val.isdigit() else None
 
 
 async def run() -> None:
@@ -424,7 +450,7 @@ async def run() -> None:
             await asyncio.sleep(IDLE_SLEEP)
             continue
         if tok != cur:
-            cur, offset = tok, None
+            cur, offset = tok, load_offset(tok)
         try:
             t0, before = time.monotonic(), offset
             offset = await poll_once(tok, offset)

@@ -196,7 +196,10 @@ export type Policy = {
   guest_daily_page_limit: number | null;
 };
 export type AuditEntry = { id: number; ts: number; actor: string; action: string; target: string; detail: string };
-export type RestoreResult = { ok: boolean; people: number; invites: number; agents: number; telegram_links: number };
+export type RestoreResult = {
+  ok: boolean; dry_run?: boolean; foreign: boolean; notable: string[];
+  people: number; invites: number; agents: number; telegram_links: number;
+};
 export type TelegramCfg = { configured: boolean; chat_id: string; bot_token_hint: string };
 
 export type DashboardPrinter = { agent_id: string; agent_name: string; printer_id: string; name: string; state: PrinterState; message: string; online: boolean };

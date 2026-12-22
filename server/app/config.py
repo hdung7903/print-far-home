@@ -7,6 +7,8 @@ from pathlib import Path
 
 log = logging.getLogger("pfh")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+for _n in ("httpx", "httpcore"):  # their INFO request lines contain the full URL, i.e. the Telegram bot token
+    logging.getLogger(_n).setLevel(logging.WARNING)
 
 
 def _bool(name: str) -> bool:

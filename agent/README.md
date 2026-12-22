@@ -18,7 +18,7 @@ Installer cài xong sẽ chạy `pfh-agent pair`: máy hiện khung **Mã ghép 
 **Thiết bị → Máy đang chờ ghép nối**, chọn máy và nhập mã (có hiệu lực 10 phút). Agent nhận token, ghi vào
 cấu hình rồi installer mới bật dịch vụ. Nếu ghép nối lỗi, dịch vụ không được bật; chạy lại lệnh dưới.
 
-Ghép nối thủ công / ghép lại: Linux `sudo pfh-agent pair [--server URL] [--name TÊN]`; macOS (không sudo)
+Ghép nối thủ công / ghép lại: Linux `sudo pfh-agent pair [--server URL] [--name TÊN]` (`/usr/local/bin/pfh-agent` là script do root sở hữu: nó chạy phần ghép nối bằng user dịch vụ, không chạy mã trong `/opt/pfh-agent` bằng root khi cây đó thuộc user dịch vụ); macOS (không sudo)
 `~/.pfh-agent/venv/bin/pfh-agent pair`; Windows: chạy
 `%LOCALAPPDATA%\pfh-agent\Scripts\pfh-agent.exe pair` trong PowerShell). Server lấy từ `--server`, `PFH_SERVER`
 hoặc cấu hình hiện có. Token được ghi (quyền 600) vào:

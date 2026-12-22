@@ -61,9 +61,14 @@ def get_audit(limit: int = 50, before: int | None = None, action: str | None = N
 @admin_only.get("/api/backup")
 def download_backup(secrets: int = 0):
     data = backup.build(bool(secrets))
+    audit.log("admin", "backup_download", "", "có bí mật" if secrets else "không có bí mật")
     name = f"pfh-backup-{datetime.now().strftime('%Y-%m-%d')}.json"
     return Response(json.dumps(data, ensure_ascii=False, indent=1), media_type="application/json",
                     headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+
+def _reject_constant(name: str):
+    raise ValueError(name)  # Infinity / -Infinity / NaN are not JSON
 
 
 @admin_only.post("/api/backup/restore")
@@ -77,18 +82,22 @@ async def restore_backup(request: Request):
         if len(raw) > backup.MAX_BYTES:
             raise HTTPException(413, "File sao lưu quá lớn (tối đa 2 MB)")
     try:
-        body = json.loads(raw or b"null")
-    except ValueError:
+        body = json.loads(raw or b"null", parse_constant=_reject_constant)
+    except (ValueError, RecursionError):
         raise HTTPException(400, "Nội dung không phải JSON hợp lệ")
     if not isinstance(body, dict) or body.get("confirm") is not True:
         raise HTTPException(400, "Cần xác nhận khôi phục (confirm: true)")
     try:
-        res = await asyncio.to_thread(backup.restore, body.get("data"))
+        res = await asyncio.to_thread(backup.restore, body.get("data"), body.get("accept_foreign") is True,
+                                      body.get("dry_run") is True)
     except backup.BackupError as e:
         raise HTTPException(400, str(e))
+    if res.get("dry_run"):
+        return {"ok": True, **res}
     for aid in res.pop("kick_agents", []):
         await hub.kick(aid)
-    audit.log("admin", "backup_restore", "", f"{res['people']} người, {res['agents']} máy, {res['invites']} link mời")
+    audit.log("admin", "backup_restore", "", f"{res['people']} người, {res['agents']} máy, {res['invites']} link mời"
+              + (", file ngoài" if res["foreign"] else ""))
     return {"ok": True, **res}
 
 

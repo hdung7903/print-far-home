@@ -8,7 +8,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from . import auth, config, db, hub
+from . import audit, auth, config, db, hub
 
 log = logging.getLogger("pfh.agentupdate")
 router = APIRouter(dependencies=[Depends(auth.require_admin)])
@@ -19,6 +19,8 @@ LOCAL_ID = "local"  # built-in agent ships inside the hub image: updated with th
 _VER = re.compile(r"^\s*(?:Version:|version\s*=|__version__\s*=)\s*[\"']?([0-9][0-9A-Za-z.+-]*)", re.M)
 _cache: dict = {"key": None, "val": ("", "")}
 _base: dict[str, str] = {}  # agent_id -> http(s) base URL the agent connected through
+_ok_from: dict[str, tuple[str, float]] = {}  # agent_id -> (version it ran, when) of its last "update ok" report
+SAME_VERSION_WINDOW = 3600.0  # back on the old version this soon after reporting success = broken install
 
 
 def auto_update_enabled() -> bool:
@@ -58,15 +60,18 @@ def bundled() -> tuple[str, str]:
     if _cache["key"] == key:
         return _cache["val"]
     sha = hashlib.sha256(tar.read_bytes()).hexdigest()
-    ver = ""
+    # The version inside the package itself is authoritative; VERSION (written by the build) must agree with it.
     try:
-        ver = (config.AGENT_DIST / "VERSION").read_text().strip()
-    except OSError:
-        pass
-    if not re.match(r"^[0-9][0-9A-Za-z.+-]*$", ver):
+        ver = _version_from_tar(tar)
+    except (tarfile.TarError, OSError, EOFError):
+        ver = ""
+    if ver:
         try:
-            ver = _version_from_tar(tar)
-        except (tarfile.TarError, OSError, EOFError):
+            vf = (config.AGENT_DIST / "VERSION").read_text().strip()
+        except OSError:
+            vf = ""
+        if vf and vf != ver:
+            log.error("VERSION (%s) khác version trong gói agent (%s): không đẩy cập nhật", vf, ver)
             ver = ""
     _cache["key"], _cache["val"] = key, (ver, sha)
     return ver, sha
@@ -144,12 +149,20 @@ async def on_hello(aid: str, ws, version: str) -> None:
     if not is_newer(ver, version):
         return
     row = db.agent_by_id(aid)
+    prev = _ok_from.get(aid)
+    if prev and prev[0] == version and time.time() - prev[1] < SAME_VERSION_WINDOW:
+        # it said "updated" yet came back on the old version: stop pushing (would loop) until BACKOFF passes
+        _ok_from.pop(aid, None)
+        db.x("UPDATE agents SET last_update_at=?, last_update_error=? WHERE id=?",
+             (time.time(), "Agent báo đã cập nhật nhưng vẫn chạy bản %s" % version[:30], aid))
+        return
     if row and row["last_update_error"] and time.time() - (row["last_update_at"] or 0) < BACKOFF:
         return
     msg = update_message(aid)
     if msg:
         try:
             await ws.send_json(msg)
+            audit.log("hub", "agent_update_push", aid, f"{version} -> {ver} (tự động)")
         except Exception:
             log.exception("update push failed")
 
@@ -159,6 +172,11 @@ def on_result(aid: str, msg: dict) -> None:
         return
     ok = msg.get("ok") is True
     err = "" if ok else (str(msg.get("error", "")) or "Cập nhật lỗi")[:300]
+    row = db.agent_by_id(aid)
+    if ok and row:
+        _ok_from[aid] = (row["version"], time.time())
+    else:
+        _ok_from.pop(aid, None)
     db.x("UPDATE agents SET last_update_at=?, last_update_error=? WHERE id=?", (time.time(), err, aid))
     log.info("agent %s update_result ok=%s version=%s %s", aid, ok, str(msg.get("version", ""))[:30], err)
 
@@ -175,6 +193,7 @@ def get_agent_update():
 @router.put("/api/settings/agent-auto-update")
 def put_auto_update(body: AutoBody):
     db.set_setting(SETTING, "true" if body.enabled else "false")
+    audit.log("admin", "agent_auto_update", "", "bật" if body.enabled else "tắt")
     return {"auto_update": body.enabled}
 
 
@@ -200,4 +219,5 @@ async def update_now(agent_id: str):
         await ws.send_json(msg)
     except Exception:
         raise HTTPException(409, "Máy đang ngoại tuyến")
+    audit.log("admin", "agent_update_push", agent_id, f"{row['version']} -> {ver}")
     return {"ok": True, "version": ver}
