@@ -34,6 +34,10 @@ export type Agent = {
   last_seen: number | null;
   created_at: number;
   printers: Printer[];
+  bundled_version?: string;
+  update_available?: boolean;
+  last_update_at?: number | null;
+  last_update_error?: string;
 };
 
 export type Duplex = "one-sided" | "two-sided-long-edge" | "two-sided-short-edge";
@@ -140,6 +144,8 @@ export type Me = {
   person?: { id: string; name: string } | null;
   limits?: { daily_page_limit: number | null; pages_today: number };
   policy?: Partial<Policy>;
+  telegram_bot?: boolean;
+  telegram_linked?: boolean;
 };
 
 export type PersonalToken = { id: string; label: string; created_at: number; last_used_at: number | null };
@@ -172,7 +178,7 @@ export type PairCommand = { via: Via; server_url: string; open_until?: number; i
 
 export type Person = {
   id: string; name: string; disabled: boolean; daily_page_limit: number | null; last_seen: number | null;
-  pages_today: number; pages_30d: number; jobs_30d: number;
+  pages_today: number; pages_30d: number; jobs_30d: number; telegram?: boolean;
 };
 export type Invite = {
   id: string; name: string; person_id: string | null; max_uses: number; uses: number;
@@ -189,6 +195,8 @@ export type Policy = {
   allowed_hours: { start: string; end: string; tz: string } | null;
   guest_daily_page_limit: number | null;
 };
+export type AuditEntry = { id: number; ts: number; actor: string; action: string; target: string; detail: string };
+export type RestoreResult = { ok: boolean; people: number; invites: number; agents: number; telegram_links: number };
 export type TelegramCfg = { configured: boolean; chat_id: string; bot_token_hint: string };
 
 export type DashboardPrinter = { agent_id: string; agent_name: string; printer_id: string; name: string; state: PrinterState; message: string; online: boolean };

@@ -44,6 +44,7 @@ RUN pip install --no-cache-dir /tmp/agent-src \
     && tar -C /tmp -czf "$AGENT_DIST/pfh_agent.tar.gz" --exclude=tests --exclude=__pycache__ \
            --transform 's,^agent-src,pfh-agent,' agent-src \
     && cp /tmp/agent-src/install.sh /tmp/agent-src/install.ps1 "$AGENT_DIST/" \
+    && python -c "import pfh_agent; print(pfh_agent.__version__)" > "$AGENT_DIST/VERSION" \
     && rm -rf /tmp/agent-src
 
 COPY server/ /srv/server/

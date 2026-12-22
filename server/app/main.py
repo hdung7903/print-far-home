@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 
-from . import agent_ws, auth, channel, config, db, hub, local_agent, monitor, pairing, pdfwork, routes, uploads as uploads_mod
+from . import agent_ws, audit, auth, channel, config, db, hub, local_agent, monitor, pairing, pdfwork, routes, routes_v6, telegram_bot, uploads as uploads_mod
 from .upload_guard import UploadGuard
 
 log = logging.getLogger("pfh")
@@ -24,6 +24,7 @@ def expire_uploads(now: float | None = None) -> None:
 def purge_old() -> None:
     auth.purge_sessions()
     pairing.sweep()
+    audit.purge()
     expire_uploads()
     cutoff = time.time() - config.RETENTION_SECONDS
     for r in db.q("SELECT id, file_path FROM jobs WHERE created_at < ? AND file_path != ''", (cutoff,)):
@@ -87,12 +88,14 @@ async def lifespan(_: FastAPI):
     task = asyncio.create_task(_purge_loop())
     ts_task = asyncio.create_task(_tailnet_loop())
     mon_task = asyncio.create_task(_monitor_loop())
+    telegram_bot.start()
     try:
         yield
     finally:
         task.cancel()
         ts_task.cancel()
         mon_task.cancel()
+        await telegram_bot.stop()
         await asyncio.to_thread(pdfwork.kill_pool)
         if spawn:
             await asyncio.to_thread(local_agent.stop)
@@ -102,6 +105,7 @@ app = FastAPI(title="Print Far Home", docs_url=None, redoc_url=None, lifespan=li
 app.add_middleware(UploadGuard)
 app.include_router(agent_ws.router)
 app.include_router(routes.router)
+app.include_router(routes_v6.router)
 
 
 public_app = channel.wrap(app, None)    # channel from the socket (print unless tailnet peer+local)

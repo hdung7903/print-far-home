@@ -46,7 +46,8 @@ def listing() -> list[dict]:
         s = db.q1(f"SELECT COALESCE(SUM(CASE WHEN created_at>=? THEN pages_estimate ELSE 0 END),0) AS today, "
                   f"COALESCE(SUM(pages_estimate),0) AS p30, COUNT(*) AS j30 FROM jobs "
                   f"WHERE owner=? AND created_at>=? AND {policy.COUNTED}", (day, o, d30))
-        out.append({**person_dict(r), "pages_today": int(s["today"]), "pages_30d": int(s["p30"]), "jobs_30d": s["j30"]})
+        out.append({**person_dict(r), "telegram": db.q1("SELECT 1 FROM telegram_links WHERE person_id=?", (r["id"],)) is not None,
+                    "pages_today": int(s["today"]), "pages_30d": int(s["p30"]), "jobs_30d": s["j30"]})
     return out
 
 
@@ -61,6 +62,7 @@ def delete(pid: str) -> bool:
         return False
     revoke_access(pid)
     db.x("UPDATE invites SET revoked=1 WHERE person_id=?", (pid,))
+    db.x("DELETE FROM telegram_links WHERE person_id=?", (pid,))
     db.x("DELETE FROM people WHERE id=?", (pid,))  # jobs keep their stored person_name
     return True
 

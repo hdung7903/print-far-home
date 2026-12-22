@@ -138,6 +138,12 @@ const invites = [
 ];
 let policy = { force_monochrome: false, default_duplex: null, max_copies: 5, max_pages_per_job: 100, approval_over_pages: 30, allowed_hours: null, guest_daily_page_limit: 10 };
 let telegram = { token: "", chat_id: "" };
+// v6 (v2.2) demo hooks: Telegram link (people with tg:true; linking completes after ~4 s), audit log, backup/restore.
+//   - "Kết nối Telegram" shows only when a Telegram bot token is set in Cài đặt -> Thông báo Telegram
+const tgLinked = new Set(); // person ids
+const audit = Array.from({ length: 70 }, (_, i) => ({ id: 70 - i, ts: now() - i * 1800, actor: i % 5 === 0 ? "ip:203.0.113.9" : "admin",
+  action: ["login", "invite_create", "policy_update", "job_approve", "person_update", "telegram_update", "login_fail"][i % 7], target: "t" + i, detail: i % 3 ? "" : "chi tiết " + i }));
+const addAudit = (action, target = "", detail = "") => audit.unshift({ id: (audit[0]?.id ?? 0) + 1, ts: now(), actor: "admin", action, target, detail });
 const hint = () => (telegram.token ? telegram.token.slice(0, 3) + "…" + telegram.token.slice(-3) : "");
 const personOf = (req) => people.find((p) => p.id === cookieOf(req, "pfh_person"));
 const pagesNow = (pid) => (stat[pid] ?? [0, 0])[0];
@@ -211,8 +217,8 @@ const handler = (channel) => async (req, res) => {
   if (p === "/api/settings/share-password" && req.method === "DELETE") { sharePw = ""; userGen++; userSessions = 0; return send(res, 200, { ok: true }); }
   if (p === "/api/settings/revoke-users" && req.method === "POST") { const n = userSessions; userGen++; userSessions = 0; return send(res, 200, { ok: true, revoked: n }); }
   if (p === "/api/me") return send(res, 200, { ok: true, role, max_upload_mb: 50, office_supported: true, extensions: [".pdf", ".png", ".jpg", ".jpeg", ".txt", ".docx", ".xlsx", ".pptx"], shortcut_url: shortcutUrl, public_url: "https://print.example.com",
-    ...(role === "user" ? (() => { const pr = personOf(req); const pol = { force_monochrome: policy.force_monochrome, default_duplex: policy.default_duplex, max_copies: policy.max_copies, max_pages_per_job: policy.max_pages_per_job, approval_over_pages: policy.approval_over_pages, allowed_hours: policy.allowed_hours, guest_daily_page_limit: policy.guest_daily_page_limit };
-      return { person: pr ? { id: pr.id, name: pr.name } : null, limits: { daily_page_limit: pr ? pr.daily_page_limit : policy.guest_daily_page_limit, pages_today: pagesNow(pr ? pr.id : "guest") }, policy: pol }; })()
+    telegram_bot: !!telegram.token, ...(role === "user" ? (() => { const pr = personOf(req); const pol = { force_monochrome: policy.force_monochrome, default_duplex: policy.default_duplex, max_copies: policy.max_copies, max_pages_per_job: policy.max_pages_per_job, approval_over_pages: policy.approval_over_pages, allowed_hours: policy.allowed_hours, guest_daily_page_limit: policy.guest_daily_page_limit };
+      return { telegram_linked: !!pr && tgLinked.has(pr.id), person: pr ? { id: pr.id, name: pr.name } : null, limits: { daily_page_limit: pr ? pr.daily_page_limit : policy.guest_daily_page_limit, pages_today: pagesNow(pr ? pr.id : "guest") }, policy: pol }; })()
       : { person: null, limits: { daily_page_limit: null, pages_today: 0 }, policy: {} }) });
   if (p === "/api/settings/shortcut-url" && req.method === "PUT") {
     const d = JSON.parse((await body(req)).toString() || "{}");
@@ -261,7 +267,7 @@ const handler = (channel) => async (req, res) => {
     if (/bad/.test(telegram.chat_id)) return send(res, 502, { detail: "Telegram từ chối: chat not found. Kiểm tra chat ID và nhớ bấm Start với bot" });
     return send(res, 200, { ok: true });
   }
-  if (p === "/api/people" && req.method === "GET") return send(res, 200, people.map((x) => ({ ...x, pages_today: stat[x.id]?.[0] ?? 0, pages_30d: stat[x.id]?.[1] ?? 0 })));
+  if (p === "/api/people" && req.method === "GET") return send(res, 200, people.map((x) => ({ ...x, telegram: tgLinked.has(x.id), pages_today: stat[x.id]?.[0] ?? 0, pages_30d: stat[x.id]?.[1] ?? 0 })));
   if (p === "/api/people" && req.method === "POST") {
     const d = JSON.parse((await body(req)).toString() || "{}");
     const name = String(d.name ?? "").trim();
@@ -269,6 +275,34 @@ const handler = (channel) => async (req, res) => {
     const x = { id: "p" + seq++, name, disabled: false, daily_page_limit: null, last_seen: null, jobs_30d: 0 };
     people.push(x);
     return send(res, 200, { ...x, pages_today: 0, pages_30d: 0 });
+  }
+  m0 = p.match(/^\/api\/people\/([^/]+)\/telegram$/);
+  if (m0 && req.method === "DELETE") { tgLinked.delete(m0[1]); addAudit("telegram_unlink", m0[1], "admin"); return send(res, 200, { ok: true }); }
+  if (p === "/api/me/telegram-link" && req.method === "POST") {
+    const pr = personOf(req);
+    if (!pr) return send(res, 403, { detail: "Chỉ người dùng có tên (vào bằng link mời) mới kết nối được Telegram" });
+    if (!telegram.token) return send(res, 409, { detail: "Chủ máy chưa cấu hình bot Telegram" });
+    setTimeout(() => { tgLinked.add(pr.id); addAudit("telegram_link", pr.id); }, 4000);
+    return send(res, 200, { url: "https://t.me/pfh_demo_bot?start=demo" + seq++, expires_in: 600 });
+  }
+  if (p === "/api/me/telegram" && req.method === "DELETE") { const pr = personOf(req); if (pr) tgLinked.delete(pr.id); return send(res, 200, { ok: true }); }
+  if (p === "/api/audit" && req.method === "GET") {
+    const lim = Math.max(1, Math.min(+(url.searchParams.get("limit") ?? 50), 500)), before = url.searchParams.get("before"), act = url.searchParams.get("action");
+    return send(res, 200, audit.filter((e) => (!before || e.id < +before) && (!act || e.action === act)).slice(0, lim));
+  }
+  if (p === "/api/backup" && req.method === "GET") {
+    const secrets = url.searchParams.get("secrets") !== "0";
+    const data = { app: "print-far-home", version: 1, created_at: now(), includes_secrets: secrets, settings: secrets && telegram.token ? { telegram_bot_token: telegram.token } : {}, policy,
+      people: people.map(({ id, name, disabled, daily_page_limit }) => ({ id, name, disabled, daily_page_limit })), invites: invites.filter((x) => !x.revoked), agents: agents.map((a) => ({ id: a.id, name: a.name, token_sha256: "x".repeat(64) })), telegram_links: [...tgLinked].map((id) => ({ chat_id: 1, person_id: id })) };
+    res.writeHead(200, { "content-type": "application/json", "content-disposition": `attachment; filename="pfh-backup-${new Date().toISOString().slice(0, 10)}.json"` });
+    return res.end(JSON.stringify(data, null, 1));
+  }
+  if (p === "/api/backup/restore" && req.method === "POST") {
+    const d = JSON.parse((await body(req)).toString() || "{}");
+    if (d.confirm !== true) return send(res, 400, { detail: "Cần xác nhận khôi phục (confirm: true)" });
+    if (d.data?.version !== 1) return send(res, 400, { detail: "Phiên bản sao lưu không được hỗ trợ" });
+    userGen++; userSessions = 0; addAudit("backup_restore", "", "demo");
+    return send(res, 200, { ok: true, people: d.data.people?.length ?? 0, invites: d.data.invites?.length ?? 0, agents: d.data.agents?.length ?? 0, telegram_links: d.data.telegram_links?.length ?? 0 });
   }
   m0 = p.match(/^\/api\/people\/([^/]+)$/);
   if (m0) {

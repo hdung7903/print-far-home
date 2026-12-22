@@ -5,6 +5,9 @@ import { ChevronLeft, ChevronRight, Loader2, ShieldAlert } from "lucide-react";
 import { api } from "../api";
 import { cn, relTime, SHORTCUT_RE } from "../util";
 import { CopyRow } from "../components/GuestAccess";
+import AuditLog from "../components/AuditLog";
+import BackupRestore from "../components/BackupRestore";
+import AgentUpdateToggle from "../components/AgentUpdateToggle";
 import { Field, Seg, Spinner, Switch } from "../components/ui";
 import { go, useHashParams } from "../route";
 import type { Policy, Duplex } from "../types";
@@ -298,6 +301,9 @@ const SECTIONS = [
   { id: "telegram", label: "Thông báo Telegram", sub: "Tin khi lỗi hoặc có lệnh chờ duyệt", el: () => <TelegramSection /> },
   { id: "guest", label: "Truy cập khách", sub: "Mật khẩu chung nằm ở trang Người dùng", el: () => <GuestLinkSection /> },
   { id: "iphone", label: "iPhone", sub: "Phím tắt và mã cá nhân", el: () => <div className="space-y-6"><ShortcutSection /><TokensSection /></div> },
+  { id: "agent-update", label: "Cập nhật agent", sub: "Tự cập nhật máy tính ở nhà", el: () => <AgentUpdateToggle /> },
+  { id: "audit", label: "Nhật ký", sub: "Ai đã làm gì trên trang quản trị", el: () => <AuditLog /> },
+  { id: "backup", label: "Sao lưu & khôi phục", sub: "Tải cấu hình về hoặc khôi phục", el: () => <BackupRestore /> },
   { id: "admin", label: "Truy cập quản trị", sub: "Địa chỉ và mạng được phép", el: () => <AdminAccessSection /> },
 ] as const;
 

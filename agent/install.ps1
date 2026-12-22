@@ -136,6 +136,7 @@ $me = "$env:USERDOMAIN\$env:USERNAME"
 & icacls $cfgPath /inheritance:r /grant:r "${me}:(F)" "SYSTEM:(F)" "Administrators:(F)" 2>&1 | Out-Null
 Write-Host "==> Ghi cau hinh: $cfgPath"
 
+# Tu cap nhat: agent thoat ma 75 -> pfh_agent tu chay lai chinh no (vong lap trong __main__), con task restart-on-failure la lop du phong.
 $taskName = "PrintFarHome Agent"
 $vpyw = Join-Path $dir "Scripts\pythonw.exe"
 $action = New-ScheduledTaskAction -Execute $vpyw -Argument "-m pfh_agent --config `"$cfgPath`""

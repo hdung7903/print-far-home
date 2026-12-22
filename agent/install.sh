@@ -153,6 +153,8 @@ if [ -n "$ADMIN_GROUP" ]; then
     useradd -r -M -d /nonexistent -s /sbin/nologin pfh-agent
   usermod -a -G "$ADMIN_GROUP" pfh-agent
   RUN_USER=pfh-agent
+  # Tự cập nhật: agent pip-install vào chính venv này nên user dịch vụ phải ghi được vào đó.
+  chown -R pfh-agent /opt/pfh-agent 2>/dev/null || true
   log "Agent chạy bằng user pfh-agent (nhóm $ADMIN_GROUP)"
 else
   log "CẢNH BÁO: không tìm thấy nhóm quản trị CUPS, agent sẽ chạy bằng root"
@@ -200,6 +202,7 @@ StateDirectory=pfh-agent
 ProtectSystem=full
 ProtectHome=true
 PrivateTmp=true
+# Restart=always: agent thoát mã 75 sau khi tự cập nhật và được systemd bật lại
 Restart=always
 RestartSec=3
 

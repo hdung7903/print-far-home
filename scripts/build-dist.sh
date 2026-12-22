@@ -27,6 +27,7 @@ mkdir -p "$STAGE/pfh-agent"
   | (cd "$STAGE/pfh-agent" && tar -xf -)
 (cd "$STAGE" && tar -czf "$OUT/pfh_agent.tar.gz" pfh-agent)
 cp "$ROOT/agent/install.sh" "$ROOT/agent/install.ps1" "$OUT/"
+sed -n 's/^__version__ = "\(.*\)"/\1/p' "$ROOT/agent/pfh_agent/__init__.py" > "$OUT/VERSION"
 if command -v sha256sum >/dev/null 2>&1; then h=$(sha256sum "$OUT/pfh_agent.tar.gz" | cut -d' ' -f1)
 else h=$(shasum -a 256 "$OUT/pfh_agent.tar.gz" | cut -d' ' -f1); fi
 log "Xong: $OUT/pfh_agent.tar.gz (sha256 $h)"

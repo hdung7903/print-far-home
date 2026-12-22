@@ -33,5 +33,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "tar that bai (ma $LASTEXITCODE)" }
 } finally { Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue }
 Copy-Item (Join-Path $src "install.sh"), (Join-Path $src "install.ps1") $out
+$ver = [regex]::Match((Get-Content (Join-Path $src "pfh_agent\__init__.py") -Raw), '__version__ = "([^"]+)"').Groups[1].Value
+[IO.File]::WriteAllText((Join-Path $out "VERSION"), $ver + "`n")
 $h = (Get-FileHash (Join-Path $out "pfh_agent.tar.gz") -Algorithm SHA256).Hash.ToLower()
 Write-Host "==> Xong: $out\pfh_agent.tar.gz (sha256 $h)"
