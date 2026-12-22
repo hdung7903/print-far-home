@@ -84,7 +84,7 @@ export default function BackupRestore() {
             {preview.foreign && (
               <label className="flex min-h-[44px] items-start gap-2 text-sm text-err">
                 <input type="checkbox" className="mt-1" checked={foreignOk} onChange={(e) => setForeignOk(e.target.checked)} />
-                <span><strong>File này không phải do hub này tạo.</strong> Tôi hiểu rủi ro và vẫn muốn khôi phục từ file này.</span>
+                <span><strong>File này không phải do hub này tạo</strong> (hoặc đã bị sửa, hay SECRET_KEY đã đổi từ lúc sao lưu). Tôi hiểu rủi ro và vẫn muốn khôi phục từ file này.</span>
               </label>
             )}
             <div>
