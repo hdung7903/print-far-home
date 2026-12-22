@@ -16,6 +16,16 @@ test('devices page shows printer supply meters', async ({ page }) => {
   await expect(page.getByRole('meter', { name: /Mực/ }).first()).toHaveAttribute('aria-valuenow', '18');
 });
 
+test('devices page: generic-driver warning and failed test print shown in red', async ({ page }) => {
+  await adminLogin(page);
+  await page.goto('/#/devices');
+  await expect(page.getByText('Driver chung', { exact: true })).toBeVisible();
+  await expect(page.getByText(/support\.brother\.com, agent tự nhận lại/)).toBeVisible();
+  const row = page.getByRole('listitem').filter({ hasText: 'Brother DCP-L2540DW' }).last();
+  await row.getByRole('button', { name: /In thử/ }).click();
+  await expect(row.getByRole('alert')).toContainText('SumatraPDF không gửi được trang nào', { timeout: 15000 });
+});
+
 test('settings: backup section and push toggle', async ({ page }) => {
   await adminLogin(page);
   await page.goto('/#/settings?s=backup');

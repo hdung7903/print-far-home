@@ -183,6 +183,20 @@ def evaluate_driver(model: str, driver: Optional[str]) -> Dict[str, Any]:
     return {"match": match, "level": level, "generic": bool(gen), "generic_reason": gen, "third_party": third}
 
 
+def generic_driver_flag(name: str, driver: str) -> Dict[str, Any]:
+    """Optional printer-list fields (CONTRACT-v9): {} for a proper driver, else
+    {"driver_generic": True, "driver_hint": <one Vietnamese sentence>}."""
+    ev = evaluate_driver(name, driver)
+    if not ev["generic"]:
+        return {}
+    toks = model_tokens(name) or model_tokens(driver)
+    model = toks[0] if toks else "Brother"
+    return {"driver_generic": True,
+            "driver_hint": ("Đang dùng driver chung '%s' (%s): in được cơ bản nhưng có thể thiếu tính năng hoặc in sai. "
+                            "Cài driver chính hãng %s từ support.brother.com, agent tự nhận lại."
+                            % (driver, ev["generic_reason"], model))[:300]}
+
+
 def expects_duplex(model: str) -> bool:
     """Brother model suffix with a D (HL-L2321D, DCP-L2540DW, MFC-L2700DN) = automatic duplex."""
     for t in model_tokens(model):

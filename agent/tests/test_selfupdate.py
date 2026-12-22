@@ -232,4 +232,4 @@ def test_windows_supervisor_logs_child_output_to_state_dir(tmp_path, monkeypatch
     monkeypatch.setattr(subprocess, "call", fake_call)
     assert bootstrap._supervise([]) == 0
     assert seen[0][0] is not subprocess.DEVNULL and seen[0][1] == subprocess.STDOUT
-    assert (tmp_path / "agent.log").read_bytes() == b"child says hi\n"
+    assert (tmp_path / "agent-console.log").read_bytes() == b"child says hi\n"

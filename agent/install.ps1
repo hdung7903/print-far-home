@@ -2,6 +2,10 @@
 # Usage (PowerShell):  $env:PFH_SERVER="https://print.example.com"; $env:PFH_TOKEN="xxxx"; irm $env:PFH_SERVER/agent/install.ps1 | iex
 # PFH_TOKEN co the de trong: installer se chay "pfh-agent pair" (ghep noi bang ma) truoc khi bat task.
 $ErrorActionPreference = "Stop"
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$sumatraVersion = "3.6.1"
+$sumatraSha256_64 = "98b33a518d42986856d225064b0cd2d3643ecf78cbf84ab873d26cc51877a544"
+$sumatraSha256_32 = "670e694a5c91633d28ab0df689b4dbf92021183cfe82270ae552cb617a0a07ed"
 if (-not $env:PFH_SERVER) { throw "Thieu PFH_SERVER" }
 $server = $env:PFH_SERVER.TrimEnd("/")
 
@@ -40,6 +44,7 @@ function Test-Python($exe) {
 
 # Only well-known locations, never a recursive search; every candidate must pass Test-Python.
 function Find-Python {
+    if ($env:PFH_PYTHON -and (Test-Path $env:PFH_PYTHON -PathType Leaf) -and (Test-Python $env:PFH_PYTHON)) { return $env:PFH_PYTHON }
     $py = Get-Command py -ErrorAction SilentlyContinue
     if ($py -and $py.Source -notmatch "WindowsApps") {
         try {
@@ -61,10 +66,14 @@ function Find-Python {
 }
 
 function Find-Sumatra {
+    if ($env:PFH_SUMATRA -and (Test-Path $env:PFH_SUMATRA -PathType Leaf) -and ([IO.Path]::GetFileName($env:PFH_SUMATRA) -like "SumatraPDF*.exe")) { return $env:PFH_SUMATRA }
     $c = @("$env:ProgramFiles\SumatraPDF\SumatraPDF.exe", "${env:ProgramFiles(x86)}\SumatraPDF\SumatraPDF.exe",
            "$env:LOCALAPPDATA\SumatraPDF\SumatraPDF.exe", "$env:LOCALAPPDATA\Microsoft\WinGet\Links\SumatraPDF.exe")
     $hit = $c | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
     if ($hit) { return $hit }
+    # PATH last: well-known install folders win over anything a user-writable PATH entry provides.
+    $pathExe = Get-Command SumatraPDF.exe -ErrorAction SilentlyContinue
+    if ($pathExe) { return $pathExe.Source }
     $pk = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages"
     if (Test-Path $pk) {
         $f = Get-ChildItem -Path $pk -Filter "SumatraPDF*.exe" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -76,6 +85,13 @@ function Find-Sumatra {
 # winget returns non-zero when the package is already installed / nothing to upgrade: not an error.
 $wingetOk = @(0, -1978335189, -1978335188, -1978335135)  # 0x8A15002B already installed; 0x8A15002C, 0x8A150061 no applicable upgrade
 function Install-Winget($id) {
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+        if ($id -eq "SumatraPDF.SumatraPDF") {
+            Install-SumatraPortable
+            return
+        }
+        throw "winget khong co san. Hay cai Python 3.12 tu https://www.python.org/downloads/windows/ (chon Add python.exe to PATH) hoac dat PFH_PYTHON roi chay lai."
+    }
     winget install -e --id $id --accept-package-agreements --accept-source-agreements
     $code = $LASTEXITCODE
     if ($code -ne 0 -and $wingetOk -notcontains $code) {
@@ -84,21 +100,46 @@ function Install-Winget($id) {
     Refresh-Path
 }
 
+function Install-SumatraPortable {
+    $arch = if ([Environment]::Is64BitOperatingSystem) { "64" } else { "32" }
+    $expected = if ($arch -eq "64") { $sumatraSha256_64 } else { $sumatraSha256_32 }
+    # 64-bit: SumatraPDF-<v>-64.zip, 32-bit: SumatraPDF-<v>.zip; each holds a single SumatraPDF-<v>-<arch>.exe
+    $name = if ($arch -eq "64") { "SumatraPDF-$sumatraVersion-64.zip" } else { "SumatraPDF-$sumatraVersion.zip" }
+    $url = "https://www.sumatrapdfreader.org/dl/rel/$sumatraVersion/$name"
+    $zip = Join-Path $env:TEMP "SumatraPDF-$sumatraVersion-$arch.zip"
+    $tmp = Join-Path $env:TEMP ([Guid]::NewGuid().ToString())
+    try {
+        Invoke-WebRequest $url -OutFile $zip -UseBasicParsing
+        $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+        if ($got -ne $expected) { Remove-Item $zip -ErrorAction SilentlyContinue; throw "SHA-256 SumatraPDF khong khop: $got" }
+        Expand-Archive -Path $zip -DestinationPath $tmp -Force
+        $exe = Get-ChildItem $tmp -Filter "SumatraPDF*.exe" -Recurse | Select-Object -First 1
+        if (-not $exe) { throw "Goi SumatraPDF khong co SumatraPDF.exe" }
+        $dest = Join-Path $env:LOCALAPPDATA "SumatraPDF"
+        New-Item -ItemType Directory -Path $dest -Force | Out-Null
+        Move-Item $exe.FullName (Join-Path $dest "SumatraPDF.exe") -Force
+    } catch {
+        throw ("Khong tai/giai nen duoc SumatraPDF: " + $_.Exception.Message + ". Hay tai SumatraPDF thu cong va chep SumatraPDF.exe vao %LOCALAPPDATA%\SumatraPDF, hoac dat PFH_SUMATRA=<duong dan SumatraPDF.exe> roi chay lai.")
+    } finally {
+        Remove-Item $zip,$tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Refresh-Path
 $py = Find-Python
 if (-not $py) {
     Write-Host "==> Cai Python 3.12 bang winget"
     Install-Winget "Python.Python.3.12"
     $py = Find-Python
-    if (-not $py) { throw "Khong tim thay Python sau khi cai (ma winget $LASTEXITCODE). Mo lai PowerShell va chay lai." }
+    if (-not $py) { throw "Khong tim thay Python sau khi cai. Hay cai Python 3.12 tu https://www.python.org/downloads/windows/ (chon Add python.exe to PATH) hoac dat PFH_PYTHON roi chay lai." }
 }
 
 $sumatra = Find-Sumatra
 if (-not $sumatra) {
-    Write-Host "==> Cai SumatraPDF bang winget"
+    Write-Host "==> Cai SumatraPDF"
     Install-Winget "SumatraPDF.SumatraPDF"
     $sumatra = Find-Sumatra
-    if (-not $sumatra) { throw "Van khong tim thay SumatraPDF sau khi cai (ma winget $LASTEXITCODE). Hay cai thu cong (https://www.sumatrapdfreader.org) roi chay lai." }
+    if (-not $sumatra) { throw "Van khong tim thay SumatraPDF. Chep SumatraPDF.exe vao %LOCALAPPDATA%\SumatraPDF\ hoac dat `$env:PFH_SUMATRA='F:\path\SumatraPDF.exe'` roi chay lai." }
 }
 
 $dir = Join-Path $env:LOCALAPPDATA "pfh-agent"

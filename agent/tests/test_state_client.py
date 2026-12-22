@@ -117,3 +117,33 @@ def test_store_prunes_old_entries_and_corrupt(tmp_path, caplog):
     with caplog.at_level("WARNING"):
         assert JobStore(str(p)).get("new") is None
     assert "state rỗng" in caplog.text
+
+
+def test_printing_message_refresh_throttled_and_cleared(tmp_path, monkeypatch):
+    monkeypatch.setattr(cl, "JOB_POLL", 0.01)
+    clock = [1000.0]
+    monkeypatch.setattr(cl.time, "time", lambda: clock[0])
+    b = FakeBackend("printing")
+    a = make_agent(tmp_path, b)
+    run = cl.JobRun("j9")
+    run.handle = "Q-1"
+    a.jobs["j9"] = run
+    seq = ["", "hết giấy", "hết giấy", "offline", "offline", "", "done"]
+    n = {"i": 0}
+
+    def jm(h):
+        return seq[min(n["i"], len(seq) - 1)]
+    b.job_message = jm
+
+    def js(h):
+        i = n["i"]
+        n["i"] += 1
+        clock[0] += 3.0
+        if i >= len(seq) - 1:
+            return "completed"
+        return "printing"
+    b.job_state = js
+    asyncio.run(a._monitor(run))
+    msgs = [m["message"] for m in a.sent if m["status"] == "printing"]
+    # "hết giấy" first (t>=10 since start), "offline" refreshed only 10 s later is throttled, clearing is immediate
+    assert msgs == ["hết giấy", "Đang in"]   # offline throttled (<10 s), clearing immediate

@@ -35,6 +35,9 @@ export type Printer = {
   connection: "usb" | "network" | "other";
   is_default: boolean;
   capabilities: Capabilities;
+  /** Admin only (docs/CONTRACT-v9.md): the agent found a generic/class driver. Old agents omit both. */
+  driver_generic?: boolean;
+  driver_hint?: string;
   status?: PrinterReport | null;
   /** Admin paused dispatch for this printer (docs/CONTRACT-v8.md): jobs wait in the hub queue. */
   paused?: boolean;
@@ -230,7 +233,8 @@ export type RestoreResult = {
 };
 export type TelegramCfg = { configured: boolean; chat_id: string; bot_token_hint: string };
 
-export type DashboardPrinter = { agent_id: string; agent_name: string; printer_id: string; name: string; state: PrinterState; message: string; online: boolean };
+export type DashboardPrinter = { agent_id: string; agent_name: string; printer_id: string; name: string; state: PrinterState; message: string; online: boolean;
+  driver_generic?: boolean; driver_hint?: string };
 export type Dashboard = {
   printers: DashboardPrinter[];
   today: { jobs: number; pages: number; failed: number };

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import platform
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -344,5 +345,11 @@ def diagnose(dl: Deadline, runner: Optional[Callable[..., Any]] = None, duplex_f
         if not queues and devices:
             pass  # queue_exists check below reports it
         checks += queue_checks(devices, queues, is_win=True)
+    try:
+        from ..state import default_state_path
+        checks.append(chk("agent_log", "ok", "File log của agent: %s (xoay vòng 1 MB x 3)." %
+                          os.path.join(os.path.dirname(default_state_path()), "agent.log")))
+    except Exception:
+        pass
     checks.append(chk("permissions", "ok", "Windows không yêu cầu quyền Administrator để in; agent chạy bằng user hiện tại."))
     return os_info, devices, checks

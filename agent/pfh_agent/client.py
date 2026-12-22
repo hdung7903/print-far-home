@@ -25,6 +25,7 @@ log = logging.getLogger("pfh_agent.client")
 PRINTER_POLL = 5.0
 PRINTER_RESEND = 60.0
 JOB_POLL = 3.0
+MSG_REFRESH_MIN = 10.0
 STATUS_POLL = 60.0
 STATUS_RESEND = 600.0
 JOB_TIMEOUT = 30 * 60
@@ -545,11 +546,17 @@ class Agent:
             if run.canceled:  # cancel arrived before handle existed
                 await asyncio.to_thread(self.backend.cancel, run.handle)
             deadline = time.time() + JOB_TIMEOUT
+            last_m, last_sent = "", 0.0
             while True:
                 await asyncio.sleep(JOB_POLL)
                 state = await asyncio.to_thread(self.backend.job_state, run.handle)
                 if state == "printing":
                     self._persist(run)
+                    m = await asyncio.to_thread(self.backend.job_message, run.handle) or ""
+                    if m != last_m and not run.canceled and (not m or time.time() - last_sent >= MSG_REFRESH_MIN):
+                        # e.g. spooler job stuck on an error; at most one refresh per 10 s, clearing is immediate
+                        await self._status(run, "printing", m or "Đang in")
+                        last_m, last_sent = m, time.time()
                 if run.canceled:
                     await self._status(run, "canceled", "Đã hủy")
                     return

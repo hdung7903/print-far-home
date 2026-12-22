@@ -10,6 +10,7 @@ from . import __version__
 from . import bootstrap
 from .selfupdate import RESTART_EXIT_CODE
 from .config import ConfigError, load_config
+from .state import default_state_path
 
 
 def make_backend(cfg):
@@ -28,21 +29,117 @@ def _start_health_timer() -> None:
     t.start()
 
 
+class _Redact(logging.Filter):
+    """Defence in depth: the token must never reach a log file even if some message includes it."""
+    def __init__(self) -> None:
+        super().__init__()
+        self.secrets: list = []
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if self.secrets:
+            try:
+                msg = record.getMessage()
+            except Exception:
+                return True
+            if any(sec in msg for sec in self.secrets):
+                for sec in self.secrets:
+                    msg = msg.replace(sec, "***")
+                record.msg, record.args = msg, None
+        return True
+
+
+class _RedactFormatter(logging.Formatter):
+    """Also scrubs tracebacks (exc_info / exc_text / stack_info), which the filter cannot reach."""
+    def __init__(self, fmt: str, redact: "_Redact") -> None:
+        super().__init__(fmt)
+        self.redact = redact
+
+    def format(self, record: logging.LogRecord) -> str:
+        out = super().format(record)
+        for sec in self.redact.secrets:
+            out = out.replace(sec, "***")
+        return out
+
+
+def log_file_path() -> str:
+    return os.path.join(os.path.dirname(default_state_path()), "agent.log")
+
+
+try:
+    from logging.handlers import RotatingFileHandler as _RFH
+except Exception:  # pragma: no cover
+    _RFH = logging.FileHandler
+
+
+class _SafeRotatingFileHandler(_RFH):
+    """Windows: rename fails (PermissionError) while another process, e.g. an old 1.2.0 supervisor, holds
+    agent.log open as the child's stdout. Never spam tracebacks: fall back once to agent.<pid>.log, and
+    if that rotation fails too stop rotating."""
+    _fell_back = False
+
+    def doRollover(self) -> None:
+        try:
+            super().doRollover()
+            return
+        except OSError:
+            pass
+        if not self._fell_back:
+            self._fell_back = True
+            self.baseFilename = os.path.join(os.path.dirname(self.baseFilename), "agent.%d.log" % os.getpid())
+        else:
+            self.maxBytes = 0  # no more rotation attempts
+        try:
+            if self.stream:
+                self.stream.close()
+            self.stream = self._open()
+        except OSError:
+            self.stream = None
+            self.maxBytes = 0
+
+
+def setup_logging() -> _Redact:
+    """stderr everywhere (journald on Linux). Windows additionally gets a rotating file
+    %LOCALAPPDATA%\\pfh-agent\\agent.log (1 MB x 3): pythonw has no console to read."""
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    redact = _Redact()
+    fmt = _RedactFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s", redact)
+    handlers: list = []
+    # Supervised on Windows: stderr is agent-console.log (rotates only at supervisor start), keep it for crashes only
+    supervised = sys.platform == "win32" and bool(os.environ.get("PFH_SUPERVISED"))
+    if sys.stderr is not None and not supervised:
+        handlers.append(logging.StreamHandler(sys.stderr))
+    if sys.platform == "win32":
+        try:
+            path = log_file_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            handlers.append(_SafeRotatingFileHandler(path, maxBytes=1024 * 1024, backupCount=3, encoding="utf-8"))
+        except OSError as e:
+            if sys.stderr is not None:
+                sys.stderr.write("pfh-agent: cannot open log file: %s\n" % e)
+    for h in handlers:
+        h.setFormatter(fmt)
+        h.addFilter(redact)
+        root.addHandler(h)
+    for noisy in ("httpx", "httpcore", "websockets"):  # request URLs / headers
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    return redact
+
+
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "pair":
         from .pair import run_pair
         return run_pair(args[1:])
-    logging.basicConfig(
-        stream=sys.stderr, level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    redact = setup_logging()
     log = logging.getLogger("pfh_agent")
     try:
         cfg = load_config(argv)
     except ConfigError as e:
         log.error("Cấu hình lỗi / config error: %s", e)
         return 2
+    if getattr(cfg, "token", None):
+        redact.secrets.append(cfg.token)
     log.info("Print Far Home agent %s, server=%s", __version__, cfg.server)
     _start_health_timer()
     from .client import Agent
