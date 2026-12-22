@@ -1,6 +1,6 @@
 # Changelog
 
-## Chưa phát hành
+## v2.6.0
 - **Đăng nhập bằng passkey (Face ID / vân tay) trên trang in công khai**: đỡ phải nhớ mật khẩu chia sẻ khi đi xa nhà.
   - Cần `PUBLIC_URL=https://tên-miền` (không phải địa chỉ IP); trang quản trị trên tailnet không dùng passkey. `/api/whoami` trả `passkeys: true/false` cho trang in.
   - Người đã đăng nhập (bằng mật khẩu chung hoặc link mời) bấm "Lưu passkey" hoặc mở "Passkey của tôi" để thêm; lần sau bấm "Đăng nhập bằng passkey" (hoặc chọn passkey ở gợi ý tự điền của bàn phím). Passkey đăng nhập đúng danh tính đã tạo ra nó: người có tên (link mời) hay khách dùng mật khẩu chung.
