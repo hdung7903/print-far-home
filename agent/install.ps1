@@ -101,14 +101,16 @@ function Install-Winget($id) {
 function Install-SumatraPortable {
     $arch = if ([Environment]::Is64BitOperatingSystem) { "64" } else { "32" }
     $expected = if ($arch -eq "64") { $sumatraSha256_64 } else { $sumatraSha256_32 }
-    $url = "https://www.sumatrapdfreader.org/dl/rel/$sumatraVersion/SumatraPDF-$sumatraVersion-$arch.zip"
+    # 64-bit: SumatraPDF-<v>-64.zip, 32-bit: SumatraPDF-<v>.zip; each holds a single SumatraPDF-<v>-<arch>.exe
+    $name = if ($arch -eq "64") { "SumatraPDF-$sumatraVersion-64.zip" } else { "SumatraPDF-$sumatraVersion.zip" }
+    $url = "https://www.sumatrapdfreader.org/dl/rel/$sumatraVersion/$name"
     $zip = Join-Path $env:TEMP "SumatraPDF-$sumatraVersion-$arch.zip"
     $tmp = Join-Path $env:TEMP ([Guid]::NewGuid().ToString())
     Invoke-WebRequest $url -OutFile $zip -UseBasicParsing
     $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
     if ($got -ne $expected) { Remove-Item $zip -ErrorAction SilentlyContinue; throw "SHA-256 SumatraPDF khong khop: $got" }
     Expand-Archive -Path $zip -DestinationPath $tmp -Force
-    $exe = Get-ChildItem $tmp -Filter "SumatraPDF.exe" -Recurse | Select-Object -First 1
+    $exe = Get-ChildItem $tmp -Filter "SumatraPDF*.exe" -Recurse | Select-Object -First 1
     if (-not $exe) { throw "Goi SumatraPDF khong co SumatraPDF.exe" }
     $dest = Join-Path $env:LOCALAPPDATA "SumatraPDF"
     New-Item -ItemType Directory -Path $dest -Force | Out-Null
@@ -127,7 +129,7 @@ if (-not $py) {
 
 $sumatra = Find-Sumatra
 if (-not $sumatra) {
-    Write-Host "==> Cai SumatraPDF bang winget"
+    Write-Host "==> Cai SumatraPDF"
     Install-Winget "SumatraPDF.SumatraPDF"
     $sumatra = Find-Sumatra
     if (-not $sumatra) { throw "Van khong tim thay SumatraPDF. Chep SumatraPDF.exe vao %LOCALAPPDATA%\SumatraPDF\ hoac dat `$env:PFH_SUMATRA='F:\path\SumatraPDF.exe'` roi chay lai." }
