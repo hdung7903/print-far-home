@@ -5,6 +5,17 @@
 
 @layer base {
   html { -webkit-text-size-adjust: 100%; }
+  /* Last-resort net: a stray wide element must never make the page pan sideways
+     (clip, unlike hidden, creates no scroll container so sticky keeps working). */
+  html, body { overflow-x: clip; max-width: 100%; }
+  @supports not (overflow-x: clip) { body { overflow-x: hidden; } }
+  .flex > .input { min-width: 0; }
+  input, select, textarea { max-width: 100%; }
+  /* iOS date/time controls have a large intrinsic width and refuse to shrink. */
+  @media (pointer: coarse) {
+    input[type="date"], input[type="time"] { display: block; min-width: 0; -webkit-appearance: none; appearance: none; }
+    input::-webkit-date-and-time-value { text-align: left; min-height: 1.5em; }
+  }
   body {
     @apply bg-paper font-sans text-sm text-ink antialiased;
     font-variant-numeric: tabular-nums;
@@ -27,7 +38,7 @@
   .btn-quiet { @apply btn text-ink hover:bg-sunken; }
   .btn-danger { @apply btn border border-err/50 bg-surface text-err hover:bg-err-soft; }
   .btn-sm { @apply !min-h-[36px] !px-3 !py-1; }
-  .input { @apply min-h-[44px] w-full rounded border border-line-strong bg-surface px-3 py-2 text-sm text-ink; }
+  .input { @apply min-h-[44px] w-full min-w-0 rounded border border-line-strong bg-surface px-3 py-2 text-sm text-ink transition-colors hover:border-muted focus:border-ink; }
   .label { @apply mb-1 block text-xs font-medium text-muted; }
   .badge { @apply inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium; }
   .tone-ok { @apply bg-ok-soft text-ok; }
@@ -36,4 +47,11 @@
   .tone-accent { @apply bg-accent-soft text-accent; }
   .tone-mute { @apply bg-sunken text-muted; }
   .safe-b { padding-bottom: var(--safe-bottom); }
+}
+
+/* iOS Safari zooms the whole page (and leaves it zoomed, shifting the right edge off
+   screen) when a focused field is under 16px. Touch devices get 16px fields. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
+  select, textarea { font-size: 16px; }
 }

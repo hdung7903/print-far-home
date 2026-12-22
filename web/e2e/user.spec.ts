@@ -7,7 +7,7 @@ async function login(page: Page) {
   await page.goto('/');
   await page.getByLabel('Mật khẩu', { exact: true }).fill('share1234');
   await page.getByRole('button', { name: 'Đăng nhập' }).click();
-  await expect(page.getByRole('heading', { name: /Thả file/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /Thả file|Chọn file để in/ })).toBeVisible();
 }
 
 test('print page: upload PDF, preview, options, copies, print', async ({ page }) => {
@@ -69,4 +69,18 @@ test('share target: confirm chip before importing a link', async ({ page }) => {
   await expect(chip.getByText('https://example.com/chia-se.pdf')).toBeVisible();
   await chip.getByRole('button', { name: 'Nhập link' }).click();
   await expect(page.getByRole('list', { name: 'Danh sách file' }).getByText('chia-se.pdf')).toBeVisible();
+});
+
+test('no horizontal overflow at 320px (print + history)', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await login(page);
+  const fits = () => page.evaluate(() => {
+    // Measure without the overflow-x: clip safety net so it can't mask a real overflow.
+    for (const el of [document.documentElement, document.body]) el.style.overflowX = 'visible';
+    return document.documentElement.scrollWidth <= window.innerWidth;
+  });
+  expect(await fits()).toBe(true);
+  await page.getByRole('button', { name: 'Lịch sử' }).click();
+  await expect(page.getByRole('heading', { name: 'Lịch sử của tôi' })).toBeVisible();
+  expect(await fits()).toBe(true);
 });

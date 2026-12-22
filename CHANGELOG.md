@@ -8,6 +8,7 @@
   - Passkey của khách **mất hiệu lực** khi đổi hoặc tắt mật khẩu chia sẻ ("Thu hồi mọi phiên" cũng xóa passkey); passkey của người có tên mất khi người đó bị khóa, bị xóa hoặc bị thu hồi phiên.
   - Quản trị: trang Người dùng liệt kê và xóa passkey của từng người, và của khách dùng mật khẩu chung. Nhật ký quản trị ghi `passkey_register`, `passkey_login`, `passkey_login_fail`, `passkey_delete`, `passkey_rename`. Xem `docs/passkeys.md`.
   - Thêm phụ thuộc `webauthn` (py_webauthn) vào `server/requirements.txt`.
+- **Web, trang in gọn và đẹp hơn**: sửa trang bị lệch ngang trên iPhone Safari (ô nhập dưới 16px làm Safari tự phóng to, ô ngày/chọn trong lưới không co lại được); ô nhập trên thiết bị cảm ứng luôn 16px, mọi trang có lưới an toàn chống tràn ngang. Màn hình chọn file trên điện thoại đổi thành "Chọn file để in" với nút lớn (ẩn gợi ý kéo thả / Ctrl+V), ô dán link xếp dọc vừa khít 320-430px. Trên máy tính chia hai cột (vùng thả file bên trái, máy in + dán link bên phải; sau khi chọn file thì danh sách bên trái, xem trước tờ giấy bên phải). Thanh trạng thái lệnh in vừa màn hình 320px.
 
 ## v2.5.5
 - **Agent 1.2.4, Windows phát hiện hết giấy / hết mực** (chỉ đọc, không ảnh hưởng việc in):

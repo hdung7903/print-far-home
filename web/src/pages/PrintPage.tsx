@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, ChevronDown, ChevronUp, SlidersHorizontal, X } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronUp, Printer as PrinterIcon, SlidersHorizontal, X } from "lucide-react";
 import { api, pageImageUrl, uploadFile, uploadVersion } from "../api";
 import type { Me, PrintOptions, Printer, Upload } from "../types";
 import OptionsSheet from "../components/OptionsSheet";
@@ -273,7 +273,7 @@ export default function PrintPage({ me }: { me: Me }) {
   const hasItems = items.length > 0;
 
   return (
-    <div className={cn("mx-auto w-full max-w-3xl", hasItems && "pb-[200px] md:pb-32")}>
+    <div className={cn("mx-auto w-full min-w-0 max-w-5xl", hasItems && "pb-[200px] md:pb-32")}>
       {showWho && (
         <p className="mb-3 text-xs text-muted">
           Đang dùng tên: <span className="font-medium text-ink">{me.person?.name ?? (isAdmin ? "Chủ máy" : "Khách")}</span>
@@ -327,11 +327,25 @@ export default function PrintPage({ me }: { me: Me }) {
         onFiles={addFiles} onLink={importLink} maxMb={me.max_upload_mb} exts={exts} officeSupported={me.office_supported}
         compact={false} linkBusy={linkBusy} linkError={linkError} clearLinkError={() => setLinkError("")}
         linkValue={linkValue} setLinkValue={setLinkValue}
+        aside={(
+          <button type="button" onClick={() => setPrinterOpen(true)} aria-haspopup="dialog"
+            className="flex min-h-[56px] w-full items-center justify-between gap-3 rounded-lg border border-line bg-surface px-4 py-3 text-left text-sm transition-colors hover:bg-sunken">
+            <span className="flex min-w-0 items-center gap-3">
+              <PrinterIcon className="h-[18px] w-[18px] shrink-0 text-muted" aria-hidden strokeWidth={1.75} />
+              <span className="min-w-0">
+                <span className="block truncate font-medium">{selected?.name ?? "Chưa có máy in"}</span>
+                {st && <span className="flex items-center gap-1.5 text-xs text-muted"><span className={cn("h-2 w-2 shrink-0 rounded-full", TONE_DOT[st.tone])} aria-hidden /><span className="truncate">{st.label}</span></span>}
+              </span>
+            </span>
+            <ChevronDown className="h-4 w-4 shrink-0 text-muted" aria-hidden strokeWidth={1.75} />
+          </button>
+        )}
       />
       )}
 
       {hasItems && (
-        <div className="space-y-4">
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-start lg:gap-6">
+         <div className="min-w-0 space-y-4">
           <div className="card">
           <ul className="divide-y divide-line" aria-label="Danh sách file">
             {items.map((it) => {
@@ -371,20 +385,20 @@ export default function PrintPage({ me }: { me: Me }) {
           </div>
           </div>
 
-          {current?.upload && <PaperPreview upload={current.upload} opts={view} />}
-
           {selected && !selected.online && (
             <p role="status" className="flex items-start gap-2 rounded bg-warn-soft p-3 text-sm text-warn">
               <AlertTriangle className="mt-0.5 h-[18px] w-[18px] shrink-0" aria-hidden strokeWidth={1.75} />
               Máy tính ở nhà đang ngoại tuyến. Lệnh in sẽ chờ đến khi máy bật lại{!isAdmin && ". Liên hệ chủ máy nếu cần gấp"}.
             </p>
           )}
+         </div>
+         {current?.upload && <div className="card min-w-0 p-4 lg:sticky lg:top-6"><PaperPreview upload={current.upload} opts={view} /></div>}
         </div>
       )}
 
       {hasItems && (
         <div className="fixed inset-x-0 bottom-[calc(var(--nav-h)+var(--safe-bottom))] z-30 border-t border-line bg-surface md:bottom-0 md:left-rail">
-          <div className="mx-auto max-w-3xl px-4 pb-3 pt-2 md:pb-4">
+          <div className="mx-auto max-w-5xl px-4 pb-3 pt-2 md:px-8 md:pb-4">
             {(blocked || needsApproval || remaining !== null) && (
               <p role="status" className={cn("mb-1 text-xs", blocked ? "text-err" : needsApproval ? "text-warn" : "text-muted")}>
                 {overQuota ? `Vượt hạn mức hôm nay: cần ${estimate} trang, còn ${remaining}.`
