@@ -1,6 +1,6 @@
 # Changelog
 
-## Chưa phát hành
+## v2.5.3
 - **Xem nhật ký agent từ web** (agent 1.2.2): nút "Nhật ký" ở mỗi máy tính trong trang Thiết bị, và liên kết "Xem nhật ký" khi in thử lỗi. Hiện 300/1000 dòng cuối của `agent.log` (kèm `agent-console.log` nếu có), tô màu WARNING/ERROR, có Làm mới và Sao chép. Token và mã ghép nối được che; hub không lưu nhật ký. Xem `docs/CONTRACT-v9.md`.
 
 ## v2.5.2
