@@ -132,6 +132,7 @@ def prune_wheels(keep: tuple = ()) -> None:
     files.sort(key=lambda p: (os.path.basename(p) in keep, os.path.getmtime(p)), reverse=True)
     for p in files[KEEP_WHEELS:]:
         _unlink(p)
+        _unlink(p + ".sha256")
 
 
 def write_marker(from_version: str, to_version: str, prev_wheel: str = "", prev_sha256: str = "") -> None:

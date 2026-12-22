@@ -204,18 +204,39 @@ def apply(server: str, version: str, sha256: str, current: str, auto_update: boo
             pass
 
 
+def _write_private(path: str, text: str) -> None:
+    if os.path.lexists(path):
+        os.unlink(path)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+
+
+def _cached_sha(wheel: str) -> str:
+    """sha256 recorded (from the verified download) when `wheel` was cached; "" if missing/untrusted/mismatching."""
+    side = wheel + ".sha256"
+    if not bootstrap._trusted(side):
+        return ""
+    try:
+        want = open(side).read().strip()
+    except OSError:
+        return ""
+    return want if re.fullmatch(r"[0-9a-f]{64}", want) and bootstrap.sha256_file(wheel) == want else ""
+
+
 def _remember(path: str, version: str, current: str, sha: str) -> None:
     """After a successful install: cache the new wheel (max 2 kept) and write the pending-update marker that lets
     bootstrap roll back to `current` if `version` keeps failing to start. Never fails the update itself.
     prev_wheel is only set when we installed `current` by self-update earlier (its wheel is cached)."""
     try:
         prev = bootstrap.wheel_path(current)
-        prev_sha = bootstrap.sha256_file(prev) if os.path.isfile(prev) else ""
+        prev_sha = _cached_sha(prev) if os.path.isfile(prev) else ""  # hub-verified sha recorded when it was cached
         dest = bootstrap.wheel_path(version)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.copyfile(path, dest + ".tmp")
         os.chmod(dest + ".tmp", 0o600)  # bootstrap only trusts cached wheels that are ours and not group/world-writable
         os.replace(dest + ".tmp", dest)
+        _write_private(dest + ".sha256", sha)  # the sha we verified against the hub, not one recomputed later
         bootstrap.prune_wheels(keep=(os.path.basename(dest), os.path.basename(prev)))
         bootstrap.write_marker(current, version, prev if prev_sha else "", prev_sha)
     except OSError:

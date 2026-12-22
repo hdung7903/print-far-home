@@ -135,7 +135,7 @@ def test_apply_caches_wheel_writes_marker_with_previous(state, monkeypatch):
     selfupdate.apply("https://hub.example.com", "1.3.0", sha, "1.2.0")  # now 1.2.0 is cached
     m = bootstrap._read(bootstrap.marker_path())
     assert m["prev_wheel"] == bootstrap.wheel_path("1.2.0") and m["prev_sha256"] == sha
-    assert len(os.listdir(bootstrap.wheels_dir())) == 2
+    assert len([n for n in os.listdir(bootstrap.wheels_dir()) if n.endswith(".whl")]) == 2
 
 
 def test_hello_clears_marker_and_reports_rollback(state):
@@ -186,3 +186,22 @@ def test_interactive_root_skips_startup_check(monkeypatch):
     assert bootstrap._interactive_root()
     monkeypatch.setenv("INVOCATION_ID", "abc")
     assert not bootstrap._interactive_root()
+
+
+def test_remember_records_verified_sha(state, tmp_path):
+    from pfh_agent import selfupdate
+    import hashlib as _h
+    old = tmp_path / "old.whl"
+    old.write_bytes(b"old-wheel")
+    selfupdate._remember(str(old), "1.0.0", "0.9.0", _h.sha256(b"old-wheel").hexdigest())
+    new = tmp_path / "new.whl"
+    new.write_bytes(b"new-wheel")
+    selfupdate._remember(str(new), "1.1.0", "1.0.0", _h.sha256(b"new-wheel").hexdigest())
+    m = bootstrap._read(bootstrap.marker_path())
+    assert m["prev_wheel"] == bootstrap.wheel_path("1.0.0") and m["prev_sha256"] == _h.sha256(b"old-wheel").hexdigest()
+    # cached wheel swapped after caching: its recorded sha no longer matches -> no rollback target
+    with open(bootstrap.wheel_path("1.1.0"), "wb") as f:
+        f.write(b"tampered")
+    selfupdate._remember(str(new), "1.2.0", "1.1.0", _h.sha256(b"new-wheel").hexdigest())
+    m = bootstrap._read(bootstrap.marker_path())
+    assert m["prev_wheel"] == "" and m["prev_sha256"] == ""

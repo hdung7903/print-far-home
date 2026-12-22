@@ -143,10 +143,12 @@ def status_from_ipp(attrs: Dict[str, List[Any]], now: Optional[float] = None) ->
         code = _REASON_ALIASES.get(r)
         if code and code not in reasons:
             reasons.append(code)
-    names = [str(x) for x in attrs.get("marker-names", [])]
+    def _txt(v):  # IPP no-value/unknown come through as None: never show the literal "None"
+        return "" if v is None else str(v)
+    names = [_txt(x) for x in attrs.get("marker-names", [])]
     levels = attrs.get("marker-levels", [])
-    colors = [str(x) for x in attrs.get("marker-colors", [])]
-    types = [str(x) for x in attrs.get("marker-types", [])]
+    colors = [_txt(x) for x in attrs.get("marker-colors", [])]
+    types = [_txt(x) for x in attrs.get("marker-types", [])]
     markers = []
     for i, name in enumerate(names[:16]):
         lv = levels[i] if i < len(levels) else None
