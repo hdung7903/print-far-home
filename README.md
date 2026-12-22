@@ -21,7 +21,7 @@ Máy cắm máy Brother (VPS/máy chủ/PC) có thể chạy **Ubuntu/Debian, ma
 |---|---|
 | Ubuntu / Debian | `sudo sh packaging/linux/install.sh` |
 | macOS | `sudo sh packaging/macos/install.sh` |
-| Windows 10/11 | PowerShell (Admin): `powershell -ExecutionPolicy Bypass -File packaging\windows\install.ps1` |
+| Windows 10/11 | PowerShell (Admin): `powershell -ExecutionPolicy Bypass -File packaging\windows\install.ps1`; agent installer supports missing winget via SumatraPDF portable download |
 
 Script cài sẽ:
 - cài CUPS, driver Brother (brlaser/ptouch/gutenprint), LibreOffice; trên Windows thêm SumatraPDF;
