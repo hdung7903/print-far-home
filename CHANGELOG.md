@@ -24,6 +24,7 @@
 - CI GitHub Actions (server, agent, web, shell); hướng dẫn sử dụng `docs/huong-dan.md`; HEAD cho `/`, `/sw.js`, manifest.
 
 ## Unreleased (v2) — sửa lỗi bảo mật
+- **Bộ cài agent Windows**: hỗ trợ cài SumatraPDF portable khi thiếu winget và tùy chọn `PFH_SUMATRA` / `PFH_PYTHON`.
 - Review PR #3 (v2.2): installer Linux không để root chạy mã user dịch vụ ghi được (dựng lại venv bằng root, launcher root-owned, `PFH_NO_AUTO_UPDATE=1` lúc cài thì không chown);
   bot token không còn lọt vào log httpx; sao lưu có chữ ký HMAC, allowlist settings, dry-run và xác nhận file ngoài; kiểm tra số trong file sao lưu;
   offset Telegram lưu bền và nút "In ngay" idempotent; giới hạn tốc độ token cá nhân / nút Telegram; audit giới hạn 50 000 dòng.
