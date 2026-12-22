@@ -122,13 +122,14 @@ def test_wait_message_sent_at_once_count_change_throttled_and_back_at_once(tmp_p
     out = _run_monitor(tmp_path, monkeypatch, seq)
     # the switch to waiting is immediate even <10 s after another message, N 3->2->1 is throttled,
     # switching back is immediate
-    assert out == [("printing", "lỗi cũ"), ("printing", W(3)), ("printing", "Đang in"), ("completed", "Đã in xong")]
+    # (entering needs two consecutive polls, so W(3) is never shown on its own)
+    assert out == [("printing", "lỗi cũ"), ("printing", W(2)), ("printing", "Đang in"), ("completed", "Đã in xong")]
 
 
 def test_wait_count_refreshed_after_throttle_window(tmp_path, monkeypatch):
     seq = [("printing", W(3)), ("printing", W(2)), ("printing", W(1)), ("completed", "")]
     out = _run_monitor(tmp_path, monkeypatch, seq, step=6.0)
-    assert out == [("printing", W(3)), ("printing", W(1)), ("completed", "Đã in xong")]
+    assert out == [("printing", W(2)), ("completed", "Đã in xong")]   # W(1) is within 10 s of W(2): throttled
 
 
 def test_first_poll_is_immediate(tmp_path, monkeypatch):
@@ -254,3 +255,33 @@ def test_persist_writes_only_on_change(tmp_path):
     a._persist(run)
     a._persist(run)
     assert len(writes) == 2
+
+
+def test_wait_flapping_sends_few_updates(tmp_path, monkeypatch):
+    seq = [("printing", W(1) if i % 2 == 0 else "") for i in range(20)] + [("completed", "")]
+    out = _run_monitor(tmp_path, monkeypatch, seq)
+    assert [m for s_, m in out if s_ == "printing"] == []      # never two waiting polls in a row: nothing shown
+    seq = [("printing", W(1) if i % 4 < 2 else "") for i in range(40)] + [("completed", "")]
+    out = _run_monitor(tmp_path, monkeypatch, seq)
+    assert len([1 for s_, m in out if s_ == "printing"]) <= 20     # at most one enter + one leave per 4 polls
+
+
+def test_count_ahead_paused_retained_and_printing():
+    jobs = [J(1, "a", 1, status=0x1), J(2, "b", 2, status=0x2000), J(3, "c", 3), J(4, "pfh-j1.pdf", 4)]
+    assert w.WindowsBackend.count_ahead(jobs, {4}) == 1                  # paused and retained do not hold the queue
+    jobs[3]["Status"] = 0x10
+    assert w.WindowsBackend.count_ahead(jobs, {4}) == 0                  # ours is printing
+    jobs = [J(1, "x", 1), J(2, "pfh-j1.pdf", 2), J(3, "pfh-j1-2.pdf", 3), J(4, "y", 4)]
+    assert w.WindowsBackend.count_ahead(jobs, {2, 3}) == 1               # two spool ids of ours, one stranger ahead
+
+
+def test_immediate_completion_after_sumatra_exit(monkeypatch):
+    b, job = make(monkeypatch, [[]])
+    cur = {"jobs": [J(5, "pfh-j1.pdf", 1)]}
+    monkeypatch.setattr(b, "_enum_jobs", lambda p: cur["jobs"])
+    job.proc = Proc(None)
+    assert b.job_state(job) == "printing" and job.seen_spool       # seen while Sumatra runs
+    job.proc = Proc(0)
+    assert b.job_state(job) == "printing"                           # exited 0, still queued
+    cur["jobs"] = []
+    assert b.job_state(job) == "completed"                          # gone on the next poll: no grace wait

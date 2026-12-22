@@ -109,3 +109,38 @@ def simulate_with_clock(monkeypatch):
     calls = []
     monkeypatch.setattr(bootstrap.subprocess, "call", lambda *a, **k: calls.append(1) or 0)
     return bootstrap.main([]), len(calls)
+
+
+def test_windows_lock_byte_is_past_the_pid(monkeypatch):
+    import types
+    seen = []
+    fake = types.SimpleNamespace(LK_NBLCK=2)
+
+    def locking(fd, mode, n):
+        seen.append((os.lseek(fd, 0, os.SEEK_CUR), mode, n))
+    fake.locking = locking
+    monkeypatch.setitem(sys.modules, "msvcrt", fake)
+    monkeypatch.setattr(bootstrap, "_USE_MSVCRT", True)
+    f = bootstrap.acquire_lock("t.lock")
+    try:
+        assert seen == [(bootstrap.LOCK_OFFSET, 2, 1)]
+        assert open(f.name, "rb").read() == str(os.getpid()).encode()   # pid readable at offset 0
+    finally:
+        f.close()
+
+
+def test_lock_unavailable_still_supervises(monkeypatch):
+    monkeypatch.setattr(bootstrap, "_lock_supervisor", lambda: False)
+    rc, rec = simulate(monkeypatch, [75, 0])
+    assert rc == 0 and rec["workers"] == 2
+
+
+def test_worker_lock_second_worker_exits_zero(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(app, "setup_logging", lambda: app._Redact())
+    monkeypatch.setattr(app, "load_config", lambda argv: (_ for _ in ()).throw(AssertionError("must not start")))
+    held = bootstrap.acquire_lock("worker.lock")
+    try:
+        assert app.main([]) == 0
+    finally:
+        held.close()

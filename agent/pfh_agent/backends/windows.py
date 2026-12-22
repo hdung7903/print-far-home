@@ -30,11 +30,11 @@ SUMATRA_MISSING = ("Chưa cài SumatraPDF — chạy lại install.ps1 hoặc c�
                    "winget install SumatraPDF.SumatraPDF")
 SUMATRA_BAD = ("SumatraPDF.exe không dùng được: %s (%s) — hãy cài lại bản portable chính thức từ "
                "sumatrapdfreader.org (SumatraPDF-3.6.1-64.zip) hoặc chạy lại install.ps1")
-SUMATRA_MIN_SIZE = 1024 * 1024      # the real exe is ~8 MB; a stub / truncated download is far smaller
+SUMATRA_MIN_SIZE = 1024 * 1024      # the real portable exe is ~20 MB (64-bit) / ~15 MB (32-bit); a stub / truncated download is far smaller
 WAIT_MSG = "Đang chờ %d lệnh in khác trong hàng đợi Windows"
 TRACK_TIMEOUT = 120.0
 # After SumatraPDF exits 0 with no spool job of ours ever seen: sample fast for FAST_WINDOW seconds (a
-# tiny job can enter and leave the spooler between the client's 3 s polls), then keep polling until
+# tiny job can enter and leave the spooler between the client's 1 s polls), then keep polling until
 # NO_JOB_GRACE seconds after exit before declaring failure.
 FAST_WINDOW = 3.0
 FAST_STEP = 0.2
@@ -440,12 +440,14 @@ class WindowsBackend(Backend):
             job.wait_total += now - job.t_wait_since
             job.t_wait_since = None
 
+        base = job.submitted_at if job.resumed and job.submitted_at else job.started
+
         def rel(t: Optional[float]) -> str:
-            return "+%.1fs" % (t - job.started) if t is not None else "n/a"
-        exit_s = "%.1fs" % (job.t_exit - job.started) if job.t_exit is not None else "n/a"
+            return "+%.1fs" % (t - base) if t is not None else "n/a"
+        exit_s = "%.1fs" % (job.t_exit - base) if job.t_exit is not None else "n/a"
         extra = (", behind_others %.1fs (max %d)" % (job.wait_total, job.max_ahead)) if job.max_ahead else ""
         log.info("Job %s timing: sumatra_start→exit %s, spool_seen %s, left_queue %s, total %.1fs%s, result=%s%s",
-                 job.title, exit_s, rel(job.t_seen), rel(job.t_left), now - job.started, extra, state,
+                 job.title, exit_s, rel(job.t_seen), rel(job.t_left), now - base, extra, state,
                  " (resumed)" if job.resumed else "")
 
     @staticmethod
@@ -508,17 +510,19 @@ class WindowsBackend(Backend):
     def count_ahead(jobs: List[Dict[str, Any]], ours: set) -> int:
         """How many jobs that are not ours are queued before the first of ours (EnumJobs Position, else
         Submitted time). Only a count: other users' document names are never read here. Jobs that are already
-        printed / deleting / deleted / complete do not hold the queue."""
+        printed / deleting / deleted / complete / paused / retained do not hold the queue."""
         mine = [j for j in jobs if j["JobId"] in ours]
         if not mine:
             return 0
-        done = 0x80 | 0x4 | 0x100 | 0x1000
+        done = 0x80 | 0x4 | 0x100 | 0x1000 | 0x1 | 0x2000   # + paused, retained
 
         def pos(j) -> int:
             try:
                 return int(j.get("Position") or 0)
             except (TypeError, ValueError):
                 return 0
+        if any(int(j.get("Status") or 0) & 0x10 for j in mine):
+            return 0   # JOB_STATUS_PRINTING: ours is already on the printer, nobody is ahead
         my_pos = min((pos(j) for j in mine if pos(j) > 0), default=0)
         subs = [j.get("Submitted") for j in mine if j.get("Submitted") is not None]
         n = 0
@@ -543,7 +547,7 @@ class WindowsBackend(Backend):
 
         Honesty rule: "completed" needs proof that a spool job of ours existed. SumatraPDF exits 0 even
         when the driver swallowed the job, so exit code alone is not success. Trade-off: a job that is
-        spooled and printed within one sample (< FAST_STEP, plus the client's 3 s polls while Sumatra
+        spooled and printed within one sample (< FAST_STEP, plus the client's 1 s polls while Sumatra
         runs) can be missed and is then reported failed after NO_JOB_GRACE; we judge a false "failed"
         (user reprints) safer than a false "completed" (page never came out). Spooler counters are not
         available cheaply (GetPrinter level 2 has only cJobs, the current count)."""

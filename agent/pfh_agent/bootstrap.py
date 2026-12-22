@@ -301,17 +301,23 @@ def _rollback(m: dict, current: str) -> bool:
 
 LOCK_WAIT = 15.0
 LOCK_RETRY = 0.5
+LOCK_OFFSET = 1 << 20      # Windows: the locked byte lives far past the pid so other processes can still read it
+_USE_MSVCRT = os.name == "nt"
 
 
 def _try_lock(f) -> bool:
-    """One non-blocking attempt. Raises ImportError when this platform has no usable lock primitive."""
-    if os.name == "nt":
+    """One non-blocking attempt. Raises ImportError when this platform has no usable lock primitive.
+    msvcrt.locking is mandatory (a locked range cannot be read by others), hence the byte at LOCK_OFFSET
+    (Windows allows locking past EOF) while the pid sits at offset 0."""
+    if _USE_MSVCRT:
         import msvcrt
         try:
-            f.seek(0)
+            f.seek(LOCK_OFFSET)
             msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
             return False
+        finally:
+            f.seek(0)
     else:
         import fcntl
         try:
@@ -329,19 +335,17 @@ def _lock_holder(path: str) -> str:
         return "?"
 
 
-def _lock_supervisor():
-    """Take the single-supervisor lock (an OS lock on <state>/supervisor.lock, released automatically when the
-    process dies, never inherited by the worker; the holder writes its pid into the file). If another supervisor
-    holds it (e.g. an old one that is still exiting after a reinstall) wait up to LOCK_WAIT seconds, retrying every
-    LOCK_RETRY. Returns the open file, None when it stayed locked, or False when locking is impossible (then run
-    unguarded rather than not at all)."""
-    path = os.path.join(state_dir(), "supervisor.lock")
+def acquire_lock(name: str, wait: float = 0.0):
+    """Take the OS lock on <state>/<name> (released automatically when the process dies, never inherited by a
+    child; the holder writes its pid at offset 0). Retries every LOCK_RETRY up to `wait` seconds. Returns the open
+    file, None when it stayed locked, or False when locking is impossible (the caller then runs unguarded)."""
+    path = os.path.join(state_dir(), name)
     try:
         ensure_private_dir(state_dir())
         f = open(path, "a+b")
     except OSError:
         return False
-    deadline = time.time() + LOCK_WAIT
+    deadline = time.time() + wait
     try:
         while not _try_lock(f):
             if time.time() >= deadline:
@@ -359,6 +363,11 @@ def _lock_supervisor():
     except OSError:
         pass
     return f
+
+
+def _lock_supervisor():
+    """Single-supervisor lock; waits up to LOCK_WAIT for an old supervisor that is still exiting."""
+    return acquire_lock("supervisor.lock", LOCK_WAIT)
 
 
 def _supervise(argv: list) -> int:
