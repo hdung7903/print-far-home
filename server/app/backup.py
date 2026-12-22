@@ -10,7 +10,7 @@ from . import config, db, devicetokens, notify
 
 VERSION = 1
 MAX_BYTES = 2 * 1024 * 1024
-SETTINGS_SECRET_KEYS = (notify.TOKEN_KEY,)
+SETTINGS_SECRET_KEYS = (notify.TOKEN_KEY, "share_password")  # scrypt hash: offline-guessable, treat as secret
 # Only settings the app really reads/writes may come back from a file. Each value is checked by a validator below.
 SHORTCUT_RE = re.compile(r"^https://www\.icloud\.com/shortcuts/[A-Za-z0-9]{8,64}$")
 SETTINGS_ALLOWED = ("telegram_bot_token", "telegram_chat_id", "shortcut_url", "setup_done", "share_password",
@@ -28,8 +28,19 @@ class ForeignBackup(BackupError):
     """The file carries no valid signature of this hub (made elsewhere, edited, or SECRET_KEY changed)."""
 
 
+def _norm(v):
+    """Make the signed form survive a browser JSON.parse/stringify round trip (1.0 comes back as 1)."""
+    if isinstance(v, float) and v.is_integer() and abs(v) < 2 ** 53:
+        return int(v)
+    if isinstance(v, dict):
+        return {k: _norm(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_norm(x) for x in v]
+    return v
+
+
 def _canon(d: dict) -> bytes:
-    return json.dumps({k: v for k, v in d.items() if k != "sig"}, sort_keys=True, separators=(",", ":"),
+    return json.dumps(_norm({k: v for k, v in d.items() if k != "sig"}), sort_keys=True, separators=(",", ":"),
                       ensure_ascii=False, allow_nan=False).encode()
 
 
@@ -65,6 +76,13 @@ def build(secrets: bool = True) -> dict:
     out["settings"] = {k: v for k, v in settings.items() if k in SETTINGS_ALLOWED}
     out["sig"] = sign(out)
     return out
+
+
+def _policy_norm(raw):
+    try:
+        return json.loads(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _policy() -> dict:
@@ -181,7 +199,8 @@ def validate(data) -> dict:
               "created_at": _num(i.get("created_at", time.time()), "created_at", False)}
              for i in _list(data, "telegram_links") if i.get("person_id") in pids]
     return {"settings": settings, "people": people, "invites": invites, "agents": agents, "links": links,
-            "includes_secrets": bool(data.get("includes_secrets", True)), "policy": pol, "ignored_settings": ignored}
+            "includes_secrets": bool(data.get("includes_secrets", True)), "policy": pol, "ignored_settings": ignored,
+            "created_at": data.get("created_at") if isinstance(data.get("created_at"), (int, float)) else None}
 
 
 def _summary(v: dict, settings: dict, foreign: bool) -> dict:
@@ -204,6 +223,15 @@ def _summary(v: dict, settings: dict, foreign: bool) -> dict:
     new_links = [i for i in v["links"] if i["chat_id"] not in cur_chats]
     if new_links:
         notable.append(f"{len(new_links)} liên kết Telegram mới")
+    cur_inv = {r["id"] for r in db.q("SELECT id FROM invites")}
+    new_inv = [i["name"] or i["id"] for i in v["invites"] if i["id"] not in cur_inv]
+    if new_inv:
+        notable.append("Link mời mới (ai có link đều vào được): " + ", ".join(new_inv[:10]))
+    if "policy" in settings and _policy_norm(settings["policy"]) != _policy_norm(db.get_setting("policy")):
+        notable.append("Chính sách in (duyệt, hạn mức, giờ cho phép…) sẽ bị thay đổi")
+    created = v.get("created_at")
+    if isinstance(created, (int, float)) and time.time() - created > 30 * 86400:
+        notable.append(f"File sao lưu đã cũ ({int((time.time() - created) // 86400)} ngày): máy hoặc link mời đã thu hồi có thể quay lại")
     if foreign:
         notable.append("File này không phải do hub này tạo")
     return {"foreign": foreign, "notable": notable, "people": len(v["people"]), "invites": len(v["invites"]),

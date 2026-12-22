@@ -57,7 +57,7 @@ export default function BackupRestore() {
         <p className="text-sm text-muted">Tải về cấu hình: cài đặt, người dùng, link mời còn hiệu lực, máy đã ghép nối, chính sách, liên kết Telegram. Không gồm file và lịch sử in.</p>
         <label className="flex min-h-[44px] items-center gap-2 text-sm">
           <input type="checkbox" checked={withSecrets} onChange={(e) => setWithSecrets(e.target.checked)} />
-          Kèm token bot Telegram (file sẽ chứa bí mật)
+          Kèm bí mật: token bot Telegram và mật khẩu chia sẻ (file sẽ chứa bí mật)
         </label>
         {withSecrets && <p role="note" className="rounded bg-warn-soft p-3 text-sm text-warn">File sẽ chứa bot token. Cất ở nơi an toàn, đừng gửi cho người khác.</p>}
         <a className="btn-primary inline-flex" href={`/api/backup?secrets=${withSecrets ? 1 : 0}`} download>

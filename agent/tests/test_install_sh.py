@@ -50,11 +50,23 @@ def test_installer_pairs_through_the_launcher_not_the_venv():
 
 def test_wrapper_drops_privileges_and_refuses_unsafe_trees():
     w = wrapper()
-    assert 'exec runuser -u "$SVC"' in w
+    assert 'exec runuser $SS -u "$SVC"' in w
     assert "-perm -0020" in w and "! -user root" in w and '-L "$DIR"' in w
     assert 'if [ "$unsafe" = 0 ]; then exec "$BIN" "$@"; fi' in w  # root-owned tree: safe to run directly
-    assert "runuser -u \"$SVC\" -- env -i" in w and "--env-file \"$T/env\"" in w  # pair runs unprivileged
+    assert "runuser $SS -u \"$SVC\" -- env -i" in w and "--env-file \"$T/env\"" in w  # pair runs unprivileged
     assert "systemctl restart pfh-agent" in w  # root-only work stays in the launcher
     # the launcher itself never calls the venv as root before the ownership check
     assert w.index('if [ "$(id -u)" -ne 0 ]') < w.index("unsafe=0") < w.index('if [ "$unsafe" = 0 ]')
     assert w.count('exec "$BIN"') == 2  # non-root user, and root with a root-owned tree; nothing else
+
+
+def test_pair_server_value_is_strictly_validated():
+    import re
+    w = open(os.path.join(os.path.dirname(__file__), "..", "install.sh"), encoding="utf-8").read()
+    m = re.search(r"grep -Eqx '([^']+)'", w)
+    assert m
+    rx = re.compile(m.group(1).replace("\\[", "\\[").replace("\\]", "\\]"))
+    for ok in ("https://print.example.com", "http://100.1.2.3:8000", "http://[fd7a::1]:8000", "https://a.b/p/x"):
+        assert rx.fullmatch(ok), ok
+    for bad in ("https://x`id`", "https://x/$(id)", "https://x;id", "https://x y"):
+        assert not rx.fullmatch(bad), bad

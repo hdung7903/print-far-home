@@ -252,7 +252,10 @@ if [ "$unsafe" = 0 ]; then exec "$BIN" "$@"; fi
 
 id "$SVC" >/dev/null 2>&1 || { echo "pfh-agent: $DIR không thuộc root và không có user dịch vụ; từ chối chạy bằng root. Cài lại bằng install.sh." >&2; exit 1; }
 command -v runuser >/dev/null 2>&1 || { echo "pfh-agent: thiếu 'runuser' (gói util-linux); không chạy mã của $DIR bằng root." >&2; exit 1; }
-if [ "${1:-}" != "pair" ]; then exec runuser -u "$SVC" -- "$BIN" "$@"; fi
+# --pty (util-linux >= 2.38): the service-user process gets its own pseudo-terminal, not root's tty, so it cannot
+# inject keystrokes with TIOCSTI. Older runuser: kernels >= 6.2 disable TIOCSTI by default (dev.tty.legacy_tiocsti=0).
+SS=""; runuser --help 2>&1 | grep -q -- '--pty' && SS="--pty"
+if [ "${1:-}" != "pair" ]; then exec runuser $SS -u "$SVC" -- "$BIN" "$@"; fi
 
 # pair: the network + approval part runs as the service user into a private temp file; root then installs the token.
 shift
@@ -265,7 +268,7 @@ T=$(mktemp -d) || exit 1
 trap 'rm -rf "$T"' EXIT INT TERM
 chown "$SVC" "$T" && chmod 700 "$T" || exit 1
 if [ -n "$srv" ]; then set -- --server "$srv" "$@"; fi
-runuser -u "$SVC" -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 TERM="${TERM:-dumb}" ${allow:+PFH_ALLOW_HTTP=1} \
+runuser $SS -u "$SVC" -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 TERM="${TERM:-dumb}" ${allow:+PFH_ALLOW_HTTP=1} \
   "$BIN" pair "$@" --config "" --env-file "$T/env" --no-service
 rc=$?
 [ "$rc" -eq 0 ] || exit "$rc"
@@ -278,7 +281,9 @@ if [ -f "$ENVF" ]; then
   { grep -v '^PFH_TOKEN=' "$ENVF"; echo "PFH_TOKEN=$tok"; } > "$NEW" || exit 1
 else
   case "$nsrv" in http://*|https://*) ;; *) echo "pfh-agent: địa chỉ hub không hợp lệ" >&2; exit 1 ;; esac
-  case "$nsrv" in *[[:space:]]*) echo "pfh-agent: địa chỉ hub không hợp lệ" >&2; exit 1 ;; esac
+  # strict: the env file may later be sourced by root (". /etc/pfh-agent.env"), so no shell metacharacters
+  printf '%s' "$nsrv" | grep -Eqx 'https?://[A-Za-z0-9.:_-]+|https?://\[[0-9A-Fa-f:.]+\](:[0-9]+)?|https?://[A-Za-z0-9.:_-]+/[A-Za-z0-9._~/-]*' \
+    || { echo "pfh-agent: địa chỉ hub không hợp lệ" >&2; exit 1; }
   { echo "PFH_SERVER=$nsrv"; echo "PFH_TOKEN=$tok"; } > "$NEW" || exit 1
 fi
 chmod 600 "$NEW" && mv -f "$NEW" "$ENVF" || exit 1

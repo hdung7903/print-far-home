@@ -288,3 +288,30 @@ def test_audit_backup_download_and_agent_update_actions(tg):
         assert {"shortcut_url_set", "shortcut_url_clear", "setup_done"} <= acts
     db.del_setting("setup_done")
     db.del_setting(agentupdate.SETTING)
+
+
+def test_signature_survives_browser_round_trip_and_flags_invites_policy_age(tg):
+    from app import backup
+    with admin() as a:
+        data = _backup(a)
+        data["created_at"] = 1700000000.0
+        data["sig"] = backup.sign(data)
+        js_like = json.loads(json.dumps(data).replace("1700000000.0", "1700000000"))  # what JSON.stringify sends
+        assert backup.is_ours(js_like)
+        dry = a.post("/api/backup/restore", json={"confirm": True, "data": js_like, "dry_run": True}).json()
+        assert dry["foreign"] is False and any("đã cũ" in n for n in dry["notable"])
+        fresh = _backup(a)
+        evil = {**fresh, "invites": [{"id": "inv9", "token_sha256": "b" * 64, "name": "Lạ", "max_uses": 5, "uses": 0}],
+                "policy": {**fresh["policy"], "approval_over_pages": 9999}}
+        dry = a.post("/api/backup/restore", json={"confirm": True, "data": evil, "dry_run": True}).json()
+        assert "notable" in dry, dry
+        assert any("Link mời mới" in n for n in dry["notable"])
+        assert any("Chính sách in" in n for n in dry["notable"])
+
+
+def test_share_password_hash_is_a_secret(tg):
+    from app import backup  # noqa: F401
+    with admin() as a:
+        a.put("/api/settings/share-password", json={"password": SHARE_PW})
+        assert "share_password" not in _backup(a, 0)["settings"]
+        assert "share_password" in _backup(a, 1)["settings"]
