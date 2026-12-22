@@ -58,7 +58,7 @@ def resolve_logs(agent_id: str, msg: dict) -> None:
     ent = _logs.get(str(msg.get("request_id", "")))
     if ent and ent[0] == agent_id and not ent[1].done():
         ent[1].set_result({"ok": bool(msg.get("ok")), "path": str(msg.get("path", ""))[:300],
-                           "text": logredact.redact_text(str(msg.get("text", ""))[:300_000]),
+                           "text": str(msg.get("text", ""))[:300_000],  # redacted off the loop in fetch_logs
                            "error": str(msg.get("error", ""))[:300]})
 
 
@@ -66,33 +66,44 @@ async def fetch_logs(agent_id: str, lines: int) -> dict:
     """Ask a connected agent for the tail of its log (never stored). KeyError: offline, TimeoutError: no answer.
     One request in flight per agent: concurrent callers share its answer."""
     shared = _logs_inflight.get(agent_id)
-    if shared is not None and not shared.done():
+    if shared is not None and not shared[0].done() and lines <= shared[1]:
         try:
-            return await asyncio.wait_for(asyncio.shield(shared), LOGS_TIMEOUT)
+            raw = await asyncio.wait_for(asyncio.shield(shared[0]), LOGS_TIMEOUT)
         except asyncio.TimeoutError:
             raise TimeoutError(agent_id)
+        return await _redacted(raw, lines)
     ws = conns.get(agent_id)
     if ws is None:
         raise KeyError(agent_id)
     rid = uuid.uuid4().hex
     fut = asyncio.get_running_loop().create_future()
     _logs[rid] = (agent_id, fut)
-    _logs_inflight[agent_id] = fut
+    _logs_inflight[agent_id] = (fut, lines)
     try:
         try:
             await ws.send_json({"type": "logs", "request_id": rid, "lines": lines})
         except Exception:
             raise KeyError(agent_id)
-        return await asyncio.wait_for(asyncio.shield(fut), LOGS_TIMEOUT)
+        raw = await asyncio.wait_for(asyncio.shield(fut), LOGS_TIMEOUT)
     except asyncio.TimeoutError:
         raise TimeoutError(agent_id)
     finally:
         _logs.pop(rid, None)
-        if _logs_inflight.get(agent_id) is fut:
+        if (_logs_inflight.get(agent_id) or (None,))[0] is fut:
             del _logs_inflight[agent_id]
         if not fut.done():  # owner gone (timeout / offline / cancelled): wake any sharer
             fut.set_exception(TimeoutError(agent_id))
             fut.exception()
+    return await _redacted(raw, lines)
+
+
+async def _redacted(raw: dict, lines: int) -> dict:
+    """Re-redact (defence in depth) in a thread so a hostile reply can't stall the event loop; a sharer that
+    asked for fewer lines than the owner gets only its own tail."""
+    out = dict(raw)
+    text = "\n".join(out["text"].split("\n")[-(lines + 60):])  # + room for the console section
+    out["text"] = await asyncio.to_thread(logredact.redact_text, text) if text else ""
+    return out
 
 
 def _fail_pending(agent_id: str) -> None:

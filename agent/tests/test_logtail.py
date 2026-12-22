@@ -232,3 +232,27 @@ def test_file_log_skipped_as_root_when_dir_not_root_owned(tmp_path, monkeypatch)
     assert app._unsafe_for_root(str(tmp_path)) == (tmp_path.stat().st_uid != 0)
     monkeypatch.setattr(app.os, "geteuid", lambda: 1000, raising=False)
     assert app._unsafe_for_root(str(tmp_path)) is False
+
+
+def test_stale_pid_log_not_shown_as_newest(tmp_path):
+    import os, time as _t
+    from pfh_agent import logtail
+    stale = tmp_path / "agent.4242.log"
+    stale.write_text("STALE old\n")
+    old = _t.time() - 86400 * 30
+    os.utime(stale, (old, old))
+    cur = tmp_path / "agent.log"
+    cur.write_text("current 1\ncurrent 2\n")
+    r = logtail.read_logs(str(cur), 300)
+    assert "STALE" not in r["text"] and r["text"].rstrip().endswith("current 2")
+
+
+def test_redaction_regexes_linear_and_edge_shapes():
+    import time as _t
+    from pfh_agent import logtail
+    t = _t.monotonic()
+    for bad in ("a." * 1000, "http://" * 300, "token" * 400):
+        logtail.redact_line(bad)
+    assert _t.monotonic() - t < 1.0
+    assert "ss@" not in logtail.redact_line("smb://alice:p@ss@nas/HL")
+    assert "bcsecret" not in logtail.redact_line('{"password": "a\\"bcsecret", "x": 1}')

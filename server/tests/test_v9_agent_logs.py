@@ -162,6 +162,27 @@ def test_hub_redaction_linear_on_hostile_long_line():
     import time
     from app import logredact
     t = time.monotonic()
-    out = logredact.redact_text("token" * 60000 + "\n" + "a." * 150000)
-    assert time.monotonic() - t < 2.0
+    out = logredact.redact_text("token" * 60000 + "\n" + "a." * 150000 + "\n" + "http://" * 40000)
+    assert time.monotonic() - t < 1.0
     assert all(len(l) <= logredact.MAX_LINE_CHARS for l in out.split("\n"))
+
+
+def test_bigger_request_does_not_share_smaller_in_flight_call(client):
+    c = client
+    aid, hdr, _ = _mk_agent(c)
+    with c.websocket_connect("/api/agent/ws", headers=hdr) as ws:
+        _hello_v(ws, "1.2.2")
+        _wait_version(aid, "1.2.2")
+        out = []
+        t1 = threading.Thread(target=_get, args=(c, aid, out, "?lines=300"))
+        t1.start()
+        f1 = ws.receive_json()
+        t2 = threading.Thread(target=_get, args=(c, aid, out, "?lines=1000"))
+        t2.start()
+        f2 = ws.receive_json()  # its own frame, asking for 1000
+        assert f2["lines"] == 1000 and f2["request_id"] != f1["request_id"]
+        ws.send_json({"type": "logs", "request_id": f2["request_id"], "ok": True, "path": "p", "text": "big", "error": ""})
+        ws.send_json({"type": "logs", "request_id": f1["request_id"], "ok": True, "path": "p", "text": "small", "error": ""})
+        t1.join(10)
+        t2.join(10)
+        assert sorted(r.json()["text"] for r in out) == ["big", "small"]

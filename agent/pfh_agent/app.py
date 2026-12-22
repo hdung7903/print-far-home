@@ -61,6 +61,14 @@ class _RedactFormatter(logging.Formatter):
         return out
 
 
+def _stderr_is(path: str) -> bool:
+    try:
+        a, b = os.fstat(sys.stderr.fileno()), os.stat(path)
+        return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+    except (OSError, AttributeError, ValueError):
+        return False
+
+
 def _unsafe_for_root(d: str) -> bool:
     """Running as root on POSIX with a log dir another user owns: that user could swap agent.log for a symlink."""
     geteuid = getattr(os, "geteuid", None)
@@ -128,8 +136,9 @@ def setup_logging() -> _Redact:
         if _unsafe_for_root(os.path.dirname(path)):
             raise OSError("log dir not root-owned while running as root: skipped")
         handlers.append(_SafeRotatingFileHandler(path, maxBytes=1024 * 1024, backupCount=3, encoding="utf-8"))
-        if sys.platform == "darwin":
-            # launchd sends stdout/stderr to agent-console.log (crashes, stray prints): don't duplicate every line
+        if sys.platform == "darwin" and _stderr_is(os.path.join(os.path.dirname(path), "agent-console.log")):
+            # launchd sends stdout/stderr to agent-console.log (crashes, stray prints): don't duplicate every line.
+            # Any other stderr (the hub-spawned local agent, a terminal) keeps its stream handler.
             handlers = [h for h in handlers if type(h) is not logging.StreamHandler]
     except OSError as e:
         if sys.platform == "win32" and sys.stderr is not None:

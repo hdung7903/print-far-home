@@ -18,15 +18,15 @@ BACKUPS = 3
 
 # ---------------------------------------------------------------- redaction
 _PATTERNS = [
-    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,31}://)[^/\s@]+@"), r"\1***@"),                    # uri userinfo
-    (re.compile(r"(?i)\b((?:https?|wss?)://[^\s?#\"']*)\?[^\s\"']*"), r"\1?***"),          # url query string
+    (re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,31}://)[^/\s]{0,512}@"), r"\1***@"),                    # uri userinfo
+    (re.compile(r"(?i)(?<![a-z0-9+.-])((?:https?|wss?)://[^\s?#\"']{0,2048})\?[^\s\"']*"), r"\1?***"),          # url query string
     (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"), "Bearer ***"),
     (re.compile(r"(?i)\bBasic\s+[A-Za-z0-9+/=]{8,}"), "Basic ***"),
     (re.compile(r"\bbot\d+:[A-Za-z0-9_-]{30,}"), "bot***"),                                # telegram bot token
     # key=value / 'key': 'value' / "key": "value"; the key may carry a prefix (PFH_TOKEN, APP_PASSWORD, poll_secret);
     # a quoted value is redacted whole even with spaces inside
     (re.compile(r"(?i)(['\"]?\b\w{0,64}(?:token|secret|password|passwd|key|authorization)\w{0,64}['\"]?\s*[:=]\s*)"
-                r"(?:\"[^\"]*\"|'[^']*'|[^\s\"',;}]+)"), r"\1***"),
+                r"(?:\"(?:\\.|[^\"\\])*\"|'[^']*'|[^\s\"',;}]+)"), r"\1***"),
     (re.compile(r"\b[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}\b"), "****-****"),               # pairing code (server ALPHABET)
 ]
 
@@ -90,6 +90,11 @@ def read_logs(path: str, lines: Any = DEFAULT_LINES, secrets: Iterable[str] = ()
     n = clamp_lines(lines)
     secrets = [s for s in secrets if s]
     pid = _newest_pid_log(path)
+    try:
+        if pid and os.path.getmtime(pid) < os.path.getmtime(path):
+            pid = None  # left over from an old failed rotation: not the newest lines
+    except OSError:
+        pass  # agent.log missing: the pid log is all there is
     chain = ([pid] if pid else []) + [path] + ["%s.%d" % (path, k) for k in range(1, BACKUPS + 1)]  # newest first
     collected: List[str] = []
     found = False

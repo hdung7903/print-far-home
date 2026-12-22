@@ -375,8 +375,11 @@ class WindowsBackend(Backend):
                     job.tagged_ids.add(jid)
                 if tagged or (adopt_untagged and running and jid not in job.before_ids):
                     if jid not in job.spool_ids:
-                        # Logged so real-hardware runs show whether Sumatra's spool name carries our tag.
-                        log.info("Spool job %s for %s: document=%r tag=%r", jid, job.title, j.get("pDocument"), job.tag)
+                        # Logged so real-hardware runs show whether Sumatra's spool name carries our tag. An adopted
+                        # untagged job might be someone else's: its name only if it is our temp file (pfh-...).
+                        doc = str(j.get("pDocument") or "")
+                        shown = doc if (tagged or "pfh-" in doc) else "<khác, %d ký tự>" % len(doc)
+                        log.info("Spool job %s for %s: document=%r tag=%r", jid, job.title, shown, job.tag)
                     job.spool_ids.add(jid)
                 elif jid not in job.before_ids and jid not in job.other_logged:
                     # Not ours: never write another user's document name to our log, only its id and name length.
