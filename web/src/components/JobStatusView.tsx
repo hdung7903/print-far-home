@@ -41,18 +41,18 @@ function JobCard({ j, name, printers }: { j: Job | undefined; name: string; prin
           <button className="btn-quiet btn-sm shrink-0" disabled={cancel.isPending} onClick={() => cancel.mutate(j.id)}>Hủy lệnh</button>
         )}
       </div>
-      {!pending && <ol className="mt-3 flex items-center gap-2 overflow-hidden" aria-label="Tiến trình">
+      {!pending && <ol className="mt-3 flex items-center gap-1.5 sm:gap-2" aria-label="Tiến trình">
         {STEPS.map((s, i) => {
           const done = step > i;
           const cur = step === i && !bad;
           return (
-            <li key={s} className={cn("flex items-center gap-2", i < STEPS.length - 1 && "flex-1")} aria-current={cur ? "step" : undefined}>
+            <li key={s} className={cn("flex items-center gap-1.5 sm:gap-2", i < STEPS.length - 1 ? "min-w-0 flex-1" : "shrink-0")} aria-current={cur ? "step" : undefined}>
               <span className={cn("flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs",
                 done ? "border-ink bg-ink text-on-ink" : cur ? "border-accent text-accent" : "border-line-strong text-muted")}>
                 {done ? <Check className="h-3.5 w-3.5" aria-hidden strokeWidth={2.25} /> : cur && j?.status !== "completed" ? <Spinner className="h-3 w-3" /> : i + 1}
               </span>
-              <span className={cn("whitespace-nowrap text-sm", cur ? "font-medium" : done ? "text-ink" : "text-muted")}>{s}</span>
-              {i < STEPS.length - 1 && <span className="h-px flex-1 bg-line-strong" aria-hidden />}
+              <span className={cn("shrink-0 whitespace-nowrap text-xs sm:text-sm", cur ? "font-medium" : done ? "text-ink" : "text-muted")}>{s}</span>
+              {i < STEPS.length - 1 && <span className="h-px min-w-1 flex-1 bg-line-strong" aria-hidden />}
             </li>
           );
         })}

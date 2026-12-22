@@ -1,5 +1,8 @@
 # Changelog
 
+## Chưa phát hành
+- **Web, trang in gọn và đẹp hơn**: sửa trang bị lệch ngang trên iPhone Safari (ô nhập dưới 16px làm Safari tự phóng to, ô ngày/chọn trong lưới không co lại được); ô nhập trên thiết bị cảm ứng luôn 16px, mọi trang có lưới an toàn chống tràn ngang. Màn hình chọn file trên điện thoại đổi thành "Chọn file để in" với nút lớn (ẩn gợi ý kéo thả / Ctrl+V), ô dán link xếp dọc vừa khít 320-430px. Trên máy tính chia hai cột (vùng thả file bên trái, máy in + dán link bên phải; sau khi chọn file thì danh sách bên trái, xem trước tờ giấy bên phải). Thanh trạng thái lệnh in vừa màn hình 320px.
+
 ## v2.5.5
 - **Agent 1.2.4, Windows phát hiện hết giấy / hết mực** (chỉ đọc, không ảnh hưởng việc in):
   - Đọc trạng thái máy in mỗi **15 giây** trên Windows (cấu hình `status_poll` / `PFH_STATUS_POLL`, 5-600 giây; Linux/macOS vẫn 60 giây).

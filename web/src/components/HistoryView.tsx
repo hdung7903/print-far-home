@@ -41,7 +41,7 @@ export default function HistoryView() {
 
   return (
     <div className="space-y-4">
-      <form className="card grid grid-cols-2 gap-3 p-4 md:grid-cols-3" onSubmit={(e) => e.preventDefault()} role="search" aria-label="Lọc lịch sử">
+      <form className="card grid grid-cols-2 gap-3 p-4 md:grid-cols-3 [&>*]:min-w-0" onSubmit={(e) => e.preventDefault()} role="search" aria-label="Lọc lịch sử">
         <div className="col-span-2 md:col-span-3">
           <label className="label" htmlFor="h-q">Tên file</label>
           <input id="h-q" className="input" type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="Tìm theo tên file" />
