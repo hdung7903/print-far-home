@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Stethoscope, Plus, Trash2, Monitor, Server, Apple, Terminal, AlertTriangle, Loader2, Copy, Check, X, Info, Printer as PrinterIcon } from "lucide-react";
 import { api } from "../api";
-import type { Agent, CreateAgentResult, PairingRequest, Report, Via } from "../types";
+import type { Agent, CreateAgentResult, PairLookup, PairNetwork, PairingRequest, Report, Via } from "../types";
 import DiagnosticsView from "../components/DiagnosticsView";
 import { CapsSummary } from "../components/CapsSummary";
 import { ConnIcon, OnlineDot, PrinterBadge } from "../components/Badges";
@@ -29,7 +29,14 @@ export default function DevicesPage() {
     onSuccess: () => { toast.success("Đã xóa máy tính"); setDeleting(null); qc.invalidateQueries({ queryKey: ["agents"] }); qc.invalidateQueries({ queryKey: ["printers"] }); },
     onError: (e: Error) => toast.error(e.message),
   });
-  const pending = useQuery({ queryKey: ["pairing"], queryFn: api.pairing, refetchInterval: 3000 });
+  const pairingQ = useQuery({ queryKey: ["pairing"], queryFn: api.pairing, refetchInterval: 3000 });
+  const pending = { data: pairingQ.data?.requests };
+  const openUntil = pairingQ.data?.open_until ?? null;
+  const openWin = useMutation({
+    mutationFn: api.openPairing,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["pairing"] }),
+    onError: (e: Error) => toast.error(e.message),
+  });
   const reject = useMutation({
     mutationFn: (id: string) => api.rejectPairing(id),
     onSuccess: () => { toast.success("Đã từ chối yêu cầu"); qc.invalidateQueries({ queryKey: ["pairing"] }); },
@@ -62,10 +69,14 @@ export default function DevicesPage() {
         </span>
       </p>
 
-      {!!pending.data?.length && !adding && (
+      {(!!pending.data?.length || openUntil) && !adding && (
         <section className="card border-indigo-300 p-4 dark:border-indigo-700" aria-label="Máy đang chờ ghép nối">
           <h2 className="mb-2 flex items-center gap-2 font-semibold"><Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Máy đang chờ ghép nối</h2>
-          <PendingList items={pending.data} onApprove={setApproving} onReject={(r) => reject.mutate(r.pair_id)} busy={reject.isPending} />
+          <div className="mb-2 flex flex-wrap items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+            <span>{openUntil ? `Đang mở ghép nối đến ${hhmm(openUntil)}` : "Ghép nối đang đóng: máy lạ không gửi được yêu cầu."}</span>
+            <button className="btn-ghost !min-h-[32px] !px-3" disabled={openWin.isPending} onClick={() => openWin.mutate()}>Mở ghép nối 10 phút</button>
+          </div>
+          <PendingList items={pending.data ?? []} onApprove={setApproving} onReject={(r) => reject.mutate(r.pair_id)} busy={reject.isPending} />
         </section>
       )}
 
@@ -214,6 +225,12 @@ function PendingList({ items, onApprove, onReject, busy }: {
   );
 }
 
+const hhmm = (ts: number) => new Date(ts * 1000).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+
+const NETWORK_LABEL: Record<PairNetwork, string> = {
+  tailnet: "Tailscale (tailnet của bạn)", loopback: "Chính máy chủ này (localhost)", lan: "Mạng nội bộ (LAN)", public: "Internet công khai",
+};
+
 function fmtCode(v: string) {
   const c = v.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
   return c.length > 4 ? `${c.slice(0, 4)}-${c.slice(4)}` : c;
@@ -222,26 +239,68 @@ function fmtCode(v: string) {
 function ApproveForm({ defaultName = "", onDone, onCancel }: { defaultName?: string; onDone: () => void; onCancel?: () => void }) {
   const [code, setCode] = useState("");
   const [name, setName] = useState(defaultName);
-  const approve = useMutation({
-    mutationFn: () => api.approvePairing(code, name.trim()),
-    onSuccess: (r) => { toast.success(`Đã ghép nối “${r.agent.name}”`); onDone(); },
+  const [found, setFound] = useState<PairLookup | null>(null);
+  const [replace, setReplace] = useState(true);
+  const lookup = useMutation({
+    mutationFn: () => api.lookupPairing(code),
+    onSuccess: (r) => { setFound(r); setReplace(!!r.existing_agent); },
     onError: (e: Error) => toast.error(e.message),
   });
+  const approve = useMutation({
+    mutationFn: (r: PairLookup) =>
+      api.approvePairing(r.pair_id, code, replace && r.existing_agent ? undefined : name.trim(), replace ? r.existing_agent?.id : undefined),
+    onSuccess: (r) => { toast.success(`Đã ghép nối “${r.agent.name}”`); onDone(); },
+    onError: (e: Error) => { toast.error(e.message); setFound(null); },
+  });
+  if (found) {
+    return (
+      <div className="space-y-3" aria-label="Xác nhận ghép nối">
+        <div className="rounded-xl border border-slate-200 p-3 text-sm dark:border-slate-700">
+          <div className="text-base font-semibold">{found.hostname || "Máy không tên"}</div>
+          <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-slate-600 dark:text-slate-300">
+            <dt>Hệ điều hành</dt><dd>{found.os || "?"} {found.version && `(agent ${found.version})`}</dd>
+            <dt>Địa chỉ IP</dt><dd className="font-mono">{found.ip}</dd>
+            <dt>Kết nối từ</dt><dd>{NETWORK_LABEL[found.network]}</dd>
+          </dl>
+        </div>
+        {found.network === "public" && (
+          <p role="alert" className="rounded-xl border-2 border-red-500 bg-red-50 p-3 text-sm font-semibold text-red-700 dark:bg-red-950 dark:text-red-200">
+            Máy này kết nối từ Internet công khai — chỉ duyệt nếu bạn chắc chắn đây là máy của bạn.
+          </p>
+        )}
+        {found.existing_agent ? (
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-1" checked={replace} onChange={(e) => setReplace(e.target.checked)} />
+            <span>Thay thế máy cũ <strong>{found.existing_agent.name}</strong> (giữ tên và lịch sử, token cũ bị thu hồi)</span>
+          </label>
+        ) : null}
+        {!(replace && found.existing_agent) && (
+          <div>
+            <label className="label" htmlFor="pair-name">Tên máy tính (tuỳ chọn)</label>
+            <input id="pair-name" className="input" placeholder="Mặc định: tên máy" value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
+        )}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-ghost" onClick={() => setFound(null)}>Quay lại</button>
+          <button type="button" className={found.network === "public" ? "btn-primary !bg-red-600" : "btn-primary"} disabled={approve.isPending}
+            onClick={() => approve.mutate(found)}>
+            {approve.isPending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />} Xác nhận ghép nối
+          </button>
+        </div>
+      </div>
+    );
+  }
   return (
-    <form onSubmit={(e) => { e.preventDefault(); if (code.length === 9) approve.mutate(); }} className="space-y-3">
+    <form onSubmit={(e) => { e.preventDefault(); if (code.length === 9) lookup.mutate(); }} className="space-y-3">
       <div>
         <label className="label" htmlFor="pair-code">Mã ghép nối</label>
         <input id="pair-code" className="input font-mono text-lg tracking-widest" autoFocus autoComplete="off" autoCapitalize="characters"
           placeholder="XXXX-XXXX" value={code} onChange={(e) => setCode(fmtCode(e.target.value))} />
       </div>
-      <div>
-        <label className="label" htmlFor="pair-name">Tên máy tính (tuỳ chọn)</label>
-        <input id="pair-name" className="input" placeholder="Mặc định: tên máy" value={name} onChange={(e) => setName(e.target.value)} />
-      </div>
       <div className="flex justify-end gap-2">
         {onCancel && <button type="button" className="btn-ghost" onClick={onCancel}>Hủy</button>}
-        <button className="btn-primary" disabled={code.length !== 9 || approve.isPending}>
-          {approve.isPending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />} Ghép nối
+        <button className="btn-primary" disabled={code.length !== 9 || lookup.isPending}>
+          {lookup.isPending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />} Kiểm tra mã
         </button>
       </div>
     </form>
@@ -291,8 +350,9 @@ function useChosenVia() {
 
 function PairPanel({ pending, onReject, onClose }: { pending: PairingRequest[]; onReject: (r: PairingRequest) => void; onClose: () => void }) {
   const { chosen, setVia } = useChosenVia();
-  const [tab, setTab] = useState<"linux" | "windows">("linux");
-  const cmd = useQuery({ queryKey: ["pair-command", chosen], queryFn: () => api.pairCommand(chosen ?? undefined), enabled: !!chosen });
+  const [tab, setTab] = useState<"linux" | "macos" | "windows">("linux");
+  // pair-command also opens (extends) the pairing window, so refetch it before it lapses
+  const cmd = useQuery({ queryKey: ["pair-command", chosen], queryFn: () => api.pairCommand(chosen ?? undefined), enabled: !!chosen, refetchInterval: 5 * 60_000 });
   const [pick, setPick] = useState<PairingRequest | null>(null);
   return (
     <div className="space-y-4">
@@ -305,14 +365,15 @@ function PairPanel({ pending, onReject, onClose }: { pending: PairingRequest[]; 
       {cmd.data && (
         <div>
           <div role="tablist" className="mb-2 flex gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
-            {([["linux", "Linux / macOS"], ["windows", "Windows (PowerShell)"]] as const).map(([id, label]) => (
+            {([["linux", "Linux"], ["macos", "macOS"], ["windows", "Windows (PowerShell)"]] as const).map(([id, label]) => (
               <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
                 className={cn("flex-1 rounded-lg px-2 py-1.5 text-sm font-medium", tab === id ? "bg-white shadow dark:bg-slate-900" : "text-slate-500")}>
                 {label}
               </button>
             ))}
           </div>
-          <div role="tabpanel"><CopyBlock text={cmd.data.install[tab]} /></div>
+          <div role="tabpanel"><CopyBlock text={cmd.data.install[tab === "macos" ? "linux" : tab]} /></div>
+          {cmd.data.open_until && <p className="mt-2 text-sm font-medium text-emerald-700 dark:text-emerald-400">Đang mở ghép nối đến {hhmm(cmd.data.open_until)}</p>}
           <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
             Lệnh này không chứa bí mật. Đã cài rồi? Chạy <span className="font-mono">{cmd.data.repair[tab]}</span> để ghép nối lại.
             {cmd.data.via === "tailscale" && " Máy cắm máy in phải đang bật Tailscale và cùng tailnet."}

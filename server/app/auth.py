@@ -186,8 +186,14 @@ class _Rec:
         self.last = 0.0
 
 
-_ips: dict[str, _Rec] = {}
+_ips: dict[str, _Rec] = {}      # admin role (APP_PASSWORD)
 _global: deque[float] = deque()
+_uips: dict[str, _Rec] = {}     # user role (share password): separate so print-channel floods never slow the admin
+_uglobal: deque[float] = deque()
+
+
+def _st(role: str):
+    return (_ips, _global) if role == "admin" else (_uips, _uglobal)
 MAX_TRACKED_IPS = 10_000
 LOCK_SECONDS = 300.0
 SHARED_DELAY = 2.0
@@ -205,7 +211,8 @@ def is_shared_ip(ip: str) -> bool:
     return a.is_private or a.is_loopback or a.is_link_local
 
 
-def _prune(now: float) -> None:
+def _prune(now: float, role: str = "admin") -> None:
+    _ips = _st(role)[0]
     stale = [k for k, r in _ips.items() if r.locked_until < now and now - r.last > config.LOGIN_WINDOW]
     for k in stale:
         del _ips[k]
@@ -214,50 +221,52 @@ def _prune(now: float) -> None:
             del _ips[k]
 
 
-def _trim_global(now: float) -> None:
+def _trim_global(now: float, role: str = "admin") -> None:
+    _global = _st(role)[1]
     while _global and now - _global[0] > config.LOGIN_WINDOW:
         _global.popleft()
 
 
-def lock_remaining(ip: str = "") -> float:
+def lock_remaining(ip: str = "", role: str = "admin") -> float:
     """Seconds left of a hard lock (public IPs only; shared keys are never hard-locked)."""
     if is_shared_ip(ip):
         return 0.0
-    r = _ips.get(ip)
+    r = _st(role)[0].get(ip)
     return max(0.0, r.locked_until - time.monotonic()) if r else 0.0
 
 
-def lock_minutes(ip: str = "") -> int:
-    return max(1, math.ceil(lock_remaining(ip) / 60))
+def lock_minutes(ip: str = "", role: str = "admin") -> int:
+    return max(1, math.ceil(lock_remaining(ip, role) / 60))
 
 
-def global_over_cap() -> bool:
-    _trim_global(time.monotonic())
-    return len(_global) >= config.LOGIN_GLOBAL_MAX_FAILURES
+def global_over_cap(role: str = "admin") -> bool:
+    _trim_global(time.monotonic(), role)
+    return len(_st(role)[1]) >= config.LOGIN_GLOBAL_MAX_FAILURES
 
 
-def login_locked(ip: str = "") -> bool:
-    return lock_remaining(ip) > 0
+def login_locked(ip: str = "", role: str = "admin") -> bool:
+    return lock_remaining(ip, role) > 0
 
 
-def extra_delay(ip: str = "") -> float:
+def extra_delay(ip: str = "", role: str = "admin") -> float:
     """Additional seconds to stall a failed attempt (call after record_failure)."""
-    d = GLOBAL_DELAY if global_over_cap() else 0.0
+    d = GLOBAL_DELAY if global_over_cap(role) else 0.0
     if is_shared_ip(ip):
-        r = _ips.get(ip)
+        r = _st(role)[0].get(ip)
         over = len(r.fails) - config.LOGIN_MAX_FAILURES if r else 0
         if over > 0:
             d += min(SHARED_DELAY * over, SHARED_DELAY_CAP)
     return d
 
 
-def record_failure(ip: str = "") -> None:
+def record_failure(ip: str = "", role: str = "admin") -> None:
     now = time.monotonic()
-    _trim_global(now)
+    _trim_global(now, role)
+    _ips, _global = _st(role)
     _global.append(now)
     r = _ips.get(ip)
     if r is None:
-        _prune(now)
+        _prune(now, role)
         r = _ips[ip] = _Rec()
     r.last = now
     while r.fails and now - r.fails[0] > config.LOGIN_WINDOW:
@@ -269,24 +278,26 @@ def record_failure(ip: str = "") -> None:
 
 
 def reset_limiter() -> None:
-    _ips.clear()
-    _global.clear()
+    for d, g in (_st("admin"), _st("user")):
+        d.clear()
+        g.clear()
 
 
 async def fail_delay(extra: float = 0.0) -> None:
     await asyncio.sleep(min(1.5 + extra, MAX_HOLD))  # total hold <= MAX_HOLD
 
 
-_login_sem: "dict[asyncio.AbstractEventLoop, asyncio.Semaphore]" = {}
+_login_sem: "dict[tuple, asyncio.Semaphore]" = {}
 
 
-def _sem() -> asyncio.Semaphore:
+def _sem(role: str = "admin") -> asyncio.Semaphore:
+    """One semaphore per (loop, role): admin attempts never queue behind failed share logins."""
     loop = asyncio.get_running_loop()
-    for k in [k for k in _login_sem if k.is_closed()]:
+    for k in [k for k in _login_sem if k[0].is_closed()]:
         del _login_sem[k]
-    s = _login_sem.get(loop)
+    s = _login_sem.get((loop, role))
     if s is None:
-        s = _login_sem[loop] = asyncio.Semaphore(1)
+        s = _login_sem[(loop, role)] = asyncio.Semaphore(1)
     return s
 
 
@@ -303,18 +314,19 @@ async def attempt_login(ip: str, pw: str, role: str = "admin") -> bool:
     """One in-flight evaluation per client key (extra concurrent attempts raise LoginBusy without
     checking the password). Failed attempts are serialized globally; the semaphore is held through a
     failure delay capped at MAX_HOLD. A correct password waits its turn, then releases immediately."""
-    if ip in _inflight:
+    key = f"{role}:{ip}"
+    if key in _inflight:
         raise LoginBusy()
-    _inflight.add(ip)
+    _inflight.add(key)
     try:
-        async with _sem():
+        async with _sem(role):
             if check_password(pw) if role == "admin" else await asyncio.to_thread(verify_share, pw):
                 return True
-            record_failure(ip)
-            await fail_delay(extra_delay(ip))
+            record_failure(ip, role)
+            await fail_delay(extra_delay(ip, role))
             return False
     finally:
-        _inflight.discard(ip)
+        _inflight.discard(key)
 
 
 def bearer(headers) -> str | None:

@@ -9,12 +9,15 @@ import logging
 import os
 import signal
 import sys
+import time
 
 from . import envfile
 
 log = logging.getLogger("pfh")
 WILDCARDS = ("0.0.0.0", "::", "")
 TAILNET_INTERVAL = 60
+BACKOFF_MIN = 60.0
+BACKOFF_MAX = 600.0
 
 
 def _tailnet_mode(value: str):
@@ -24,6 +27,20 @@ def _tailnet_mode(value: str):
     if v in ("", "auto"):
         return "auto"
     return [a.strip() for a in value.split(",") if a.strip()]
+
+
+LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
+
+
+def check_admin_host(config) -> None:
+    """The admin listener has no auth of its own beyond the password: never expose it natively."""
+    if not config.ADMIN_PORT or config.ADMIN_HOST.strip().lower() in LOOPBACK_HOSTS:
+        return
+    if os.environ.get("PFH_IN_CONTAINER", "").strip() == "1":
+        return
+    raise SystemExit(f"ADMIN_HOST={config.ADMIN_HOST!r} không an toàn: cổng quản trị chỉ được nghe trên "
+                     "127.0.0.1 / ::1 / localhost (muốn quản trị từ xa hãy dùng Tailscale hoặc SSH tunnel). "
+                     "Trong Docker hãy đặt PFH_IN_CONTAINER=1.")
 
 
 def _make_server(uvicorn, app, host, port, lifespan):
@@ -38,12 +55,13 @@ def _make_server(uvicorn, app, host, port, lifespan):
     return Server(uvicorn.Config(app, host=host, port=port, lifespan=lifespan, proxy_headers=False))
 
 
-async def _serve(server, name: str, essential: bool) -> int:
+async def _serve(server, name: str, essential: bool, quiet: bool = False) -> int:
     """Run one server; a failed bind (uvicorn calls sys.exit) never takes down the others."""
     try:
         await server.serve()
     except SystemExit as e:
-        log.error("Không khởi động được listener %s (đã dùng cổng hoặc không có địa chỉ này?)", name)
+        if not quiet:
+            log.error("Không khởi động được listener %s (đã dùng cổng hoặc không có địa chỉ này?)", name)
         return e.code if isinstance(e.code, int) and e.code else 1
     except Exception:
         log.exception("Listener %s dừng do lỗi", name)
@@ -76,14 +94,18 @@ async def _run(uvicorn, public_app, admin_app, config) -> int:
             with contextlib.suppress(ValueError, OSError):
                 signal.signal(sig, lambda *_: loop.call_soon_threadsafe(request_stop))
 
-    def start(app, h, p, lifespan, label, essential=False):
+    def start(app, h, p, lifespan, label, essential=False, replace=None, quiet=False):
         srv = _make_server(uvicorn, app, h, p, lifespan)
+        if replace is not None and replace[0] in servers:  # a finished listener is replaced, not accumulated
+            servers.remove(replace[0])
+        if replace is not None and replace[1] in tasks:
+            tasks.remove(replace[1])
         servers.append(srv)
-        task = asyncio.create_task(_serve(srv, label, essential))
+        task = asyncio.create_task(_serve(srv, label, essential, quiet))
         tasks.append(task)
-        return task
+        return task, srv
 
-    main_task = start(public_app, host, port, "on", f"{host}:{port}", True)
+    main_task, _ = start(public_app, host, port, "on", f"{host}:{port}", True)
     if config.ADMIN_PORT == port:
         log.warning("ADMIN_PORT trùng PORT (%s): bỏ qua listener quản trị riêng", port)
     elif config.ADMIN_PORT:
@@ -95,15 +117,29 @@ async def _run(uvicorn, public_app, admin_app, config) -> int:
         mode = _tailnet_mode(config.TAILNET_BIND)
         if mode is None or host in WILDCARDS or (mode == "auto" and not channel.includes_tailscale()):
             return
-        bound: dict = {}
+        bound: dict = {}  # ip -> {"task","srv","fails","next","counted"}
         while not stop.is_set():
-            ips = await asyncio.to_thread(channel.tailscale_ips, True) if mode == "auto" else mode
+            ips = await asyncio.to_thread(channel.refresh_known_tailnet) if mode == "auto" else mode
+            now = time.monotonic()
+            for ip in [k for k in bound if k not in ips and bound[k]["task"].done()]:
+                del bound[ip]  # address went away: a later reappearance logs again
             for ip in ips:
-                t = bound.get(ip)
-                if ip == host or (t and not t.done()):
+                st = bound.get(ip)
+                if ip == host or (st and not st["task"].done()):
                     continue
-                log.info("Bind thêm listener trên %s:%s", ip, port)
-                bound[ip] = start(public_app, ip, port, "off", f"tailnet {ip}:{port}")
+                if st and not st["counted"]:
+                    st["counted"] = True
+                    failed = st["task"].cancelled() or st["task"].result() != 0
+                    st["fails"] = st["fails"] + 1 if failed else 0
+                    st["next"] = now + min(BACKOFF_MIN * 2 ** (st["fails"] - 1), BACKOFF_MAX) if failed else 0.0
+                if st and now < st["next"]:
+                    continue  # backing off after a failed bind (60 s -> 10 min)
+                quiet = bool(st and st["fails"] > 0)  # the failure was already logged once
+                if not quiet:
+                    log.info("Bind thêm listener trên %s:%s", ip, port)
+                task, srv = start(public_app, ip, port, "off", f"tailnet {ip}:{port}", quiet=quiet,
+                                  replace=(st["srv"], st["task"]) if st else None)
+                bound[ip] = {"task": task, "srv": srv, "fails": st["fails"] if st else 0, "next": 0.0, "counted": False}
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stop.wait(), TAILNET_INTERVAL)
 
@@ -121,6 +157,7 @@ def main() -> None:
 
     from . import config
     from .main import admin_app, public_app
+    check_admin_host(config)
     sys.exit(asyncio.run(_run(uvicorn, public_app, admin_app, config)))
 
 

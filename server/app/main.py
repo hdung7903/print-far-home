@@ -50,6 +50,20 @@ async def _purge_loop() -> None:
         await asyncio.sleep(300)
 
 
+TAILNET_REFRESH = 60
+
+
+async def _tailnet_loop() -> None:
+    """Keep the set of this host's real Tailscale IPs fresh (classify() never runs the CLI)."""
+    while True:
+        try:
+            if channel.parse_spec(config.ADMIN_NETWORKS)[1]:
+                await asyncio.to_thread(channel.refresh_known_tailnet)
+        except Exception:
+            log.exception("tailnet refresh failed")
+        await asyncio.sleep(TAILNET_REFRESH)
+
+
 @contextlib.asynccontextmanager
 async def lifespan(_: FastAPI):
     db.init()
@@ -62,10 +76,12 @@ async def lifespan(_: FastAPI):
     if spawn:
         local_agent.start()
     task = asyncio.create_task(_purge_loop())
+    ts_task = asyncio.create_task(_tailnet_loop())
     try:
         yield
     finally:
         task.cancel()
+        ts_task.cancel()
         await asyncio.to_thread(pdfwork.kill_pool)
         if spawn:
             await asyncio.to_thread(local_agent.stop)

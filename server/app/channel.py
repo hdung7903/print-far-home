@@ -8,6 +8,8 @@ import json
 import logging
 import os
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -27,21 +29,32 @@ CACHE_SECONDS = 60
 
 
 @lru_cache(maxsize=8)
-def parse_networks(spec: str) -> tuple:
-    """Comma separated CIDRs; `tailscale` expands to the tailnet ranges; `none` (or empty) = no network."""
-    out = []
+def parse_spec(spec: str) -> tuple:
+    """(custom CIDRs, tailscale keyword present). Comma separated; `none`/empty = nothing."""
+    custom = []
+    ts = False
     for part in (spec or "").replace(";", ",").split(","):
         part = part.strip()
         if not part or part.lower() == "none":
             continue
         if part.lower() == "tailscale":
-            out.extend(ipaddress.ip_network(n) for n in TAILSCALE_NETS.split(","))
+            ts = True
             continue
         try:
-            out.append(ipaddress.ip_network(part, strict=False))
+            custom.append(ipaddress.ip_network(part, strict=False))
         except ValueError:
             log.warning("ADMIN_NETWORKS: bỏ qua giá trị không hợp lệ %r", part)
-    return tuple(out)
+    return tuple(custom), ts
+
+
+def tailscale_nets() -> tuple:
+    return tuple(ipaddress.ip_network(n) for n in TAILSCALE_NETS.split(","))
+
+
+def parse_networks(spec: str) -> tuple:
+    """All CIDRs of a spec; `tailscale` expands to the tailnet ranges."""
+    custom, ts = parse_spec(spec)
+    return custom + (tailscale_nets() if ts else ())
 
 
 def networks() -> tuple:
@@ -49,7 +62,7 @@ def networks() -> tuple:
 
 
 def includes_tailscale() -> bool:
-    ts = parse_networks("tailscale")
+    ts = tailscale_nets()
     return any(n.version == t.version and n.overlaps(t) for n in networks() for t in ts)
 
 
@@ -66,13 +79,104 @@ def _in(value, nets) -> bool:
     return a is not None and any(a.version == n.version and a in n for n in nets)
 
 
+# Addresses Tailscale really reports for THIS host (refreshed in the background, never in classify()).
+_known_tailnet: frozenset = frozenset()
+
+
+def set_known_tailnet_ips(ips) -> None:
+    global _known_tailnet
+    _known_tailnet = frozenset(a for a in (_addr(i) for i in ips) if a is not None)
+
+
+def known_tailnet_ips() -> frozenset:
+    return _known_tailnet
+
+
+def refresh_known_tailnet() -> list[str]:
+    """Blocking (runs the CLI): call via asyncio.to_thread. Keeps the old set if detection came back empty."""
+    ips = tailscale_info(True)["ips"]
+    if ips:
+        set_known_tailnet_ips(ips)
+    return ips
+
+
 def classify(scope) -> str:
-    """Raw socket classification: admin only if BOTH peer and local address are in ADMIN_NETWORKS."""
-    nets = networks()
+    """Raw socket classification. Explicit CIDRs: both peer and local address inside. `tailscale` keyword:
+    both inside the tailnet ranges AND the local address is one Tailscale reports for this host."""
+    custom, ts = parse_spec(config.ADMIN_NETWORKS)
     client, server = scope.get("client"), scope.get("server")
-    if not nets or not client or not server:
+    if not (custom or ts) or not client or not server:
         return "print"
-    return "admin" if _in(client[0], nets) and _in(server[0], nets) else "print"
+    if custom and _in(client[0], custom) and _in(server[0], custom):
+        return "admin"
+    if ts and _in(client[0], tailscale_nets()) and _in(server[0], tailscale_nets()):
+        local = _addr(server[0])
+        if local is not None and local in _known_tailnet:
+            return "admin"
+    return "print"
+
+
+# ---------------------------------------------------------------- forced "admin" listener (Docker)
+
+ROUTE_FILE = "/proc/net/route"
+
+
+def in_container() -> bool:
+    return os.environ.get("PFH_IN_CONTAINER", "").strip() == "1"
+
+
+def container_gateway(path: str | None = None) -> str | None:
+    """Default gateway from /proc/net/route (little-endian hex of the 00000000 destination)."""
+    try:
+        with open(path or ROUTE_FILE) as f:
+            for line in f.read().splitlines()[1:]:
+                p = line.split()
+                if len(p) > 2 and p[1] == "00000000":
+                    return socket.inet_ntoa(struct.pack("<L", int(p[2], 16)))
+    except (OSError, ValueError, struct.error):
+        pass
+    return None
+
+
+def forced_admin_ok(scope) -> bool:
+    """The dedicated admin listener only trusts loopback peers, plus (in a container) Docker's gateway,
+    which is where a host-side 127.0.0.1:8081 -> 8001 port forward appears from."""
+    client = scope.get("client")
+    if not client:
+        return False
+    a = _addr(client[0])
+    if a is None:
+        return False
+    if a.is_loopback:
+        return True
+    if in_container():
+        gw = _addr(container_gateway() or "")
+        return gw is not None and a == gw
+    return False
+
+
+def network_label(ip: str) -> str:
+    """tailnet | loopback | lan | public (for the pairing confirmation card)."""
+    a = _addr(ip)
+    if a is None:
+        return "public"
+    if any(a.version == n.version and a in n for n in tailscale_nets()):
+        return "tailnet"
+    if a.is_loopback:
+        return "loopback"
+    if a.is_private or a.is_link_local:
+        return "lan"
+    return "public"
+
+
+def ip_key(ip: str) -> str:
+    """Rate-limit key: IPv4-mapped normalised to IPv4, IPv6 grouped by /64."""
+    a = _addr(ip)
+    if a is None:
+        return str(ip)
+    if a.version == 6:
+        return str(ipaddress.ip_network((int(a) >> 64 << 64, 64)))
+    return str(a)
 
 
 def wrap(app, forced: str | None):
@@ -81,7 +185,10 @@ def wrap(app, forced: str | None):
 
     async def asgi(scope, receive, send):
         if scope["type"] in ("http", "websocket"):
-            scope["pfh_channel"] = forced or classify(scope)
+            if forced == "admin":
+                scope["pfh_channel"] = "admin" if forced_admin_ok(scope) else "print"
+            else:
+                scope["pfh_channel"] = forced or classify(scope)
         await inner(scope, receive, send)
     return asgi
 

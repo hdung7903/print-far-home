@@ -14,8 +14,9 @@ from pfh_agent.__main__ import main
 class FakeHub:
     """Tiny hub: POST /api/agent/pair, GET /api/agent/pair/{id} (pending N times, then outcome)."""
 
-    def __init__(self, pending=1, outcome="approved", post_status=200):
+    def __init__(self, pending=1, outcome="approved", post_status=200, post_script=None):
         self.pending, self.outcome, self.post_status = pending, outcome, post_status
+        self.post_script = list(post_script or [])  # statuses served first, then post_status
         self.posts, self.polls, self.auth, self.body = 0, 0, [], None
         hub = self
 
@@ -34,8 +35,9 @@ class FakeHub:
             def do_POST(self):
                 hub.posts += 1
                 hub.body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-                if hub.post_status != 200:
-                    return self._send(hub.post_status, {"detail": "x"})
+                st = hub.post_script.pop(0) if hub.post_script else hub.post_status
+                if st != 200:
+                    return self._send(st, {"detail": "Admin chưa mở ghép nối" if st == 403 else "x"})
                 self._send(200, {"pair_id": "pid1", "poll_secret": "sec", "code": "ABCD-EFGH",
                                  "expires_in": 600})
 
@@ -140,9 +142,67 @@ def test_rejected_exit_2_and_no_write(hub, tmp_path):
     assert "TOK123" not in f.read_text()
 
 
-def test_rate_limited_exit_1(hub, tmp_path):
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+        self.sleeps = []
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        self.sleeps.append(s)
+        self.t += s
+
+
+def run_clock(argv, clk, env=None):
+    return pairmod.run_pair(argv, environ=env or {}, sleep=clk.sleep, now=clk.now)
+
+
+def test_rate_limited_retries_until_deadline_exit_2(hub, tmp_path, capsys):
     h = hub(post_status=429)
-    assert run(["--server", h.url, "--env-file", str(tmp_path / "e.env")]) == 1
+    clk = Clock()
+    assert run_clock(["--server", h.url, "--env-file", str(tmp_path / "e.env")], clk) == 2
+    assert capsys.readouterr().err.count("x") >= 1
+    assert clk.sleeps[:3] == [1.0, 2.0, 4.0] and max(clk.sleeps) == pairmod.BACKOFF_MAX
+
+
+def test_403_then_success(hub, tmp_path, capsys):
+    h = hub(pending=0, post_script=[403, 403, 403])
+    clk = Clock()
+    f = tmp_path / "e.env"
+    assert run_clock(["--server", h.url, "--env-file", str(f)], clk) == 0
+    err = capsys.readouterr().err
+    assert err.count("Admin chưa mở ghép nối") == 1 and err.count("Đang chờ chủ máy mở ghép nối") == 1
+    assert clk.sleeps == [5.0, 5.0, 5.0] and h.posts == 4
+    assert "PFH_TOKEN=TOK123" in f.read_text()
+
+
+def test_403_until_deadline_exit_2(hub, tmp_path):
+    h = hub(post_status=403)
+    clk = Clock()
+    assert run_clock(["--server", h.url, "--env-file", str(tmp_path / "e.env")], clk) == 2
+    assert clk.t >= pairmod.TOTAL_TIMEOUT and set(clk.sleeps) == {5.0}
+    assert not (tmp_path / "e.env").exists()
+
+
+def test_pair_refuses_plain_http_public_host(tmp_path, capsys):
+    for url in ("http://print.example.com", "http://192.168.1.5:8000", "http://100.63.0.1"):
+        assert run(["--server", url, "--env-file", str(tmp_path / "e")]) == 1
+        assert "https://" in capsys.readouterr().err
+
+
+def test_pair_allow_http_override(tmp_path, monkeypatch):
+    calls = []
+
+    def fake(client, server, sleep=None, now=None):
+        calls.append(server)
+        raise pairmod.PairError("stop")
+    monkeypatch.setattr(pairmod, "request_pair", fake)
+    run(["--server", "http://192.168.1.5:8000", "--env-file", str(tmp_path / "e")])
+    assert calls == []
+    run(["--server", "http://192.168.1.5:8000", "--env-file", str(tmp_path / "e")], {"PFH_ALLOW_HTTP": "1"})
+    assert calls == ["http://192.168.1.5:8000"]
 
 
 def test_network_errors_retry_then_succeed(hub, tmp_path, monkeypatch):
@@ -219,3 +279,11 @@ def test_main_dispatches_pair(monkeypatch):
     monkeypatch.setattr(pairmod, "run_pair", lambda argv: seen.setdefault("argv", argv) and 7)
     assert main(["pair", "--server", "http://x"]) == 7
     assert seen["argv"] == ["--server", "http://x"]
+
+
+def test_macos_refuses_root_service_restart(monkeypatch, capsys):
+    from pfh_agent import pair
+    monkeypatch.setattr(pair, "resolve_target", lambda c, e, env: ("plist", "/tmp/x.plist"))
+    monkeypatch.setattr(pair.os, "geteuid", lambda: 0, raising=False)
+    assert pair.run_pair([], environ={}) == pair.EXIT_ERR
+    assert "KHÔNG dùng sudo" in capsys.readouterr().err

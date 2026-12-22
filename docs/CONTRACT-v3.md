@@ -8,9 +8,18 @@ thấy giao diện quản trị + thiết lập; mọi người khác chỉ th�
 Mỗi request HTTP/WebSocket được gắn `scope["pfh_channel"] = "admin" | "print"` bởi một ASGI wrapper
 nằm NGOÀI CÙNG (trước khi xử lý proxy headers), dựa trên địa chỉ socket thô:
 
-1. Kết nối tới **listener quản trị** (`ADMIN_HOST:ADMIN_PORT`, mặc định `127.0.0.1:8081`) → `admin`.
+1. Kết nối tới **listener quản trị** (`ADMIN_HOST:ADMIN_PORT`, mặc định `127.0.0.1:8081`) → `admin` CHỈ khi peer là loopback,
+   hoặc (chạy trong container, `PFH_IN_CONTAINER=1`) peer là default gateway của container (đọc `/proc/net/route`, gateway
+   little-endian hex của dòng đích `00000000`; đây là nguồn của port-forward `127.0.0.1:8081→8001` của Docker). Peer khác → `print`
+   (đường admin trả 404). Chạy native, `ADMIN_HOST` bắt buộc là `127.0.0.1`/`::1`/`localhost`, nếu không hub thoát với thông báo
+   tiếng Việt (trừ khi `PFH_IN_CONTAINER=1`). Cổng 8001 không `EXPOSE` và không bao giờ publish/proxy.
 2. Trên các listener khác: nếu **IP peer thô** VÀ **IP local của socket** (`scope["server"][0]`, là địa chỉ
    thật mà client đã kết nối tới, kể cả khi bind 0.0.0.0) đều thuộc `ADMIN_NETWORKS` → `admin`.
+      Với `tailscale` (từ khoá), IP local còn phải là **một trong các địa chỉ Tailscale thật của máy này** (CIDR chỉ là bước lọc
+   trước): hub giữ tập IP đó trong bộ nhớ, làm mới nền mỗi 60 s (task trong lifespan + watcher của `__main__`, gọi
+   `tailscale ip` qua `asyncio.to_thread`, KHÔNG BAO GIỜ chạy CLI trong `classify`); tập rỗng/chưa biết → traffic tailnet là `print`;
+   nếu làm mới trả rỗng thì giữ tập cũ. CIDR tường minh trong `ADMIN_NETWORKS` (không từ từ khoá) giữ luật cũ: peer và local cùng nằm trong CIDR.
+   Mọi thiết bị có thể tới máy này qua Tailscale (kể cả shared-in) đều là kênh admin: dùng Tailscale ACL để giới hạn.
    Phải kiểm tra cả hai: kiểm tra IP local chặn trường hợp reverse proxy cùng máy (proxy nối từ
    127.0.0.1 tới 127.0.0.1 → `print`), kiểm tra IP peer chặn máy LAN gửi gói tới địa chỉ 100.x qua eth0.
    Chuẩn hoá IPv4-mapped IPv6 (`::ffff:100.x.y.z`) trước khi so.
@@ -29,7 +38,8 @@ Quản trị qua tailnet dùng truy cập trực tiếp `http://<tailscale-ip ho
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
 | `ADMIN_PORT` | `8081` | Listener quản trị. `0` = tắt. |
-| `ADMIN_HOST` | `127.0.0.1` | Docker đặt `0.0.0.0` (giới hạn bằng port mapping `127.0.0.1:8081:8001` ở host). |
+| `ADMIN_HOST` | `127.0.0.1` | Native: chỉ loopback. Docker đặt `0.0.0.0` + `PFH_IN_CONTAINER=1` (giới hạn bằng port mapping `127.0.0.1:8081:8001` ở host và kiểm tra peer). |
+| `PFH_IN_CONTAINER` | (trống) | `1` trong image Docker: cho phép `ADMIN_HOST` không-loopback và coi gateway container là peer admin. |
 | `ADMIN_NETWORKS` | `tailscale` | Danh sách CIDR, phân tách dấu phẩy. Từ khoá `tailscale` = `100.64.0.0/10,fd7a:115c:a1e0::/48`. `none` = chỉ listener quản trị. |
 | `TAILNET_BIND` | `auto` | `auto`: nếu HOST không phải wildcard, tự phát hiện IP Tailscale và bind thêm `IP:PORT`. Danh sách IP tường minh cũng được. `off` = không bind thêm. |
 | `SHARE_PASSWORD` | (trống) | Tuỳ chọn: giá trị khởi tạo mật khẩu chia sẻ nếu DB chưa có. Bị pop khỏi os.environ như các secret khác. |
@@ -58,10 +68,11 @@ Chạy nhiều `uvicorn.Server` trong CÙNG một event loop, CÙNG một FastAP
 - Mật khẩu chia sẻ: lưu trong bảng mới `settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)`, key
   `share_password` = `scrypt$<salt hex>$<hash hex>` (hashlib.scrypt n=2**14 r=8 p=1, so sánh hằng thời gian).
   Tối thiểu 8 ký tự, tối đa 200. Chưa đặt → chia sẻ tắt.
-- Limiter đăng nhập dùng chung cho cả hai loại (giữ nguyên hành vi).
+- Limiter đăng nhập TÁCH theo vai trò (semaphore tuần tự hoá + trạng thái thất bại riêng cho admin và user): đăng nhập admin không bao giờ xếp hàng sau đăng nhập chia sẻ sai ở kênh print.
 - `owner` (cách ly dữ liệu giữa người dùng): cookie dài hạn `pfh_client` (random 128-bit, httponly,
   samesite=strict, 1 năm) đặt khi đăng nhập kênh print nếu chưa có/không hợp lệ; `sessions.owner` = sha256 của nó.
-  Admin: owner = `"admin"`.
+  Mỗi lần đăng nhập chia sẻ cấp `pfh_client` MỚI (owner mới, trình duyệt dùng chung không thừa hưởng dữ liệu người trước); `POST /api/logout` ở kênh print cũng xoá `pfh_client`.
+  Admin: owner = `"admin"`. `GET /api/printers` cho `user` trả `uri` rỗng; admin thấy đầy đủ.
 - Cookie `Secure` = scheme của request (sau proxy headers) là https, HOẶC `COOKIE_SECURE=true` tường minh và
   kênh là print. (Kênh admin qua tailnet thường là http; WireGuard đã mã hoá.)
 
@@ -134,8 +145,8 @@ Khởi động: `GET /api/whoami`.
 
 - Native installers (linux/macos/windows): ghi `ADMIN_PORT=8081`, `TAILNET_BIND=auto` vào file env; in ra URL quản trị
   (localhost:8081 + gợi ý Tailscale) và hướng dẫn đặt mật khẩu chia sẻ trong trang Cài đặt.
-- Docker: entrypoint chạy hub với `ADMIN_HOST=0.0.0.0 ADMIN_PORT=8001 TAILNET_BIND=off`; compose map
-  `127.0.0.1:8081:8001`; chú thích: muốn quản trị qua Tailscale thì thêm mapping `<tailscale-ip>:8081:8001`.
+- Docker: entrypoint chạy hub với `ADMIN_HOST=0.0.0.0 ADMIN_PORT=8001 TAILNET_BIND=off` (+ `PFH_IN_CONTAINER=1` đặt trong Dockerfile; không `EXPOSE 8001`); compose map
+  `127.0.0.1:8081:8001`, không bao giờ publish 8001/8081 ra mạng hay đặt sau proxy; chú thích: muốn quản trị qua Tailscale thì thêm mapping `<tailscale-ip>:8081:8001`.
 - `.env.example`, README: mục "Quản trị & chia sẻ" giải thích mô hình 2 kênh, SSH tunnel
   `ssh -L 8081:127.0.0.1:8081 user@vps`, và cảnh báo không đưa cổng 8081 ra Internet/proxy.
 
@@ -169,19 +180,24 @@ máy mới hiện **mã ghép nối**; chủ máy nhập mã đó trong trang qu
    (`GET /api/agents/pair-command?via=`).
 2. Chạy lệnh trên máy mới. Installer cài agent, thấy `PFH_TOKEN` trống → chạy `pfh-agent pair` (foreground, không cần nhập gì):
    gửi `POST /api/agent/pair`, in mã thật to ra terminal, long-poll chờ duyệt.
-   Đã cài rồi muốn ghép lại: `sudo pfh-agent pair` (Linux/macOS) / `pfh-agent pair` trong PowerShell admin (Windows).
+   Đã cài rồi muốn ghép lại: `sudo pfh-agent pair` (Linux), `~/.pfh-agent/venv/bin/pfh-agent pair` KHÔNG sudo (macOS), `pfh-agent pair` trong PowerShell admin (Windows).
 3. Admin thấy máy trong danh sách **Máy đang chờ ghép nối** (hostname, HĐH, IP, thời gian — KHÔNG hiện mã),
-   nhập mã nhìn thấy trên máy mới (+ tên tuỳ chọn) → `POST /api/agents/pair/approve`. Bắt buộc gõ mã: buộc chủ máy
-   đối chiếu đúng máy, kẻ lạ có tạo yêu cầu trùng hostname cũng không được duyệt nhầm.
+   nhập mã nhìn thấy trên máy mới → `POST /api/agents/pair/lookup` trả thẻ xác nhận (hostname, HĐH, IP, nhãn mạng
+   tailnet/loopback/lan/public; `public` hiện cảnh báo đỏ) → bấm "Xác nhận ghép nối" mới gọi `POST /api/agents/pair/approve`
+   với `pair_id` + `code` (cả hai phải khớp CÙNG một yêu cầu còn hạn). Bắt buộc gõ mã + xác nhận hai bước: kẻ lạ tạo yêu cầu trùng hostname không bị duyệt nhầm.
+   Nếu đã có agent trùng hostname, lookup trả `existing_agent`; approve có thể kèm `replace_agent_id` để xoay token agent đó
+   (giữ id/tên/job, kick kết nối cũ, không tạo dòng mới).
 4. Agent nhận token (một lần duy nhất), ghi vào file cấu hình như installer vẫn làm với PFH_TOKEN, thoát 0; installer khởi động service.
 
 ### Hub (yêu cầu chờ lưu trong bộ nhớ, khởi động lại hub là huỷ)
 ```
-POST /api/agent/pair            (không đăng nhập, mọi kênh; body ≤ 64 KB như mọi /api)
+POST /api/agent/pair            (không đăng nhập; body ≤ 64 KB như mọi /api)
+  Chỉ nhận khi CỬA SỔ GHÉP NỐI đang mở, TRỪ request trên kênh admin (tailnet/loopback): luôn nhận và bỏ qua trần toàn cục.
+  Đóng → 403 {"detail": "Chủ máy chưa mở ghép nối. Vào trang quản trị → Thiết bị → Thêm máy rồi chạy lại."}
   body {"hostname": str≤100, "os": str≤20, "version": str≤40}
   → 200 {"pair_id": str, "poll_secret": str, "code": "XXXX-XXXX", "expires_in": 600}
   Mã: 8 ký tự từ bảng 23456789ABCDEFGHJKMNPQRSTUVWXYZ (không 0/O/1/I/L). Chỉ lưu sha256(poll_secret).
-  Giới hạn: tối đa 3 yêu cầu chờ mỗi IP (scope client sau proxy headers), 30 toàn cục → 429 "Quá nhiều yêu cầu ghép nối, thử lại sau".
+  Giới hạn: tối đa 3 yêu cầu chờ mỗi IP (scope client sau proxy headers; IPv6 gộp theo /64, IPv4-mapped chuẩn hoá về IPv4), 30 toàn cục → 429 "Quá nhiều yêu cầu ghép nối, thử lại sau".
   Hết hạn sau 10 phút.
 
 GET /api/agent/pair/{pair_id}   Authorization: Bearer <poll_secret>   (long-poll tối đa 25 s)
@@ -189,14 +205,25 @@ GET /api/agent/pair/{pair_id}   Authorization: Bearer <poll_secret>   (long-poll
   → 200 {"status": "approved", "agent_id": str, "token": str}   (trả một lần, sau đó xoá yêu cầu)
   → 410 {"detail": "Yêu cầu ghép nối đã bị từ chối hoặc hết hạn"}   (cả khi sai secret / không tồn tại)
 
-GET /api/agents/pairing (admin) → [{"pair_id","hostname","os","version","ip","created_at","expires_at"}]
-POST /api/agents/pair/approve (admin) {"code": str, "name": str?}
-  So mã không phân biệt hoa thường, bỏ dấu cách/gạch. Sai/hết hạn → 404 "Mã không đúng hoặc đã hết hạn".
-  Đúng → tạo agent (name mặc định = hostname, cắt 60), sinh token, đánh dấu approved → 200 {"agent": Agent}.
+Cửa sổ ghép nối: mở 10 phút bởi hành động admin, lưu trong bộ nhớ.
+POST /api/agents/pairing/open (admin)  → {"open_until": ts}
+POST /api/agents/pairing/close (admin) → {"open_until": null}
+GET /api/agents/pairing (admin) → {"open_until": ts|null, "requests": [{"pair_id","hostname","os","version","ip","created_at","expires_at"}]}
+POST /api/agents/pair/lookup (admin) {"code": str}
+  → {"pair_id","hostname","os","version","ip","network": "tailnet"|"loopback"|"lan"|"public","existing_agent": {"id","name"}|null,"created_at","expires_at"}
+  network: tailnet = IP thuộc dải Tailscale; loopback; lan = private/link-local (không phải CGNAT); còn lại public.
+  Sai/hết hạn → 404 "Mã không đúng hoặc đã hết hạn".
+POST /api/agents/pair/approve (admin) {"pair_id": str, "code": str, "name": str?, "replace_agent_id": str?}
+  So mã không phân biệt hoa thường, bỏ dấu cách/gạch. pair_id và code phải cùng một yêu cầu còn hạn, nếu không → 404 (cùng thông báo).
+  Đúng → ghi/cập nhật dòng agent TRƯỚC, rồi mới đánh dấu approved (đánh thức poller) → 200 {"agent": Agent}.
+  Không có replace_agent_id: tạo agent mới (name mặc định = hostname, cắt 60). Có: xoay token agent đó (hub.kick), giữ id/tên/job, không tạo dòng mới.
 DELETE /api/agents/pairing/{pair_id} (admin) → từ chối, {"ok": true}
-GET /api/agents/pair-command?via=public|tailscale (admin, via trống = auto như POST /api/agents)
-  → {"via", "server_url", "install": {"linux": "...", "windows": "..."}, "repair": {"linux": "sudo pfh-agent pair", "windows": "..."}}
+GET /api/agents/pair-command?via=public|tailscale (admin, via trống = auto như POST /api/agents) — đồng thời mở/gia hạn cửa sổ ghép nối
+  → {"via", "server_url", "open_until", "install": {"linux": "...", "windows": "..."},
+     "repair": {"linux": "sudo pfh-agent pair", "macos": "~/.pfh-agent/venv/bin/pfh-agent pair", "windows": "..."}}
   linux:   curl -fsSL {u}/agent/install.sh | sudo[ PFH_ALLOW_HTTP=1] PFH_SERVER={u} PFH_SHA256={h} sh
+  (PFH_ALLOW_HTTP=1 CHỈ cho target public khi ALLOW_HTTP_INSTALL; URL tailnet không thêm — agent tự cho phép http với IP Tailscale / *.ts.net / loopback.)
+  `TAILNET_URL` chỉ được là http(s) tới IP dải Tailscale, tên `*.ts.net` hoặc loopback; ngược lại target tailscale "không khả dụng" kèm lý do.
   windows: $env:PFH_SERVER='{u}'; $env:PFH_SHA256='{h}'; irm {u}/agent/install.ps1 | iex
 ```
 Đường dẫn `/api/agents/...` là admin-only (404 ở kênh print). `/api/agent/pair*` không cần cookie.

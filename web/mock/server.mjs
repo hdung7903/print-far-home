@@ -21,7 +21,9 @@ const printer = (agent, over) => ({
 });
 // Pairing demo: one pending request appears ~10 s after start (code ABCD-EFGH).
 const pairing = [];
-setTimeout(() => pairing.push({ pair_id: "pr1", hostname: "DESKTOP-KETOAN", os: "windows", version: "1.2.0", ip: "100.101.7.7", code: "ABCDEFGH", created_at: now(), expires_at: now() + 600 }), 10_000);
+let pairOpenUntil = 0;
+const openPair = () => (pairOpenUntil = now() + 600);
+setTimeout(() => pairing.push({ pair_id: "pr1", hostname: "DESKTOP-KETOAN", os: "windows", version: "1.2.0", ip: "203.0.113.7", code: "ABCDEFGH", created_at: now(), expires_at: now() + 600 }), 10_000);
 const agents = [
   { id: "local", name: "Máy chủ (USB)", hostname: "vps-1", os: "linux", version: "1.0.0", online: true, last_seen: now(), created_at: now() - 9999, printers: [] },
   { id: "pc1", name: "PC nhà", hostname: "DESKTOP-9X", os: "windows", version: "1.0.0", online: false, last_seen: now() - 7200, created_at: now() - 5000, printers: [] },
@@ -151,14 +153,28 @@ const handler = (channel) => async (req, res) => {
   if (p === "/api/agents/pairing" && req.method === "GET") {
     const t = now();
     for (let i = pairing.length - 1; i >= 0; i--) if (pairing[i].expires_at <= t) pairing.splice(i, 1);
-    return send(res, 200, pairing.map(({ code, ...r }) => r));
+    return send(res, 200, { open_until: pairOpenUntil > t ? pairOpenUntil : null, requests: pairing.map(({ code, ...r }) => r) });
+  }
+  if (p === "/api/agents/pairing/open" && req.method === "POST") return send(res, 200, { open_until: openPair() });
+  if (p === "/api/agents/pairing/close" && req.method === "POST") { pairOpenUntil = 0; return send(res, 200, { open_until: null }); }
+  if (p === "/api/agents/pair/lookup" && req.method === "POST") {
+    const d = JSON.parse((await body(req)).toString() || "{}");
+    const c = String(d.code ?? "").replace(/[\s\-_]/g, "").toUpperCase();
+    const r = pairing.find((x) => x.code === c);
+    if (!r) return send(res, 404, { detail: "Mã không đúng hoặc đã hết hạn" });
+    const { code, ...pub } = r;
+    const ex = agents.find((a) => a.hostname && a.hostname.toLowerCase() === r.hostname.toLowerCase());
+    const network = r.ip.startsWith("100.") ? "tailnet" : r.ip.startsWith("127.") ? "loopback" : /^(10|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(r.ip) ? "lan" : "public";
+    return send(res, 200, { ...pub, network, existing_agent: ex ? { id: ex.id, name: ex.name } : null });
   }
   if (p === "/api/agents/pair/approve" && req.method === "POST") {
     const d = JSON.parse((await body(req)).toString() || "{}");
     const c = String(d.code ?? "").replace(/[\s\-_]/g, "").toUpperCase();
-    const i = pairing.findIndex((r) => r.code === c);
+    const i = pairing.findIndex((r) => r.code === c && r.pair_id === d.pair_id);
     if (i < 0) return send(res, 404, { detail: "Mã không đúng hoặc đã hết hạn" });
     const [r] = pairing.splice(i, 1);
+    const old = d.replace_agent_id && agents.find((a) => a.id === d.replace_agent_id);
+    if (old) { Object.assign(old, { hostname: r.hostname, os: r.os, version: r.version }); return send(res, 200, { agent: old }); }
     const a = { id: "a" + seq++, name: (d.name ?? "").trim() || r.hostname, hostname: r.hostname, os: r.os, version: r.version, online: false, last_seen: null, created_at: now(), printers: [] };
     agents.push(a);
     return send(res, 200, { agent: a });
@@ -170,13 +186,14 @@ const handler = (channel) => async (req, res) => {
     return send(res, 200, { ok: true });
   }
   if (p === "/api/agents/pair-command") {
+    const open_until = openPair();
     const via = new URL(req.url, "http://x").searchParams.get("via") === "public" ? "public" : "tailscale";
     const u = via === "public" ? "https://print.example.com" : "http://100.101.1.1:8080";
-    const allow = via === "tailscale" ? " PFH_ALLOW_HTTP=1" : "";
-    return send(res, 200, { via, server_url: u, install: {
+    const allow = "";
+    return send(res, 200, { via, server_url: u, open_until, install: {
       linux: `curl -fsSL ${u}/agent/install.sh | sudo${allow} PFH_SERVER=${u} PFH_SHA256=0123abcd sh`,
       windows: `$env:PFH_SERVER='${u}'; $env:PFH_SHA256='0123abcd'; irm ${u}/agent/install.ps1 | iex` },
-      repair: { linux: "sudo pfh-agent pair", windows: "pfh-agent pair" } });
+      repair: { linux: "sudo pfh-agent pair", macos: "~/.pfh-agent/venv/bin/pfh-agent pair", windows: "pfh-agent pair" } });
   }
   m = p.match(/^\/api\/agents\/(.+)$/);
   if (m && req.method === "DELETE") {

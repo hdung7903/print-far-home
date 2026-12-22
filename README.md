@@ -96,7 +96,7 @@ Vào web, mở **Máy in & thiết bị**, bấm **Thêm máy tính** rồi copy
 Trong **Thêm máy tính**, chọn **Ghép nối bằng mã (khuyên dùng)**: web đưa lệnh cài **không chứa bí mật** (gửi cho ai cũng được).
 Chạy lệnh trên máy mới, agent in ra một **mã ghép nối** dạng `XXXX-XXXX` rồi chờ. Bạn nhập mã đó trên web (hoặc bấm **Nhập mã** ở thẻ
 **Máy đang chờ ghép nối**) để duyệt; agent tự nhận token và khởi động. Yêu cầu hết hạn sau 10 phút, mỗi IP tối đa 3 yêu cầu chờ.
-Đã cài rồi muốn ghép lại: `sudo pfh-agent pair` (Linux/macOS) hoặc `pfh-agent pair` trong PowerShell (Windows). Cách dùng token cũ vẫn hoạt động.
+Đã cài rồi muốn ghép lại: `sudo pfh-agent pair` (Linux), `~/.pfh-agent/venv/bin/pfh-agent pair` không sudo (macOS) hoặc `pfh-agent pair` trong PowerShell (Windows). Cách dùng token cũ vẫn hoạt động.
 
 ## Driver Brother
 
@@ -142,8 +142,13 @@ Cách làm:
 3. Hoặc cài Tailscale trên hub và trên máy của bạn, rồi mở `http://<ip-tailscale>:8080` (ADMIN_NETWORKS mặc định là `tailscale`).
 
 Lưu ý:
-- **Không bao giờ** đưa cổng 8081 ra Internet hay đặt sau reverse proxy/tunnel; trong `docker-compose.yml` nó chỉ map vào `127.0.0.1`.
-  Muốn quản trị qua Tailscale với Docker, thêm mapping `<ip-tailscale>:8081:8001`.
+- **Không bao giờ** đưa cổng 8081/8001 ra Internet, không publish ra mạng, không đặt sau reverse proxy/tunnel; trong
+  `docker-compose.yml` nó chỉ map vào `127.0.0.1`. Cổng quản trị chạy native chỉ được nghe trên loopback (hub từ chối khởi động nếu `ADMIN_HOST`
+  khác 127.0.0.1/::1/localhost); trong Docker (`PFH_IN_CONTAINER=1`) chỉ kết nối từ loopback hoặc gateway của container mới được coi là quản trị.
+- **Dùng Tailscale ACL**: mọi thiết bị có thể kết nối tới máy này qua Tailscale (kể cả thiết bị được chia sẻ vào - *shared-in*) đều thuộc
+  kênh quản trị (chỉ còn bước đăng nhập `APP_PASSWORD`). Hãy giới hạn bằng ACL của tailnet. Hub chỉ coi là quản trị khi địa chỉ đích
+  đúng là IP Tailscale thật của máy này (không phải cả dải 100.64.0.0/10).
+- Ghép nối máy in mới chỉ nhận yêu cầu từ Internet/LAN khi chủ máy đã mở cửa sổ ghép nối (10 phút) và phải xác nhận máy (tên, HĐH, IP) trước khi duyệt.
 - `tailscale serve` / `tailscale funnel` proxy từ 127.0.0.1 nên luôn là **kênh in** (funnel là Internet), không dùng để quản trị.
 - Biến môi trường: `ADMIN_PORT` (0 = tắt), `ADMIN_HOST`, `ADMIN_NETWORKS` (`tailscale`, danh sách CIDR, hoặc `none`),
   `TAILNET_BIND` (`auto`/`off`/danh sách IP), `SHARE_PASSWORD` (giá trị khởi tạo, tuỳ chọn). Chi tiết: `docs/CONTRACT-v3.md`.

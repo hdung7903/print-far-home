@@ -25,12 +25,14 @@ import httpx
 
 from . import __version__
 from .config import default_config_paths
+from .netutil import HTTP_REFUSED_MSG, http_allowed
 
 log = logging.getLogger("pfh_agent.pair")
 
 TOTAL_TIMEOUT = 600.0        # 10 phút
 POLL_HTTP_TIMEOUT = 35.0     # hub giữ long-poll tối đa 25 s
 POST_ATTEMPTS = 6
+PAIR_WAIT_RETRY = 5.0
 BACKOFF_MIN, BACKOFF_MAX = 1.0, 30.0
 ENV_FILE = "/etc/pfh-agent.env"
 PLIST_NAME = "vn.printfarhome.agent.plist"
@@ -41,6 +43,10 @@ EXIT_OK, EXIT_ERR, EXIT_REJECTED = 0, 1, 2
 
 
 class PairError(Exception):
+    pass
+
+
+class PairWindowTimeout(PairError):
     pass
 
 
@@ -290,14 +296,26 @@ def _err(msg: str) -> None:
 
 
 # --------------------------------------------------------------------------- main flow
-def request_pair(client: httpx.Client, server: str, sleep=time.sleep) -> dict:
+def _detail(r: httpx.Response) -> str:
+    try:
+        d = r.json().get("detail")
+        return d if isinstance(d, str) else ""
+    except (ValueError, AttributeError):
+        return ""
+
+
+def request_pair(client: httpx.Client, server: str, sleep=time.sleep, now=time.monotonic) -> dict:
     body = {"hostname": socket.gethostname()[:100], "os": _os_name(), "version": __version__}
     delay = BACKOFF_MIN
     last = ""
-    for attempt in range(POST_ATTEMPTS):
+    deadline = now() + TOTAL_TIMEOUT
+    attempt = 0
+    told = set()
+    while attempt < POST_ATTEMPTS:
         try:
             r = client.post(server + "/api/agent/pair", json=body)
         except httpx.HTTPError as e:
+            attempt += 1
             last = "%s: %s" % (type(e).__name__, e)
             _err("Chưa kết nối được hub (%s) — thử lại sau %.0fs" % (last, delay))
             sleep(delay)
@@ -311,9 +329,25 @@ def request_pair(client: httpx.Client, server: str, sleep=time.sleep) -> dict:
             except (ValueError, KeyError, TypeError):
                 pass
             raise PairError("Hub trả dữ liệu ghép nối không hợp lệ")
-        if r.status_code == 429:
-            raise PairError("Quá nhiều yêu cầu ghép nối, thử lại sau ít phút")
+        if r.status_code in (403, 429):
+            # 403: admin chưa mở cửa sổ ghép nối -> chờ 5 s; 429: backoff. Cả hai trong hạn 10 phút.
+            if now() >= deadline:
+                raise PairWindowTimeout("Hết thời gian chờ chủ máy mở ghép nối")
+            if r.status_code == 403:
+                if 403 not in told:
+                    told.add(403)
+                    _err(_detail(r) or "Hub chưa cho phép ghép nối.")
+                    _err("Đang chờ chủ máy mở ghép nối… (tự thử lại)")
+                sleep(PAIR_WAIT_RETRY)
+            else:
+                if 429 not in told:
+                    told.add(429)
+                    _err(_detail(r) or "Quá nhiều yêu cầu ghép nối, đang thử lại sau.")
+                sleep(delay)
+                delay = min(delay * 2, BACKOFF_MAX)
+            continue
         if r.status_code >= 500:
+            attempt += 1
             last = "HTTP %d" % r.status_code
             sleep(delay)
             delay = min(delay * 2, BACKOFF_MAX)
@@ -379,19 +413,28 @@ def run_pair(argv: Sequence[str], environ: Optional[Dict[str, str]] = None,
             pass
     try:
         kind, path = resolve_target(args.config, args.env_file, environ)
+        if kind == "plist" and not args.no_service and hasattr(os, "geteuid") and os.geteuid() == 0:
+            # The macOS agent is a per-user LaunchAgent; as root we would write root's plist and
+            # could start a second, root-owned agent with the same token.
+            raise PairError("Trên macOS hãy chạy KHÔNG dùng sudo: ~/.pfh-agent/venv/bin/pfh-agent pair")
         server = resolve_server(args.server, environ, kind, path)
+        if not http_allowed(server, environ):
+            raise PairError(HTTP_REFUSED_MSG)
         if not os.access(os.path.dirname(os.path.abspath(path)) or ".", os.W_OK) and not os.path.exists(path):
             raise PairError("Không ghi được vào %s (cần chạy bằng sudo / quyền quản trị?)" % path)
         if os.path.exists(path) and not os.access(path, os.W_OK):
             raise PairError("Không ghi được vào %s (cần chạy bằng sudo / quyền quản trị?)" % path)
         with httpx.Client(timeout=20.0, follow_redirects=False) as client:
-            info = request_pair(client, server, sleep)
+            info = request_pair(client, server, sleep, now)
             print_box(str(info["code"]), args.name or "")
             res = wait_approval(client, server, info, sleep, now)
         if res is None:
             _err("Yêu cầu ghép nối bị từ chối hoặc đã hết hạn. Chạy lại: pfh-agent pair")
             return EXIT_REJECTED
         write_token(kind, path, str(res["token"]), server)
+    except PairWindowTimeout as e:
+        _err("%s. Chạy lại: pfh-agent pair" % e)
+        return EXIT_REJECTED
     except PairError as e:
         _err("Lỗi ghép nối: %s" % e)
         return EXIT_ERR

@@ -25,11 +25,11 @@ def test_win_helpers():
 
 def test_config_precedence(tmp_path):
     f = tmp_path / "c.json"
-    f.write_text(json.dumps({"server": "http://file", "token": "ft", "only_brother": False,
+    f.write_text(json.dumps({"server": "http://127.0.0.1:1", "token": "ft", "only_brother": False,
                              "sumatra": "S.exe"}))
-    env = {"PFH_SERVER": "http://env/", "PFH_AUTO_SETUP": "false"}
+    env = {"PFH_SERVER": "http://127.0.0.1:2/", "PFH_AUTO_SETUP": "false"}
     cfg = load_config(["--config", str(f), "--token", "cli"], environ=env)
-    assert cfg.server == "http://env"        # env beats file, trailing slash stripped
+    assert cfg.server == "http://127.0.0.1:2"        # env beats file, trailing slash stripped
     assert cfg.token == "cli"                # cli beats file
     assert cfg.only_brother is False         # file value
     assert cfg.auto_setup is False           # env
@@ -44,5 +44,5 @@ def test_config_missing(tmp_path):
         load_config([], environ={}, config_paths=[str(tmp_path / "none.json")])
     with pytest.raises(ConfigError):
         load_config(["--server", "x", "--token", "t"], environ={}, config_paths=[])
-    cfg = load_config([], environ={"PFH_SERVER": "http://a", "PFH_TOKEN": "t"}, config_paths=[])
+    cfg = load_config([], environ={"PFH_SERVER": "http://127.0.0.1:3", "PFH_TOKEN": "t"}, config_paths=[])
     assert cfg.only_brother and cfg.auto_setup

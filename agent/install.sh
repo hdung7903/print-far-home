@@ -12,10 +12,37 @@ PKG_URL="$PFH_SERVER/agent/pfh_agent.tar.gz"
 log() { printf '==> %s\n' "$*"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# http:// chỉ được phép khi đường truyền đã xác thực: loopback, Tailscale (100.64/10, fd7a:115c:a1e0::/48, *.ts.net).
+# Nơi khác (LAN thường) cần PFH_ALLOW_HTTP=1.
+http_trusted() {
+  hp=${1#http://}; hp=${hp%%/*}; hp=${hp##*@}
+  case "$hp" in
+    \[*) h=${hp%%]*}; h=${h#\[} ;;
+    *) h=${hp%%:*} ;;
+  esac
+  h=$(printf '%s' "$h" | tr 'A-Z' 'a-z'); h=${h%.}
+  case "$h" in
+    localhost|*.localhost|*.ts.net|::1|127.*) return 0 ;;
+    fd7a:115c:a1e0:*) return 0 ;;
+    100.*)
+      o2=${h#100.}; o2=${o2%%.*}
+      case "$o2" in ''|*[!0-9]*) return 1 ;; esac
+      [ "$o2" -ge 64 ] && [ "$o2" -le 127 ] && return 0 ;;
+  esac
+  return 1
+}
 case "$PFH_SERVER" in
   https://*) ;;
-  *) [ "${PFH_ALLOW_HTTP:-}" = "1" ] || { echo "PFH_SERVER phải là https:// (đặt PFH_ALLOW_HTTP=1 nếu chỉ dùng trong LAN tin cậy)"; exit 1; } ;;
+  http://*)
+    if [ "${PFH_ALLOW_HTTP:-}" != "1" ] && ! http_trusted "$PFH_SERVER"; then
+      echo "PFH_SERVER dùng http:// qua mạng không được xác thực. Hãy dùng https://, địa chỉ Tailscale (100.x / *.ts.net) hoặc localhost;"
+      echo "nếu chỉ dùng trong LAN tin cậy, đặt PFH_ALLOW_HTTP=1."
+      exit 1
+    fi ;;
+  *) echo "PFH_SERVER phải bắt đầu bằng https:// (hoặc http:// trên Tailscale/localhost)"; exit 1 ;;
 esac
+ALLOW_HTTP_LINE=""
+[ "${PFH_ALLOW_HTTP:-}" = "1" ] && ALLOW_HTTP_LINE="PFH_ALLOW_HTTP=1"
 
 # Download the agent package once and verify its sha256 before installing anything.
 WORK=$(mktemp -d)
@@ -58,6 +85,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
     <key>PFH_SERVER</key><string>$PFH_SERVER</string>
     <key>PFH_TOKEN</key><string>$PFH_TOKEN</string>
     <key>PFH_AUTO_SETUP</key><string>false</string>
+$([ -n "$ALLOW_HTTP_LINE" ] && echo "    <key>PFH_ALLOW_HTTP</key><string>1</string>")
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -138,6 +166,7 @@ if [ -r /etc/pfh-agent.env ]; then
   [ -n "$v" ] && ONLY_BROTHER=$v
   v=$(sed -n 's/^PFH_AUTO_SETUP=//p' /etc/pfh-agent.env | tail -n 1)
   [ -n "$v" ] && AUTO_SETUP=$v
+  if [ -z "$ALLOW_HTTP_LINE" ] && grep -qx 'PFH_ALLOW_HTTP=1' /etc/pfh-agent.env; then ALLOW_HTTP_LINE="PFH_ALLOW_HTTP=1"; fi
   if [ -z "$PFH_TOKEN" ]; then
     PFH_TOKEN=$(sed -n 's/^PFH_TOKEN=//p' /etc/pfh-agent.env | tail -n 1)
   fi
@@ -151,6 +180,7 @@ PFH_TOKEN=$PFH_TOKEN
 PFH_ONLY_BROTHER=$ONLY_BROTHER
 PFH_AUTO_SETUP=$AUTO_SETUP
 ENVEOF
+[ -z "$ALLOW_HTTP_LINE" ] || echo "$ALLOW_HTTP_LINE" >> /etc/pfh-agent.env
 chmod 600 /etc/pfh-agent.env
 umask 022
 

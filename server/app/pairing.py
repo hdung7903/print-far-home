@@ -8,6 +8,8 @@ import threading
 import time
 import uuid
 
+from . import channel
+
 TTL = 600.0
 APPROVED_GRACE = 120.0  # an approved request stays long enough for the agent to fetch its token
 PER_IP = 3
@@ -15,8 +17,11 @@ GLOBAL = 30
 ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 LONG_POLL = 25.0
 
+WINDOW = 600.0  # how long an admin action keeps pairing open
+
 _lock = threading.Lock()
 _reqs: dict[str, dict] = {}
+_open_until = 0.0
 
 
 class LimitError(Exception):
@@ -42,16 +47,40 @@ def sweep(now: float | None = None) -> None:
 
 
 def reset() -> None:
+    global _open_until
     with _lock:
         _reqs.clear()
+        _open_until = 0.0
 
 
-def create(hostname: str, os_name: str, version: str, ip: str, now: float | None = None) -> dict:
+def open_window(now: float | None = None) -> float:
+    global _open_until
     now = now or time.time()
+    with _lock:
+        _open_until = now + WINDOW
+        return _open_until
+
+
+def close_window() -> None:
+    global _open_until
+    with _lock:
+        _open_until = 0.0
+
+
+def window_until(now: float | None = None) -> float | None:
+    with _lock:
+        return _open_until if _open_until > (now or time.time()) else None
+
+
+def create(hostname: str, os_name: str, version: str, ip: str, now: float | None = None,
+           admin: bool = False) -> dict:
+    """admin=True (request came over the admin channel): skips the global cap, keeps the per-IP one."""
+    now = now or time.time()
+    key = channel.ip_key(ip)
     with _lock:
         _sweep(now)
         live = [r for r in _reqs.values() if r["status"] == "pending"]
-        if len(live) >= GLOBAL or sum(1 for r in live if r["ip"] == ip) >= PER_IP:
+        if (len(live) >= GLOBAL and not admin) or sum(1 for r in live if r["key"] == key) >= PER_IP:
             raise LimitError()
         used = {r["code"] for r in live}
         while True:
@@ -60,7 +89,7 @@ def create(hostname: str, os_name: str, version: str, ip: str, now: float | None
                 break
         secret = secrets.token_urlsafe(32)
         pid = uuid.uuid4().hex
-        _reqs[pid] = {"pair_id": pid, "hostname": hostname, "os": os_name, "version": version, "ip": ip,
+        _reqs[pid] = {"pair_id": pid, "hostname": hostname, "os": os_name, "version": version, "ip": ip, "key": key,
                       "code": code, "secret_sha": _digest(secret), "status": "pending", "token": None,
                       "agent_id": None, "created_at": now, "expires_at": now + TTL, "waiters": []}
     return {"pair_id": pid, "poll_secret": secret, "code": f"{code[:4]}-{code[4:]}", "expires_in": int(TTL)}

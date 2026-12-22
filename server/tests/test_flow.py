@@ -443,7 +443,7 @@ def test_real_server_chunked_unauth_upload():
     env = {**os.environ, "DATA_DIR": str(d), "WEB_DIST": str(d / "nodist"), "APP_PASSWORD": "secret-pass-123"}
     server_dir = Path(__file__).resolve().parents[1]
     try:
-        proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:admin_app", "--host", "127.0.0.1", "--port", str(port)],
+        proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:admin_app", "--host", "127.0.0.1", "--port", str(port), "--no-proxy-headers"],
                                 cwd=server_dir, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         import pytest
@@ -534,7 +534,7 @@ def _real_server(env_extra):
     port = sock.getsockname()[1]
     sock.close()
     env = {**os.environ, "DATA_DIR": str(d), "WEB_DIST": str(d / "nodist"), "APP_PASSWORD": "secret-pass-123", **env_extra}
-    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:admin_app", "--host", "127.0.0.1", "--port", str(port)],
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:admin_app", "--host", "127.0.0.1", "--port", str(port), "--no-proxy-headers"],
                             cwd=Path(__file__).resolve().parents[1], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(150):
         try:

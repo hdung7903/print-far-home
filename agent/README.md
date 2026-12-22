@@ -18,9 +18,10 @@ Installer cài xong sẽ chạy `pfh-agent pair`: máy hiện khung **Mã ghép 
 **Thiết bị → Máy đang chờ ghép nối**, chọn máy và nhập mã (có hiệu lực 10 phút). Agent nhận token, ghi vào
 cấu hình rồi installer mới bật dịch vụ. Nếu ghép nối lỗi, dịch vụ không được bật; chạy lại lệnh dưới.
 
-Ghép nối thủ công / ghép lại: `sudo pfh-agent pair [--server URL] [--name TÊN]` (Windows: chạy
+Ghép nối thủ công / ghép lại: Linux `sudo pfh-agent pair [--server URL] [--name TÊN]`; macOS (không sudo)
+`~/.pfh-agent/venv/bin/pfh-agent pair`; Windows: chạy
 `%LOCALAPPDATA%\pfh-agent\Scripts\pfh-agent.exe pair` trong PowerShell). Server lấy từ `--server`, `PFH_SERVER`
-hoặc cấu hình hiện có; chấp nhận cả `http://` (mạng Tailscale/LAN). Token được ghi (quyền 600) vào:
+hoặc cấu hình hiện có. Token được ghi (quyền 600) vào:
 - Linux: `/etc/pfh-agent.env` (khoá `PFH_TOKEN`, đổi bằng `--env-file`/`PFH_ENV_FILE`)
 - macOS: `~/Library/LaunchAgents/vn.printfarhome.agent.plist` (`EnvironmentVariables.PFH_TOKEN`)
 - Windows: `%APPDATA%\pfh-agent.json` (khoá `token`, ACL chỉ user hiện tại/SYSTEM/Administrators)
@@ -28,6 +29,16 @@ hoặc cấu hình hiện có; chấp nhận cả `http://` (mạng Tailscale/LA
 
 Các khoá khác trong file được giữ nguyên. Mã thoát: 0 thành công, 2 bị từ chối/hết hạn, 1 lỗi khác (mạng lỗi
 được tự thử lại). Khi chạy tay, `pair` tự khởi động lại dịch vụ đã cài (`--no-service` để tắt).
+
+**Quy tắc http://:** `http://` chỉ được chấp nhận khi đường truyền đã được xác thực: localhost/loopback
+(`127.0.0.0/8`, `::1`), Tailscale (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`, tên `*.ts.net`). Địa chỉ `http://`
+khác (kể cả LAN) bị từ chối bởi `pfh-agent`, `pfh-agent pair`, `install.sh` và `install.ps1`, trừ khi bạn chủ động
+đặt `PFH_ALLOW_HTTP=1` (chỉ dùng trong LAN tin cậy; installer sẽ lưu cờ này vào cấu hình, JSON: `"allow_http": true`).
+
+**Cửa sổ ghép nối:** với máy ngoài Tailscale/localhost, hub chỉ nhận yêu cầu ghép nối khi chủ máy đã mở ghép nối
+trong trang quản trị; nếu chưa, hub trả 403 và `pfh-agent pair` in "Đang chờ chủ máy mở ghép nối… (tự thử lại)"
+rồi thử lại mỗi 5 giây (429 thì giãn dần) cho tới hết 10 phút (thoát mã 2). Máy trong tailnet/loopback không cần
+cửa sổ này.
 
 ## Chạy thủ công
     pip install ./agent

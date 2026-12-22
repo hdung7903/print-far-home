@@ -104,6 +104,9 @@ def load_config(argv: Optional[Sequence[str]] = None,
         raise ConfigError("Thiếu --server / PFH_SERVER")
     if not cfg.server.startswith(("http://", "https://")):
         raise ConfigError("server phải bắt đầu bằng http:// hoặc https://")
+    from .netutil import HTTP_REFUSED_MSG, http_allowed
+    if not http_allowed(cfg.server, environ, filedata.get("allow_http")):
+        raise ConfigError(HTTP_REFUSED_MSG)
     if not cfg.token:
         raise ConfigError("Thiếu --token / PFH_TOKEN")
     return cfg

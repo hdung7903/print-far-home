@@ -17,7 +17,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     DATA_DIR=/data \
     WEB_DIST=/srv/web/dist \
-    AGENT_DIST=/srv/agent
+    AGENT_DIST=/srv/agent \
+    PFH_IN_CONTAINER=1
 
 # CUPS + open-source drivers covering most Brother printers:
 #  brlaser (HL/DCP/MFC mono lasers), ptouch (QL/PT label printers), gutenprint + openprinting PPDs (inkjet/older)
@@ -54,6 +55,7 @@ RUN useradd --system --create-home --home-dir /home/pfh --shell /usr/sbin/nologi
     && usermod -aG lpadmin pfh \
     && chmod +x /entrypoint.sh && mkdir -p /data && chown pfh:pfh /data
 
-EXPOSE 8000 8001
+# 8001 (admin listener) is deliberately NOT exposed: publish it only as 127.0.0.1:8081:8001, never to the network.
+EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/healthz')" || exit 1
 ENTRYPOINT ["/entrypoint.sh"]

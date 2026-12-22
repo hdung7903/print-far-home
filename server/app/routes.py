@@ -8,6 +8,7 @@ import secrets
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
@@ -57,8 +58,8 @@ async def login(body: LoginBody, request: Request, response: Response):
     if role == "user" and not auth.share_enabled():
         raise HTTPException(403, "Chủ máy chưa bật chia sẻ in")
     ip = request.client.host if request.client else ""
-    if auth.login_locked(ip):  # public IPs only; the password is not even checked while locked
-        raise HTTPException(429, auth.LOCK_MESSAGE.format(m=auth.lock_minutes(ip)))
+    if auth.login_locked(ip, role):  # public IPs only; the password is not even checked while locked
+        raise HTTPException(429, auth.LOCK_MESSAGE.format(m=auth.lock_minutes(ip, role)))
     try:
         ok = await asyncio.wait_for(auth.attempt_login(ip, body.password, role), 20)
     except auth.LoginBusy:
@@ -70,9 +71,7 @@ async def login(body: LoginBody, request: Request, response: Response):
     if role == "admin":
         owner = auth.ADMIN_OWNER
     else:
-        cid = request.cookies.get(auth.CLIENT_COOKIE)
-        if not auth.valid_client_id(cid):
-            cid = auth.new_client_id()
+        cid = auth.new_client_id()  # rotated on every login: a shared browser never inherits the previous user's data
         owner = db.sha(cid)
         _set_cookie(request, response, auth.CLIENT_COOKIE, cid, 365 * 24 * 3600)
     _set_cookie(request, response, auth.cookie_name(ch), auth.make_token(role, owner), config.SESSION_HOURS * 3600)
@@ -84,6 +83,8 @@ def logout(request: Request, response: Response):
     name = auth.cookie_name(channel.channel_of(request.scope))
     auth.revoke(request.cookies.get(name))
     response.delete_cookie(name)
+    if channel.channel_of(request.scope) == "print":
+        response.delete_cookie(auth.CLIENT_COOKIE)
     return {"ok": True}
 
 
@@ -100,7 +101,7 @@ def me(p: dict = Depends(auth.require_user)):
 
 # ---------------------------------------------------------------- agents / printers
 
-def _printers(row) -> list[dict]:
+def _printers(row, role: str = "admin") -> list[dict]:
     online = hub.is_online(row["id"])
     try:
         plist = json.loads(row["printers_json"])
@@ -112,7 +113,7 @@ def _printers(row) -> list[dict]:
             continue
         out.append({"agent_id": row["id"], "agent_name": row["name"], "online": online,
                     "id": str(p.get("id", "")), "name": p.get("name", ""), "model": p.get("model", ""),
-                    "uri": p.get("uri", ""), "state": p.get("state", "unknown"),
+                    "uri": p.get("uri", "") if role == "admin" else "", "state": p.get("state", "unknown"),
                     "message": p.get("message", ""), "is_brother": bool(p.get("is_brother", False)),
                     "connection": p.get("connection", "other"), "is_default": bool(p.get("is_default", False)),
                     "capabilities": agent_ws.clean_caps(p.get("capabilities"))})
@@ -136,10 +137,35 @@ def _public_target() -> dict:
     return {"available": True, "url": u, "reason": ""}
 
 
+_TS_HOST = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net$")
+_URL_SAFE = re.compile(r"^[A-Za-z0-9._:/\[\]-]+$")
+
+
+def _tailnet_url_problem(u: str) -> str:
+    """'' if u may be baked into a (plain http) install command: only Tailscale IPs, *.ts.net or loopback."""
+    try:
+        p = urlparse(u)
+        host = (p.hostname or "").lower()
+        p.port  # noqa: B018 - raises ValueError when invalid
+    except ValueError:
+        return "TAILNET_URL không hợp lệ"
+    if p.scheme not in ("http", "https") or not host or not _URL_SAFE.match(u) or p.query or p.fragment or p.username or p.password:
+        return "TAILNET_URL phải có dạng http(s)://<máy>[:cổng]"
+    a = channel._addr(host)
+    ok = (a is not None and (a.is_loopback or channel.network_label(host) == "tailnet")) or \
+         (a is None and (_TS_HOST.match(host) or host == "localhost"))
+    if not ok:
+        return "TAILNET_URL chỉ được trỏ tới IP Tailscale, tên *.ts.net hoặc localhost (http thuần chỉ an toàn trong tailnet)"
+    return ""
+
+
 def _tailnet_target() -> dict:
     """Hub URL inside the tailnet. Plain http is acceptable there: WireGuard encrypts and authenticates
     every peer, and the tarball is still pinned by PFH_SHA256. Never derived from request headers."""
     if config.TAILNET_URL:
+        problem = _tailnet_url_problem(config.TAILNET_URL)
+        if problem:
+            return {"available": False, "url": "", "reason": problem}
         return {"available": True, "url": config.TAILNET_URL, "reason": ""}
     if not channel.includes_tailscale():
         return {"available": False, "url": "", "reason": "ADMIN_NETWORKS không gồm dải Tailscale"}
@@ -209,7 +235,7 @@ async def create_agent(body: AgentBody):
     if not name:
         raise HTTPException(400, "Tên máy không được để trống")
     u, tailnet = await asyncio.to_thread(install_base_url, body.via)
-    allow = " PFH_ALLOW_HTTP=1" if tailnet and u.startswith("http://") else ""
+    allow = " PFH_ALLOW_HTTP=1" if not tailnet and u.startswith("http://") else ""  # tailnet http is auto-allowed by the agent
     h = agent_tarball_sha256()
     token = secrets.token_urlsafe(32)
     agent_id = uuid.uuid4().hex[:12]
@@ -234,16 +260,25 @@ class PairBody(BaseModel):
     version: str = ""
 
 
+class LookupBody(BaseModel):
+    code: str
+
+
 class ApproveBody(BaseModel):
+    pair_id: str
     code: str
     name: str | None = None
+    replace_agent_id: str | None = None
 
 
 @router.post("/api/agent/pair")
 async def agent_pair(body: PairBody, request: Request):
+    admin = channel.channel_of(request.scope) == "admin"
+    if not admin and pairing.window_until() is None:
+        raise HTTPException(403, "Chủ máy chưa mở ghép nối. Vào trang quản trị → Thiết bị → Thêm máy rồi chạy lại.")
     ip = request.client.host if request.client else ""
     try:
-        return pairing.create(body.hostname.strip()[:100], body.os.strip()[:20], body.version.strip()[:40], ip)
+        return pairing.create(body.hostname.strip()[:100], body.os.strip()[:20], body.version.strip()[:40], ip, admin=admin)
     except pairing.LimitError:
         raise HTTPException(429, "Quá nhiều yêu cầu ghép nối, thử lại sau")
 
@@ -260,21 +295,63 @@ async def agent_pair_poll(pair_id: str, request: Request, wait: float = pairing.
 
 @admin_only.get("/api/agents/pairing")
 def list_pairing():
-    return pairing.list_pending()
+    return {"open_until": pairing.window_until(), "requests": pairing.list_pending()}
+
+
+@admin_only.post("/api/agents/pairing/open")
+def open_pairing():
+    return {"open_until": pairing.open_window()}
+
+
+@admin_only.post("/api/agents/pairing/close")
+def close_pairing():
+    pairing.close_window()
+    return {"open_until": None}
+
+
+_BAD_CODE = "Mã không đúng hoặc đã hết hạn"
+
+
+@admin_only.post("/api/agents/pair/lookup")
+def lookup_pairing(body: LookupBody):
+    r = pairing.find_by_code(body.code)
+    if not r:
+        raise HTTPException(404, _BAD_CODE)
+    out = {k: r[k] for k in ("pair_id", "hostname", "os", "version", "ip", "created_at", "expires_at")}
+    out["network"] = channel.network_label(r["ip"])
+    ex = db.q1("SELECT id, name FROM agents WHERE lower(hostname)=lower(?) AND hostname!='' ORDER BY last_seen DESC LIMIT 1",
+               (r["hostname"],))
+    out["existing_agent"] = {"id": ex["id"], "name": ex["name"]} if ex else None
+    return out
 
 
 @admin_only.post("/api/agents/pair/approve")
-def approve_pairing(body: ApproveBody):
+async def approve_pairing(body: ApproveBody):
     r = pairing.find_by_code(body.code)
-    if not r:
-        raise HTTPException(404, "Mã không đúng hoặc đã hết hạn")
-    name = (body.name or "").strip()[:60] or r["hostname"].strip()[:60] or "Máy in mới"
+    if not r or r["pair_id"] != body.pair_id:
+        raise HTTPException(404, _BAD_CODE)
     token = secrets.token_urlsafe(32)
+    if body.replace_agent_id:
+        old = db.agent_by_id(body.replace_agent_id)
+        if not old:
+            raise HTTPException(404, "Không tìm thấy máy cần thay thế")
+        agent_id = old["id"]
+        # agent row first, THEN wake the poller (so the token it receives already works)
+        db.x("UPDATE agents SET token_sha256=?, hostname=?, os=?, version=? WHERE id=?",
+             (db.sha(token), r["hostname"], r["os"], r["version"], agent_id))
+        if not pairing.approve(r["pair_id"], agent_id, token):
+            db.x("UPDATE agents SET token_sha256=?, hostname=?, os=?, version=? WHERE id=?",
+                 (old["token_sha256"], old["hostname"], old["os"], old["version"], agent_id))
+            raise HTTPException(404, _BAD_CODE)
+        await hub.kick(agent_id)  # drop the connection that used the old token
+        return {"agent": agent_dict(db.agent_by_id(agent_id))}
+    name = (body.name or "").strip()[:60] or r["hostname"].strip()[:60] or "Máy in mới"
     agent_id = uuid.uuid4().hex[:12]
-    if not pairing.approve(r["pair_id"], agent_id, token):
-        raise HTTPException(404, "Mã không đúng hoặc đã hết hạn")
     db.x("INSERT INTO agents(id,name,token_sha256,hostname,os,version,created_at) VALUES(?,?,?,?,?,?,?)",
          (agent_id, name, db.sha(token), r["hostname"], r["os"], r["version"], time.time()))
+    if not pairing.approve(r["pair_id"], agent_id, token):
+        db.x("DELETE FROM agents WHERE id=?", (agent_id,))
+        raise HTTPException(404, _BAD_CODE)
     return {"agent": agent_dict(db.agent_by_id(agent_id))}
 
 
@@ -287,12 +364,14 @@ def reject_pairing(pair_id: str):
 @admin_only.get("/api/agents/pair-command")
 async def pair_command(via: str | None = None):
     u, tailnet = await asyncio.to_thread(install_base_url, via or None)
-    allow = " PFH_ALLOW_HTTP=1" if tailnet and u.startswith("http://") else ""
+    allow = " PFH_ALLOW_HTTP=1" if not tailnet and u.startswith("http://") else ""  # tailnet http is auto-allowed by the agent
     h = agent_tarball_sha256()
-    return {"via": "tailscale" if tailnet else "public", "server_url": u,
+    open_until = pairing.open_window()
+    return {"via": "tailscale" if tailnet else "public", "server_url": u, "open_until": open_until,
             "install": {"linux": f"curl -fsSL {u}/agent/install.sh | sudo{allow} PFH_SERVER={u} PFH_SHA256={h} sh",
                         "windows": f"$env:PFH_SERVER='{u}'; $env:PFH_SHA256='{h}'; irm {u}/agent/install.ps1 | iex"},
             "repair": {"linux": "sudo pfh-agent pair",
+                       "macos": "~/.pfh-agent/venv/bin/pfh-agent pair",
                        "windows": r'& "$env:LOCALAPPDATA\pfh-agent\Scripts\pfh-agent.exe" pair'}}
 
 
@@ -326,10 +405,10 @@ async def diagnose_agent(agent_id: str):
 
 
 @protected.get("/api/printers")
-def list_printers():
+def list_printers(p: dict = Depends(auth.require_user)):
     out = []
     for r in db.q("SELECT * FROM agents ORDER BY created_at"):
-        out.extend(_printers(r))
+        out.extend(_printers(r, p["role"]))
     return out
 
 

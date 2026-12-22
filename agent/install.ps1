@@ -5,6 +5,26 @@ $ErrorActionPreference = "Stop"
 if (-not $env:PFH_SERVER) { throw "Thieu PFH_SERVER" }
 $server = $env:PFH_SERVER.TrimEnd("/")
 
+# http:// chi duoc phep khi duong truyen da xac thuc: loopback, Tailscale (100.64/10, fd7a:115c:a1e0::/48, *.ts.net).
+# Noi khac (LAN thuong) can PFH_ALLOW_HTTP=1.
+function Test-HttpTrusted($u) {
+    try { $uri = [Uri]$u } catch { return $false }
+    $h = $uri.Host.Trim("[", "]").TrimEnd(".").ToLower()
+    if ($h -eq "localhost" -or $h.EndsWith(".localhost") -or $h.EndsWith(".ts.net")) { return $true }
+    $ip = $null
+    if (-not [System.Net.IPAddress]::TryParse(($h -replace "%.*$", ""), [ref]$ip)) { return $false }
+    if ([System.Net.IPAddress]::IsLoopback($ip)) { return $true }
+    $b = $ip.GetAddressBytes()
+    if ($b.Length -eq 4) { return ($b[0] -eq 100 -and $b[1] -ge 64 -and $b[1] -le 127) }
+    return ($b[0] -eq 0xfd -and $b[1] -eq 0x7a -and $b[2] -eq 0x11 -and $b[3] -eq 0x5c -and $b[4] -eq 0xa1 -and $b[5] -eq 0xe0)
+}
+if ($server -match "^https://") { }
+elseif ($server -match "^http://") {
+    if ($env:PFH_ALLOW_HTTP -ne "1" -and -not (Test-HttpTrusted $server)) {
+        throw "PFH_SERVER dung http:// qua mang khong duoc xac thuc. Hay dung https://, dia chi Tailscale (100.x / *.ts.net) hoac localhost; neu chi dung trong LAN tin cay, dat PFH_ALLOW_HTTP=1."
+    }
+} else { throw "PFH_SERVER phai bat dau bang https:// (hoac http:// tren Tailscale/localhost)" }
+
 function Refresh-Path {
     $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
     $links = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links"
@@ -109,6 +129,7 @@ if (-not $token -and (Test-Path $cfgPath)) {
 }
 $cfg = @{ server = $server; token = $(if ($token) { $token } else { "" }); only_brother = $true }
 if ($sumatra) { $cfg.sumatra = $sumatra }
+if ($env:PFH_ALLOW_HTTP -eq "1") { $cfg.allow_http = $true }
 $cfg | ConvertTo-Json | Set-Content -Path $cfgPath -Encoding UTF8
 # Chi nguoi dung hien tai, SYSTEM va Administrators duoc doc file chua token.
 $me = "$env:USERDOMAIN\$env:USERNAME"
