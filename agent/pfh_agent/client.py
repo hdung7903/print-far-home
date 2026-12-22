@@ -15,7 +15,7 @@ from typing import Any, Dict, Optional
 import httpx
 import websockets
 
-from . import __version__, selfupdate
+from . import __version__, bootstrap, selfupdate
 from .backends.base import Backend, BackendError
 from .state import JobStore, default_state_path
 
@@ -121,6 +121,7 @@ class Agent:
             log.info("Đã kết nối hub")
             await self._send({"type": "hello", "hostname": socket.gethostname(),
                               "os": os_name(), "version": __version__})
+            await self._after_hello()
             self._last_printers_json = ""
             poller = asyncio.ensure_future(self._printer_loop())
             try:
@@ -199,6 +200,13 @@ class Agent:
             self._maybe_update()
 
     # ------------------------------------------------------------ self-update
+    async def _after_hello(self) -> None:
+        """Hub reached: the pending update (if any) is healthy; report a rollback that happened while we were down."""
+        bootstrap.confirm_healthy()
+        note = bootstrap.take_report()
+        if note:
+            await self._send({"type": "update_result", "ok": False, "version": __version__, "error": note[:300]})
+
     def _busy(self) -> bool:
         return any(r.status not in TERMINAL for r in self.jobs.values())
 
@@ -213,6 +221,10 @@ class Agent:
         except selfupdate.UpdateError as e:
             log.warning("Từ chối cập nhật agent %s: %s", version, e)
             await self._send({"type": "update_result", "ok": False, "version": __version__, "error": str(e)[:300]})
+            return
+        why = bootstrap.blocked(version)
+        if why and not msg.get("force"):
+            await self._send({"type": "update_result", "ok": False, "version": __version__, "error": why[:300]})
             return
         if not msg.get("force") and selfupdate.backoff_active(self.backoff_path):
             log.info("Bỏ qua cập nhật %s: vừa lỗi, thử lại sau 6 giờ", version)

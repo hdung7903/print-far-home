@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import zipfile
 import subprocess
 import sys
@@ -18,6 +19,8 @@ from typing import Optional, Tuple
 from urllib.parse import urlsplit
 
 import httpx
+
+from . import bootstrap
 
 RESTART_EXIT_CODE = 75  # EX_TEMPFAIL: service managers restart us (systemd Restart=always, launchd KeepAlive)
 BACKOFF = 6 * 3600
@@ -130,9 +133,7 @@ def download(url: str, dest: str) -> str:
 
 
 def pip_args(path: str) -> list:
-    # --no-deps/--no-index: never fetch anything from PyPI; a wheel needs no build step (no setuptools needed)
-    return [sys.executable, "-m", "pip", "install", "--quiet", "--no-cache-dir", "--upgrade",
-            "--no-deps", "--no-index", path]
+    return bootstrap.pip_args(path)  # one definition: the rollback in bootstrap must use the very same safe flags
 
 
 def _req_name(req: str) -> Optional[str]:
@@ -190,6 +191,7 @@ def apply(server: str, version: str, sha256: str, current: str, auto_update: boo
         if got != want:
             raise UpdateError("SHA-256 không khớp — từ chối cài gói")
         pip_install(path)
+        _remember(path, version, current, got)
     except UpdateError:
         raise
     except (httpx.HTTPError, OSError, subprocess.SubprocessError) as e:
@@ -200,3 +202,20 @@ def apply(server: str, version: str, sha256: str, current: str, auto_update: boo
             os.rmdir(d)
         except OSError:
             pass
+
+
+def _remember(path: str, version: str, current: str, sha: str) -> None:
+    """After a successful install: cache the new wheel (max 2 kept) and write the pending-update marker that lets
+    bootstrap roll back to `current` if `version` keeps failing to start. Never fails the update itself.
+    prev_wheel is only set when we installed `current` by self-update earlier (its wheel is cached)."""
+    try:
+        prev = bootstrap.wheel_path(current)
+        prev_sha = bootstrap.sha256_file(prev) if os.path.isfile(prev) else ""
+        dest = bootstrap.wheel_path(version)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copyfile(path, dest + ".tmp")
+        os.replace(dest + ".tmp", dest)
+        bootstrap.prune_wheels(keep=(os.path.basename(dest), os.path.basename(prev)))
+        bootstrap.write_marker(current, version, prev if prev_sha else "", prev_sha)
+    except OSError:
+        pass
