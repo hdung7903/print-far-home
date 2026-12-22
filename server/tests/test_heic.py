@@ -65,3 +65,16 @@ def test_corrupt_heic_rejected():
     with admin() as a:
         r = a.post("/api/uploads", files={"file": ("bad.heic", b"\x00\x00\x00\x1cftypheic" + b"\x00" * 40, "image/heic")})
         assert r.status_code == 400
+
+
+def test_multi_image_heic_hidden_big_frame_rejected(monkeypatch):
+    # tiny primary image passes Image.open's bomb check; the 2nd image must be checked before decoding
+    pillow_heif.register_heif_opener()
+    b = io.BytesIO()
+    Image.new("RGB", (60, 40)).save(b, "HEIF", save_all=True, append_images=[Image.new("RGB", (400, 400))])
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 2400)
+    with Image.open(io.BytesIO(b.getvalue())) as im:
+        assert getattr(im, "n_frames", 1) == 2
+    with admin() as a:
+        r = a.post("/api/uploads", files={"file": ("multi.heic", b.getvalue(), "image/heic")})
+        assert r.status_code == 400 and "lớn" in r.json()["detail"]

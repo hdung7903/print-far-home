@@ -77,8 +77,17 @@ def _image_to_pdf(src: Path, out: Path) -> None:
     try:
         with Image.open(src) as im:
             n = min(getattr(im, "n_frames", 1), MAX_FRAMES)
+            # Pillow's decompression-bomb check runs once in Image.open (primary image only). Multi-image
+            # HEIC / multi-page TIFF can hide a huge later frame behind a tiny first one: check every frame's
+            # header size before decoding it, plus a total budget across frames.
+            limit = (Image.MAX_IMAGE_PIXELS or 0) * 2  # Pillow's hard-error threshold
+            total = 0
             for i in range(n):
                 im.seek(i)
+                px = im.size[0] * im.size[1]
+                total += px
+                if limit and (px > limit or total > limit * 2):
+                    raise HTTPException(400, "Ảnh quá lớn")
                 fr = ImageOps.exif_transpose(im.copy())
                 if fr.mode in ("RGBA", "LA", "P"):
                     fr = fr.convert("RGBA")

@@ -43,7 +43,7 @@ Hub tự lấy link đầu tiên trong `text`, và khi đầu vào là URL thì 
 Thử: bấm ▶ hoặc chia sẻ một file/link thật. Safari mở Print Far Home với file đã sẵn sàng.
 
 ### Chia sẻ
-1. Trước khi chia sẻ, **xoá mã thật** khỏi hành động Văn bản (để `MA_CA_NHAN`), kiểm tra **Câu hỏi khi nhập** vẫn còn.
+1. Trước khi chia sẻ, **ở CẢ HAI phím tắt** ("In file" và "In link", vì "In link" nhân bản từ "In file" nên mang theo mã của bạn): **xoá mã thật** khỏi hành động Văn bản (để `MA_CA_NHAN`) và kiểm tra **Câu hỏi khi nhập** vẫn còn. Nếu quên, mã cá nhân của bạn sẽ lộ cho mọi người nhận link.
 2. Trong danh sách phím tắt bấm **...** → **Chia sẻ (Share)** → **Sao chép liên kết iCloud (Copy iCloud Link)**.
    Link có dạng `https://www.icloud.com/shortcuts/xxxxxxxx`.
 3. Trang quản trị Print Far Home → **Cài đặt → Phím tắt iPhone** → dán link của phím tắt **In file** → Lưu.
