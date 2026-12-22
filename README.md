@@ -183,3 +183,7 @@ Lưu ý:
 - Token agent chỉ lưu dạng hash SHA-256, xoá agent là token mất hiệu lực ngay. Token nằm trong lệnh cài, đừng chia sẻ lệnh đó.
 - Trong container chỉ `cupsd` chạy root; hub (xử lý upload, LibreOffice) và agent nội bộ chạy bằng user `pfh`.
 - File in bị xoá ngay khi job kết thúc. Job không có phản hồi bị đánh lỗi sau 2 giờ (đang chờ máy bật lại thì sau 24 giờ). Dữ liệu cũ bị dọn sau 7 ngày.
+
+## Hướng dẫn sử dụng
+
+Xem [hướng dẫn tiếng Việt](docs/huong-dan.md) để cài hub trên Coolify, ghép máy in, mời người dùng và in từ điện thoại.

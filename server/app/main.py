@@ -124,7 +124,7 @@ HTML_HEADERS = {**NO_CACHE, "Content-Security-Policy": "frame-ancestors 'none'",
                 "X-Content-Type-Options": "nosniff"}
 
 
-@app.get("/{path:path}", include_in_schema=False)
+@app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
 def spa(path: str):
     if path == "api" or path.startswith("api/") or path == "agent" or path.startswith("agent/"):
         raise HTTPException(404, "Không tìm thấy")

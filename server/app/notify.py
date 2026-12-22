@@ -23,7 +23,7 @@ _seen: dict[tuple[str, str], float] = {}
 _lock = threading.Lock()
 
 
-_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+")
+_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u00ad\u061c\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+")
 
 
 def safe_name(name: object, limit: int = 60) -> str:
