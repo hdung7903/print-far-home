@@ -69,6 +69,8 @@ function Find-Python {
 # A bad copy (an installer renamed, a truncated file) exits 0 on -print-to and prints nothing.
 function Test-SumatraExe($exe) {
     try {
+        # SumatraPDF switches to installer mode when its file name contains "install" (the installer also has the app's version resource)
+        if ([IO.Path]::GetFileName($exe).ToLower().Contains("install")) { return $false }
         $f = Get-Item -LiteralPath $exe -ErrorAction Stop
         if ($f.Length -lt 1MB) { return $false }
         $vi = $f.VersionInfo
@@ -205,6 +207,24 @@ Write-Host "==> Ghi cau hinh: $cfgPath"
 
 # Tu cap nhat: agent thoat ma 75 -> pfh_agent tu chay lai chinh no (vong lap trong __main__), con task restart-on-failure la lop du phong.
 $taskName = "PrintFarHome Agent"
+# Stop the running agent (supervisor + worker, and the venv pythonw launcher processes) so the new one is the only one.
+function Stop-OldAgent {
+    Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    $venv = $dir.TrimEnd("\") + "\"
+    $pids = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -match "^pythonw?\.exe$" -and $_.ProcessId -ne $PID -and (
+            ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($venv, [StringComparison]::OrdinalIgnoreCase)) -or
+            ($_.CommandLine -and $_.CommandLine -like "*pfh_agent*" -and $_.CommandLine.IndexOf($dir, [StringComparison]::OrdinalIgnoreCase) -ge 0)) } |
+        ForEach-Object { $_.ProcessId })
+    # the base interpreter started by a venv launcher lives outside the venv: take it by parent / command line too
+    $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+    $kids = @($all | Where-Object { $pids -contains $_.ParentProcessId -and $_.Name -match "^pythonw?\.exe$" } | ForEach-Object { $_.ProcessId })
+    $all = @($pids + $kids | Select-Object -Unique)
+    foreach ($id in $all) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+    $end = (Get-Date).AddSeconds(5)
+    while ($all.Count -gt 0 -and (Get-Date) -lt $end -and @(Get-Process -Id $all -ErrorAction SilentlyContinue).Count -gt 0) { Start-Sleep -Milliseconds 250 }
+}
+Stop-OldAgent
 $vpyw = Join-Path $dir "Scripts\pythonw.exe"
 $action = New-ScheduledTaskAction -Execute $vpyw -Argument "-m pfh_agent --config `"$cfgPath`""
 $settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
@@ -238,5 +258,6 @@ if (-not $token) {
         throw "Ghep noi that bai (ma $LASTEXITCODE)"
     }
 }
+Stop-OldAgent
 Start-ScheduledTask -TaskName $taskName
 Write-Host "==> Xong. Agent dang chay (task '$taskName')."

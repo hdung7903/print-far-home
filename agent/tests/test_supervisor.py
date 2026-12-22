@@ -67,6 +67,7 @@ def test_crash_then_update_still_single_chain(monkeypatch):
 
 
 def test_second_supervisor_does_not_stack(monkeypatch):
+    monkeypatch.setattr(bootstrap, "LOCK_WAIT", 0.0)
     held = bootstrap._lock_supervisor()
     assert held not in (None, False)
     try:
@@ -85,3 +86,26 @@ def test_worker_with_supervised_env_never_supervises(monkeypatch):
     monkeypatch.setattr(bootstrap, "_supervise", lambda a: called.append(a) or 0)
     monkeypatch.setattr(app, "main", lambda argv=None: 0)
     assert bootstrap.main([]) == 0 and called == []
+
+
+def test_lock_wait_then_exit_zero_with_warning(monkeypatch, tmp_path, capsys):
+    held = bootstrap._lock_supervisor()
+    assert held and open(os.path.join(bootstrap.state_dir(), "supervisor.lock")).read() == str(os.getpid())
+    clock = [0.0]
+    monkeypatch.setattr(bootstrap.time, "time", lambda: clock[0])
+    monkeypatch.setattr(bootstrap.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    try:
+        rc, rec = simulate_with_clock(monkeypatch)
+    finally:
+        held.close()
+    assert rc == 0 and rec == 0
+    assert clock[0] >= bootstrap.LOCK_WAIT - 0.5       # waited for the old holder
+    assert "pid %d" % os.getpid() in capsys.readouterr().err
+
+
+def simulate_with_clock(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("PFH_SUPERVISED", raising=False)
+    calls = []
+    monkeypatch.setattr(bootstrap.subprocess, "call", lambda *a, **k: calls.append(1) or 0)
+    return bootstrap.main([]), len(calls)

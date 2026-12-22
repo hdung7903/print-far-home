@@ -225,3 +225,32 @@ def test_install_ps1_validates_sumatra():
     assert "function Test-SumatraExe" in src and "VersionInfo" in src
     head = src[src.index("$sumatra = Find-Sumatra"):].split("$dir = Join-Path")[0]
     assert "Install-SumatraPortable" in head
+
+
+def test_sumatra_installer_filename_rejected(monkeypatch, tmp_path):
+    monkeypatch.setattr(w, "win32api", FakeWin32api())
+    p = exe(tmp_path, "SumatraPDF-3.6.1-install.exe")
+    assert "install" in w.WindowsBackend().check_sumatra(p)
+
+
+def test_no_spool_message_mentions_reinstall():
+    assert "sumatrapdfreader.org" in w.NO_SPOOL_MSG and "install.ps1" in w.NO_SPOOL_MSG
+
+
+def test_persist_writes_only_on_change(tmp_path):
+    b = FakeBackend()
+    handle = {"ids": [1]}
+    b.export_handle = lambda h: dict(handle)
+    a = make_agent(tmp_path, b)
+    writes = []
+    orig = a.store._write
+    a.store._write = lambda: (writes.append(1), orig())[1]
+    run = cl.JobRun("j1")
+    run.handle = "H"
+    for _ in range(5):
+        a._persist(run)
+    assert len(writes) == 1
+    handle["ids"] = [1, 2]
+    a._persist(run)
+    a._persist(run)
+    assert len(writes) == 2

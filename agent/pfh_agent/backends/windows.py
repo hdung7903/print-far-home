@@ -46,7 +46,8 @@ JOB_PRINTED = 0x80
 JOB_FAILED_BITS = 0x2 | 0x4 | 0x100   # error / deleting / deleted
 NO_JOB_GRACE = 20.0
 NO_SPOOL_MSG = ("SumatraPDF không gửi được trang nào vào hàng đợi in của Windows — kiểm tra driver máy in "
-                "(Chẩn đoán) hoặc in thử từ Windows")
+                "(Chẩn đoán) hoặc in thử từ Windows; SumatraPDF.exe có thể là bản hỏng, hãy cài lại từ "
+                "sumatrapdfreader.org hoặc chạy lại install.ps1")
 # JOB_STATUS_* bits (winspool.h) that mean the spooled job is stuck on a problem
 JOB_ERRORS = ((0x1, "đang tạm dừng"), (0x2, "lỗi"), (0x4, "đang bị xóa"), (0x100, "đã bị xóa"), (0x20, "máy in offline"), (0x40, "hết giấy"),
               (0x200, "bị chặn ở máy in"), (0x400, "cần người dùng xử lý"))
@@ -254,6 +255,8 @@ class WindowsBackend(Backend):
             size = os.path.getsize(path)
         except OSError as e:
             return "không đọc được file (%s)" % e
+        if "install" in os.path.basename(path).lower():
+            return "tên file chứa \"install\" nên SumatraPDF chạy ở chế độ cài đặt"
         if size < SUMATRA_MIN_SIZE:
             return "file quá nhỏ (%d KB)" % (size // 1024)
         if win32api is None:

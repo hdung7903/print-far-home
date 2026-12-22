@@ -68,6 +68,7 @@ class JobRun:
         self.handle: Any = None
         self.canceled = False
         self.task: Optional[asyncio.Task] = None
+        self.persisted: Any = None
 
 
 class Agent:
@@ -556,7 +557,11 @@ class Agent:
 
     def _persist(self, run: JobRun) -> None:
         try:
-            self.store.put(run.job_id, self.backend.export_handle(run.handle))
+            rec = self.backend.export_handle(run.handle)
+            if run.persisted == rec:  # polled every second: write only on a real change
+                return
+            self.store.put(run.job_id, rec)
+            run.persisted = rec
         except Exception as e:
             log.warning("Không lưu được state job %s: %s", run.job_id, e)
 

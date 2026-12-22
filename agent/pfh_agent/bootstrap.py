@@ -299,29 +299,65 @@ def _rollback(m: dict, current: str) -> bool:
     return ok
 
 
-def _lock_supervisor():
-    """Take the single-supervisor lock (an OS lock on <state>/supervisor.lock, released automatically when the
-    process dies, never inherited by the worker). Returns the open file, None if another supervisor already holds
-    it, or False when locking is impossible (then run unguarded rather than not at all)."""
-    try:
-        ensure_private_dir(state_dir())
-        f = open(os.path.join(state_dir(), "supervisor.lock"), "a+b")
-    except OSError:
-        return False
-    try:
-        if os.name == "nt":
-            import msvcrt
+LOCK_WAIT = 15.0
+LOCK_RETRY = 0.5
+
+
+def _try_lock(f) -> bool:
+    """One non-blocking attempt. Raises ImportError when this platform has no usable lock primitive."""
+    if os.name == "nt":
+        import msvcrt
+        try:
             f.seek(0)
             msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
+        except OSError:
+            return False
+    else:
+        import fcntl
+        try:
             fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+    return True
+
+
+def _lock_holder(path: str) -> str:
+    try:
+        with open(path, "rb") as f:
+            return f.read(32).decode("ascii", "replace").strip() or "?"
     except OSError:
-        f.close()
-        return None
+        return "?"
+
+
+def _lock_supervisor():
+    """Take the single-supervisor lock (an OS lock on <state>/supervisor.lock, released automatically when the
+    process dies, never inherited by the worker; the holder writes its pid into the file). If another supervisor
+    holds it (e.g. an old one that is still exiting after a reinstall) wait up to LOCK_WAIT seconds, retrying every
+    LOCK_RETRY. Returns the open file, None when it stayed locked, or False when locking is impossible (then run
+    unguarded rather than not at all)."""
+    path = os.path.join(state_dir(), "supervisor.lock")
+    try:
+        ensure_private_dir(state_dir())
+        f = open(path, "a+b")
+    except OSError:
+        return False
+    deadline = time.time() + LOCK_WAIT
+    try:
+        while not _try_lock(f):
+            if time.time() >= deadline:
+                f.close()
+                return None
+            time.sleep(LOCK_RETRY)
     except ImportError:
         f.close()
         return False
+    try:
+        f.seek(0)
+        f.truncate()
+        f.write(str(os.getpid()).encode("ascii"))
+        f.flush()
+    except OSError:
+        pass
     return f
 
 
@@ -330,8 +366,15 @@ def _supervise(argv: list) -> int:
     quickly and on any other failure after a delay (so a crash loop reaches startup_check's rollback); a child that
     keeps dying within 30 s gives up after 12 tries (the scheduled task's restart-on-failure takes over)."""
     lock = _lock_supervisor()
-    if lock is None:  # a second scheduled-task trigger (startup + logon) or a manual start: never stack supervisors
-        sys.stderr.write("pfh-agent: another supervisor is already running, exiting\n")
+    if lock is None:  # never stack supervisors; the holder did not exit within LOCK_WAIT
+        msg = ("pfh-agent: WARNING another supervisor (pid %s) still holds supervisor.lock after %.0f s, "
+               "exiting; stop the old agent processes or reboot" % (_lock_holder(os.path.join(state_dir(), "supervisor.lock")), LOCK_WAIT))
+        sys.stderr.write(msg + "\n")
+        try:
+            with open(os.path.join(state_dir(), "agent-console.log"), "ab") as lf:
+                lf.write((time.strftime("%Y-%m-%d %H:%M:%S ") + "WARNING " + msg + "\n").encode("utf-8", "replace"))
+        except OSError:
+            pass
         return 0
     env = dict(os.environ, PFH_SUPERVISED="1")
     args = [sys.executable, "-m", "pfh_agent"] + list(argv)
