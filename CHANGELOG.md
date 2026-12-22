@@ -1,6 +1,13 @@
 # Changelog
 
-## Chưa phát hành
+## v2.6.0
+- **Đăng nhập bằng passkey (Face ID / vân tay) trên trang in công khai**: đỡ phải nhớ mật khẩu chia sẻ khi đi xa nhà.
+  - Cần `PUBLIC_URL=https://tên-miền` (không phải địa chỉ IP); trang quản trị trên tailnet không dùng passkey. `/api/whoami` trả `passkeys: true/false` cho trang in.
+  - Người đã đăng nhập (bằng mật khẩu chung hoặc link mời) bấm "Lưu passkey" hoặc mở "Passkey của tôi" để thêm; lần sau bấm "Đăng nhập bằng passkey" (hoặc chọn passkey ở gợi ý tự điền của bàn phím). Passkey đăng nhập đúng danh tính đã tạo ra nó: người có tên (link mời) hay khách dùng mật khẩu chung.
+  - Bắt buộc xác minh người dùng (Face ID / vân tay) và khóa lưu trên thiết bị (đăng nhập không cần gõ tên); challenge ngẫu nhiên 32 byte, dùng một lần, hết hạn sau 5 phút, đăng ký gắn với phiên đang đăng nhập; kiểm tra `sign_count` không lùi; mọi lỗi đăng nhập trả cùng một thông báo và tính vào giới hạn thử sai như `/api/login`; tối đa 20 passkey cho mỗi tài khoản.
+  - Passkey của khách **mất hiệu lực** khi đổi hoặc tắt mật khẩu chia sẻ ("Thu hồi mọi phiên" cũng xóa passkey); passkey của người có tên mất khi người đó bị khóa, bị xóa hoặc bị thu hồi phiên.
+  - Quản trị: trang Người dùng liệt kê và xóa passkey của từng người, và của khách dùng mật khẩu chung. Nhật ký quản trị ghi `passkey_register`, `passkey_login`, `passkey_login_fail`, `passkey_delete`, `passkey_rename`. Xem `docs/passkeys.md`.
+  - Thêm phụ thuộc `webauthn` (py_webauthn) vào `server/requirements.txt`.
 - **Web, trang in gọn và đẹp hơn**: sửa trang bị lệch ngang trên iPhone Safari (ô nhập dưới 16px làm Safari tự phóng to, ô ngày/chọn trong lưới không co lại được); ô nhập trên thiết bị cảm ứng luôn 16px, mọi trang có lưới an toàn chống tràn ngang. Màn hình chọn file trên điện thoại đổi thành "Chọn file để in" với nút lớn (ẩn gợi ý kéo thả / Ctrl+V), ô dán link xếp dọc vừa khít 320-430px. Trên máy tính chia hai cột (vùng thả file bên trái, máy in + dán link bên phải; sau khi chọn file thì danh sách bên trái, xem trước tờ giấy bên phải). Thanh trạng thái lệnh in vừa màn hình 320px.
 
 ## v2.5.5

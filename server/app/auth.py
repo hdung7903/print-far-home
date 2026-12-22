@@ -92,6 +92,8 @@ def revoke(token: str | None) -> None:
 def revoke_users(include_people: bool = False) -> int:
     """Delete guest (share-password) user sessions and personal tokens; named people only when include_people."""
     devicetokens.revoke_users(include_people)
+    # a passkey would sign the revoked person straight back in
+    db.x("DELETE FROM passkeys WHERE identity='share'" + (" OR identity LIKE 'p:%'" if include_people else ""))
     db.x("DELETE FROM push_subs WHERE role='user'" + ("" if include_people else " AND owner NOT LIKE 'p:%'"))
     if include_people:
         return db.x("DELETE FROM sessions WHERE role='user'")
@@ -114,6 +116,9 @@ def purge_sessions() -> None:
     else:
         db.x("DELETE FROM sessions WHERE role='user' AND person_id IS NULL AND pw_fp != ?", (sfp,))
     db.x("DELETE FROM sessions WHERE person_id IS NOT NULL AND person_id NOT IN (SELECT id FROM people WHERE disabled=0)")
+    db.x("DELETE FROM passkeys WHERE identity LIKE 'p:%' AND substr(identity,3) NOT IN (SELECT id FROM people WHERE disabled=0)")
+    db.x("DELETE FROM passkeys WHERE identity='share' AND share_epoch != ?", (share_epoch(),))
+    db.x("DELETE FROM passkey_challenges WHERE expires < ?", (now,))
     db.x("DELETE FROM push_subs WHERE owner NOT LIKE 'p:%' AND role!='admin' AND owner NOT IN "
          "(SELECT owner FROM sessions WHERE role='user' AND expires>?)", (now,))
 
@@ -163,19 +168,38 @@ def verify_share(pw: str) -> bool:
         return False
 
 
+EPOCH_KEY = "share_epoch"
+
+
+def share_epoch() -> int:
+    """Bumped whenever the share password changes or is cleared; share-identity passkeys carry the epoch they were made in."""
+    try:
+        return int(db.get_setting(EPOCH_KEY) or 0)
+    except ValueError:
+        return 0
+
+
+def _bump_epoch() -> None:
+    db.set_setting(EPOCH_KEY, str(share_epoch() + 1))
+
+
 def set_share(pw: str) -> None:
-    """Store a new share password and revoke every user session."""
+    """Store a new share password and revoke every user session (and every guest passkey)."""
+    _bump_epoch()
     salt = secrets.token_bytes(16)
     db.set_setting(SHARE_KEY, f"scrypt${salt.hex()}${_scrypt(pw, salt).hex()}")
     revoke_users()
 
 
 def clear_share() -> None:
+    _bump_epoch()
     db.del_setting(SHARE_KEY)
     revoke_users()
 
 
 def seed_share() -> None:
+    if db.get_setting(EPOCH_KEY) is None:  # installs from before passkeys: make the epoch explicit
+        db.set_setting(EPOCH_KEY, "1")
     if config.SHARE_PASSWORD and not share_enabled():
         if SHARE_MIN <= len(config.SHARE_PASSWORD) <= SHARE_MAX:
             set_share(config.SHARE_PASSWORD)
@@ -214,6 +238,8 @@ _uglobal: deque[float] = deque()
 
 def _st(role: str):
     return (_ips, _global) if role == "admin" else (_uips, _uglobal)
+
+
 MAX_TRACKED_IPS = 10_000
 LOCK_SECONDS = 300.0
 SHARED_DELAY = 2.0

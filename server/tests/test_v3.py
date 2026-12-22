@@ -222,7 +222,7 @@ def test_whoami_shapes():
         assert a.get("/api/whoami").json() == {"channel": "admin", "authenticated": False, "role": None,
                                                "share_enabled": False}
         assert p.get("/api/whoami").json() == {"channel": "print", "authenticated": False, "role": None,
-                                               "share_enabled": False}
+                                               "share_enabled": False, "passkeys": True, "passkey_rp_id": "print.example.com"}
         assert a.post("/api/login", json={"password": ADMIN_PW}).json() == {"ok": True, "role": "admin"}
         w = a.get("/api/whoami").json()
         assert w["authenticated"] is True and w["role"] == "admin" and db.get_setting("share_password") is None
@@ -298,7 +298,7 @@ def test_settings_and_share_flow():
         r = u.post("/api/login", json={"password": SHARE_PW})
         assert r.json() == {"ok": True, "role": "user"} and u.cookies.get(auth.CLIENT_COOKIE)
         assert u.get("/api/whoami").json() == {"channel": "print", "authenticated": True, "role": "user",
-                                               "share_enabled": True}
+                                               "share_enabled": True, "passkeys": True, "passkey_rp_id": "print.example.com"}
         assert u.get("/api/me").json()["role"] == "user" and u.get("/api/printers").status_code == 200
         assert a.get("/api/settings").json()["user_sessions"] == 1
         # changing the share password revokes user sessions

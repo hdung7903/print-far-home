@@ -15,7 +15,7 @@ SETTINGS_SECRET_KEYS = (notify.TOKEN_KEY, "share_password")  # scrypt hash: offl
 SHORTCUT_RE = re.compile(r"^https://www\.icloud\.com/shortcuts/[A-Za-z0-9]{8,64}$")
 SETTINGS_ALLOWED = ("telegram_bot_token", "telegram_chat_id", "shortcut_url", "setup_done", "share_password",
                     "policy", "agent_auto_update")
-KEEP_ON_RESTORE = ("telegram_offset",)  # runtime state: neither exported nor wiped by a restore
+KEEP_ON_RESTORE = ("telegram_offset", "share_epoch")  # runtime state: neither exported nor wiped by a restore
 MAX_INT = 10000
 INT64 = 2 ** 63
 
@@ -280,6 +280,12 @@ def restore(data: dict, accept_foreign: bool = False, dry_run: bool = False) -> 
             c.executemany("INSERT INTO telegram_links(chat_id,person_id,created_at) VALUES(:chat_id,:person_id,:created_at)", v["links"])
             c.execute("DELETE FROM sessions WHERE role='user'")
             c.execute("DELETE FROM device_tokens WHERE role='user' AND owner LIKE 'p:%'")
+            c.execute("DELETE FROM passkeys")
+            c.execute("DELETE FROM passkey_challenges")
+            # the epoch is kept across the restore and only ever moves forward
+            cur = c.execute("SELECT value FROM settings WHERE key='share_epoch'").fetchone()
+            c.execute("INSERT INTO settings(key,value) VALUES('share_epoch',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                      (str(int(cur[0] if cur and str(cur[0]).isdigit() else 0) + 1),))
             c.execute("COMMIT")
         except Exception as e:
             c.execute("ROLLBACK")

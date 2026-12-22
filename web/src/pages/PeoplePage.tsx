@@ -7,6 +7,7 @@ import type { CreatedInvite, Person } from "../types";
 import { Empty, Field, PageTitle, Seg, Sheet, Spinner, Switch } from "../components/ui";
 import QrCode from "../components/QrCode";
 import GuestAccess, { copy } from "../components/GuestAccess";
+import { GuestPasskeys, PersonPasskeys } from "../components/Passkeys";
 import { cn, nf, relTime } from "../util";
 
 /* ---------- create / edit person ---------- */
@@ -65,6 +66,7 @@ function PersonSheet({ person, onClose, onInvite }: { person: Person | "new" | n
       </form>
       {p && (
         <div className="mt-6 space-y-2 border-t border-line pt-4">
+          <PersonPasskeys pid={p.id} name={p.name} />
           <button className="btn-ghost w-full" onClick={() => onInvite(p)}><Link2 className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} /> Tạo link mời cho {p.name}</button>
           {p.telegram && (
             <button className="btn-ghost w-full" disabled={unTg.isPending}
@@ -255,6 +257,8 @@ export default function PeoplePage() {
       </section>
 
       <GuestAccess />
+
+      <GuestPasskeys />
 
       {editing && <PersonSheet key={editing === "new" ? "new" : editing.id} person={editing} onClose={() => setEditing(null)} onInvite={(p) => { setEditing(null); setInviteFor({ preset: p, n: Date.now() }); }} />}
       {inviteFor && <InviteSheet key={inviteFor.n} open onClose={() => setInviteFor(null)} people={list} preset={inviteFor.preset} />}

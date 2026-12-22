@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Printer as PrinterIcon, History, Cpu, LogOut, Settings as SettingsIcon, LayoutDashboard, Users, Ellipsis, ListOrdered, ScanLine } from "lucide-react";
+import { Printer as PrinterIcon, History, Cpu, LogOut, Settings as SettingsIcon, LayoutDashboard, Users, Ellipsis, ListOrdered, ScanLine, KeyRound } from "lucide-react";
 import { api, setUnauthHandler } from "./api";
 import { cn } from "./util";
 import { go, parseHash, useHashParams, type View } from "./route";
@@ -18,6 +18,8 @@ import InvitePage from "./pages/InvitePage";
 import SetupWizard from "./pages/SetupWizard";
 import Wordmark from "./components/Wordmark";
 import { Sheet, Spinner } from "./components/ui";
+import { PasskeyNudge, PasskeysSheet } from "./components/Passkeys";
+import { passkeysUsable } from "./passkey";
 import type { Role } from "./types";
 
 type NavItem = { id: View; label: string; icon: typeof PrinterIcon };
@@ -55,6 +57,7 @@ export default function App() {
   const [skipSetup, setSkipSetup] = useState(() => sessionStorage.getItem("pfh.setup.skip") === "1");
   const hashParams = useHashParams();
   const [moreOpen, setMoreOpen] = useState(false);
+  const [pkOpen, setPkOpen] = useState(false);
   const dash = useQuery({ queryKey: ["dashboard"], queryFn: api.dashboard, enabled: role === "admin", refetchInterval: 10000, retry: false });
   const pendingCount = dash.data?.pending_approval ?? 0;
   const scanners = useQuery({ queryKey: ["scanners"], queryFn: api.scanners, enabled: !!role, refetchInterval: 30000, retry: false });
@@ -115,7 +118,7 @@ export default function App() {
   if (!role) {
     const inviteInvalid = hashParams.get("invite") === "invalid";
     if (!isAdminChannel && !who.data.share_enabled) return <ShareDisabled inviteInvalid={inviteInvalid} />;
-    return <Login admin={isAdminChannel} inviteInvalid={inviteInvalid} onDone={() => qc.invalidateQueries({ queryKey: ["whoami"] })} />;
+    return <Login admin={isAdminChannel} inviteInvalid={inviteInvalid} who={who.data} onDone={() => qc.invalidateQueries({ queryKey: ["whoami"] })} />;
   }
   if (me.isLoading || !me.data) {
     return <Centered><Spinner className="h-6 w-6 text-muted" /></Centered>;
@@ -132,6 +135,7 @@ export default function App() {
     );
   }
 
+  const pkOk = !isAdmin && passkeysUsable(who.data);
   const base = isAdmin ? NAV_ADMIN : NAV_USER;
   const NAV: NavItem[] = canScan ? base.flatMap((n) => (n.id === "print" ? [n, { id: "scan" as View, label: "Quét", icon: ScanLine }] : [n])) : base;
   const cur: View = view === "iphone" || NAV.some((n) => n.id === view) ? view : isAdmin ? "dashboard" : "print";
@@ -161,6 +165,12 @@ export default function App() {
             </button>
           ))}
         </nav>
+        {pkOk && (
+          <button onClick={() => setPkOpen(true)} className="mb-1 flex w-[64px] flex-col items-center gap-1 rounded py-2 text-xs font-medium text-muted hover:bg-sunken hover:text-ink">
+            <KeyRound className="h-5 w-5" aria-hidden strokeWidth={1.75} />
+            Passkey
+          </button>
+        )}
         <button onClick={logout} className="flex w-[64px] flex-col items-center gap-1 rounded py-2 text-xs font-medium text-muted hover:bg-sunken hover:text-ink">
           <LogOut className="h-5 w-5" aria-hidden strokeWidth={1.75} />
           Thoát
@@ -173,10 +183,19 @@ export default function App() {
           {isAdmin && <span className="badge tone-mute">Quản trị</span>}
           {!isAdmin && me.data.person && <span className="text-sm text-muted">{me.data.person.name}</span>}
         </div>
-        <button onClick={logout} className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0 text-muted" aria-label="Đăng xuất">
-          <LogOut className="h-5 w-5" aria-hidden strokeWidth={1.75} />
-        </button>
+        <div className="flex items-center">
+          {pkOk && (
+            <button onClick={() => setPkOpen(true)} className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0 text-muted" aria-label="Passkey của tôi">
+              <KeyRound className="h-5 w-5" aria-hidden strokeWidth={1.75} />
+            </button>
+          )}
+          <button onClick={logout} className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0 text-muted" aria-label="Đăng xuất">
+            <LogOut className="h-5 w-5" aria-hidden strokeWidth={1.75} />
+          </button>
+        </div>
       </header>
+      {pkOk && <PasskeyNudge onManage={() => setPkOpen(true)} />}
+      {pkOk && <PasskeysSheet open={pkOpen} onClose={() => setPkOpen(false)} />}
 
       {isAdmin && setup.data && !setup.data.done && skipSetup && (
         <div className="flex items-center justify-between gap-3 border-b border-line bg-warn-soft px-4 py-2 text-sm text-warn">

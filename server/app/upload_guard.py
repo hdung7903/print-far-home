@@ -33,6 +33,8 @@ def _needs_auth(method: str, path: str) -> bool:
         return False
     if method == "GET" and path == "/api/whoami":
         return False
+    if method == "POST" and path in ("/api/passkeys/login/options", "/api/passkeys/login/verify"):
+        return False  # public: authenticated by the signed assertion itself
     if method == "POST" and path in ("/api/invites/redeem", "/api/invites/peek"):
         return False  # public: authenticated by the invite token itself
     if method == "POST" and path == "/api/share":

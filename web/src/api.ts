@@ -1,4 +1,4 @@
-import type { AgentLogs, AuditEntry, RestoreResult, CreatedInvite, Dashboard, HistoryFilter, HistoryPage, Invite, PrinterQueue, Person, Policy, Scan, ScanOptions, Scanner, TelegramCfg, AdminToken, Agent, CreatedToken, PersonalToken, SetupStatus, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
+import type { AgentLogs, AuditEntry, RestoreResult, CreatedInvite, Dashboard, HistoryFilter, HistoryPage, Invite, PrinterQueue, Person, Policy, Scan, ScanOptions, Scanner, TelegramCfg, AdminToken, Agent, CreatedToken, PersonalToken, SetupStatus, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI, PasskeyInfo, WebAuthnOptions } from "./types";
 
 type UnauthHandler = () => void;
 let onUnauth: UnauthHandler = () => {};
@@ -27,7 +27,10 @@ async function request<T>(path: string, init: RequestInit = {}, opts: { noUnauth
     throw new Error("Không kết nối được tới máy chủ");
   }
   if (res.status === 401 && !opts.noUnauth) onUnauth();
-  if (!res.ok) throw new Error(await parseError(res));
+  if (!res.ok) {
+    const stale = await res.clone().json().then((d) => d?.stale === true, () => false);
+    throw Object.assign(new Error(await parseError(res)), { stale });
+  }
   return (await res.json()) as T;
 }
 
@@ -38,6 +41,19 @@ export const api = {
   logout: () => request<{ ok: boolean }>("/api/logout", { method: "POST" }, { noUnauth: true }),
   peekInvite: (token: string) => request<{ name: string }>("/api/invites/peek", json({ token }), { noUnauth: true }),
   redeemInvite: (token: string) => request<{ ok: boolean; name: string }>("/api/invites/redeem", json({ token }), { noUnauth: true }),
+  passkeyLoginOptions: () => request<WebAuthnOptions>("/api/passkeys/login/options", { method: "POST" }, { noUnauth: true }),
+  passkeyLoginVerify: (credential: unknown) => request<{ ok: boolean }>("/api/passkeys/login/verify", json({ credential }), { noUnauth: true }),
+  passkeyRegisterOptions: () => request<WebAuthnOptions>("/api/passkeys/register/options", { method: "POST" }),
+  passkeyRegisterVerify: (credential: unknown) => request<{ ok: boolean; passkey: PasskeyInfo }>("/api/passkeys/register/verify", json({ credential })),
+  myPasskeys: () => request<PasskeyInfo[]>("/api/passkeys"),
+  renamePasskey: (id: string, label: string) =>
+    request<{ ok: boolean }>(`/api/passkeys/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ label }) }),
+  deleteMyPasskey: (id: string) => request<{ ok: boolean }>(`/api/passkeys/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  personPasskeys: (pid: string) => request<PasskeyInfo[]>(`/api/people/${encodeURIComponent(pid)}/passkeys`),
+  deletePersonPasskey: (pid: string, id: string) =>
+    request<{ ok: boolean }>(`/api/people/${encodeURIComponent(pid)}/passkeys/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  guestPasskeys: () => request<{ available: boolean; rp_id: string | null; guests: PasskeyInfo[] }>("/api/settings/passkeys"),
+  deleteGuestPasskey: (id: string) => request<{ ok: boolean }>(`/api/settings/passkeys/${encodeURIComponent(id)}`, { method: "DELETE" }),
   whoami: () => request<WhoAmI>("/api/whoami", {}, { noUnauth: true }),
   settings: () => request<Settings>("/api/settings"),
   setSharePassword: (password: string) =>
