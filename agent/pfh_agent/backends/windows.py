@@ -457,9 +457,10 @@ class WindowsBackend(Backend):
             self._observe(job, adopt_untagged=False)  # never adopt a stranger's job just to delete it
         if job.proc is not None and job.proc.poll() is None:
             job.proc.kill()
-        # Delete our tagged jobs; untagged ids adopted earlier (while Sumatra ran) only when no tagged job
-        # was ever seen, i.e. Sumatra's spool name does not carry the tag on this machine.
-        victims = list(job.tagged_ids & job.spool_ids) if job.tagged_ids else list(job.spool_ids)
+        # Delete only spool jobs whose document name carries our tag: an untagged id adopted while Sumatra
+        # ran may be someone else's print. (If Sumatra's spool name never carries the tag, killing Sumatra
+        # above is all we can safely do; the spool-name log line tells which case a machine is in.)
+        victims = list(job.tagged_ids & job.spool_ids)
         if win32print is not None and victims:
             try:
                 h = win32print.OpenPrinter(job.printer)

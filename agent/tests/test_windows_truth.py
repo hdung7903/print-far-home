@@ -301,8 +301,8 @@ def test_cancel_while_running_does_not_adopt_strangers(monkeypatch):
     assert deleted == [5]
 
 
-def test_cancel_falls_back_to_untagged_when_tag_never_seen(monkeypatch):
-    # machine where Sumatra's spool name lacks the tag: the job adopted while Sumatra ran is still deletable
+def test_cancel_never_deletes_untagged_jobs(monkeypatch):
+    # an untagged job adopted while Sumatra ran may be a stranger's print: cancel must leave it alone
     untagged = {"JobId": 7, "pDocument": "Trang in thu", "Status": 0}
     b, job = make(monkeypatch, [[untagged], [untagged]])
     job.proc = Proc(None)
@@ -311,4 +311,4 @@ def test_cancel_falls_back_to_untagged_when_tag_never_seen(monkeypatch):
     deleted = []
     _fake_win32print(monkeypatch, deleted)
     b.cancel(job)
-    assert deleted == [7]
+    assert deleted == []
