@@ -21,6 +21,7 @@ def make_wheel(state, version, data=b"wheel"):
     p = bootstrap.wheel_path(version)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     open(p, "wb").write(data)
+    os.chmod(p, 0o600)
     return p, hashlib.sha256(data).hexdigest()
 
 
@@ -159,3 +160,29 @@ def test_blocked_version_refused_with_update_result(state):
     asyncio.run(a._on_update({"type": "update", "version": "9.9.9", "wheel_sha256": "a" * 64}))
     assert a.sent[0]["ok"] is False and "đã quay về" in a.sent[0]["error"]
     assert a._pending_update is None
+
+
+def test_untrusted_or_foreign_rollback_inputs_are_ignored(state, monkeypatch):
+    calls = []
+    monkeypatch.setattr(bootstrap.subprocess, "run", lambda a, **k: calls.append(a) or type("P", (), {"returncode": 0})())
+    prev, sha = make_wheel(state, "1.0.0")
+    # world-writable marker: ignored entirely
+    bootstrap.write_marker("1.0.0", "1.1.0", prev, sha)
+    os.chmod(bootstrap.marker_path(), 0o666)
+    assert bootstrap._read(bootstrap.marker_path()) is None
+    # wheel outside the cache, or no recorded hash: not installed
+    other = os.path.join(str(state), "evil.whl")
+    open(other, "wb").write(b"x")
+    os.chmod(other, 0o600)
+    for m in ({"from_version": "1.0.0", "to_version": "1.1.0", "prev_wheel": other, "prev_sha256": sha},
+              {"from_version": "1.0.0", "to_version": "1.1.0", "prev_wheel": prev, "prev_sha256": ""}):
+        assert bootstrap._rollback(dict(m), "1.1.0") is False
+    assert calls == []
+
+
+def test_interactive_root_skips_startup_check(monkeypatch):
+    monkeypatch.setattr(bootstrap.os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.delenv("INVOCATION_ID", raising=False)
+    assert bootstrap._interactive_root()
+    monkeypatch.setenv("INVOCATION_ID", "abc")
+    assert not bootstrap._interactive_root()

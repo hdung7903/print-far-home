@@ -214,6 +214,7 @@ def _remember(path: str, version: str, current: str, sha: str) -> None:
         dest = bootstrap.wheel_path(version)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.copyfile(path, dest + ".tmp")
+        os.chmod(dest + ".tmp", 0o600)  # bootstrap only trusts cached wheels that are ours and not group/world-writable
         os.replace(dest + ".tmp", dest)
         bootstrap.prune_wheels(keep=(os.path.basename(dest), os.path.basename(prev)))
         bootstrap.write_marker(current, version, prev if prev_sha else "", prev_sha)

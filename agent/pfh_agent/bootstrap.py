@@ -56,7 +56,23 @@ def wheels_dir() -> str:
     return os.path.join(state_dir(), "wheels")
 
 
+def _trusted(path: str) -> bool:
+    """POSIX: state files steering a pip install must be owned by us and not group/world-writable, so a less
+    privileged writer (e.g. the pfh-agent user's StateDirectory read by a root invocation) cannot plant them."""
+    if not hasattr(os, "geteuid"):
+        return True  # Windows: per-user LOCALAPPDATA, no lower-privileged writer
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    import stat
+    return stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and not (st.st_mode & 0o022)
+
+
 def _read(path: str):
+    if os.path.lexists(path) and not _trusted(path):
+        sys.stderr.write("pfh-agent: ignoring untrusted state file %s\n" % path)
+        return None
     try:
         with open(path, "r", encoding="utf-8") as f:
             v = json.load(f)
@@ -69,7 +85,10 @@ def _write(path: str, obj: dict) -> None:
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(obj, f)
             f.flush()
             os.fsync(f.fileno())
@@ -172,10 +191,15 @@ def _rollback(m: dict, current: str) -> bool:
     prev = str(m.get("prev_wheel", ""))
     _unlink(marker_path())  # whatever happens next, never loop on this marker
     ok = False
+    want = str(m.get("prev_sha256", ""))
+    # only our own cache entry for exactly the previous version, with a recorded hash
+    if prev and (os.path.realpath(prev) != os.path.realpath(wheel_path(from_v)) or not want
+                 or (os.path.lexists(prev) and not _trusted(prev))):
+        sys.stderr.write("pfh-agent: rollback wheel %s not accepted\n" % prev)
+        prev = ""
     if prev and os.path.isfile(prev):
-        want = str(m.get("prev_sha256", ""))
         try:
-            if want and sha256_file(prev) != want:
+            if sha256_file(prev) != want:
                 sys.stderr.write("pfh-agent: cached wheel %s is corrupt, no rollback\n" % prev)
             else:
                 p = subprocess.run(pip_args(prev), capture_output=True, text=True, timeout=PIP_TIMEOUT)
@@ -231,12 +255,19 @@ def _supervise(argv: list) -> int:
         time.sleep(5)
 
 
+def _interactive_root() -> bool:
+    """Root, but not the systemd service itself (root-fallback installs run as a unit and set INVOCATION_ID)."""
+    return hasattr(os, "geteuid") and os.geteuid() == 0 and not os.environ.get("INVOCATION_ID")
+
+
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "pair":
         pass
     elif sys.platform == "win32" and not os.environ.get("PFH_SUPERVISED"):
         return _supervise(args)
+    elif _interactive_root():
+        pass  # e.g. "sudo pfh-agent diagnose" on a root-owned tree: never run the rollback machinery as root here
     else:
         try:
             from . import __version__
