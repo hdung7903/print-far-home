@@ -90,10 +90,11 @@ def logout(request: Request, response: Response):
     return {"ok": True}
 
 
-def _other_session(request: Request, owner: str) -> bool:
-    """True when the request already carries a valid session of a DIFFERENT owner."""
+def _other_session(request: Request, owner: str, creator: str = "") -> bool:
+    """True when the request already carries a valid session of a DIFFERENT owner. The session that created the
+    token (e.g. a guest's own browser session, whose owner differs from the token's tok:<id>) is not "other"."""
     cur = auth.current(request)
-    return cur is not None and cur["owner"] != owner
+    return cur is not None and cur["owner"] not in {owner, creator} - {""}
 
 
 _PRIVATE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
@@ -698,7 +699,7 @@ async def share(request: Request, file: UploadFile | None = File(None), url: str
         upload = await ingest_upload(file.filename, owner, _file_saver(file), sniff=True)
     else:
         upload = await import_from_url(link, owner)
-    h = devicetokens.new_handoff(owner, t["role"], upload["id"])
+    h = devicetokens.new_handoff(owner, t["role"], upload["id"], creator=t.get("created_by", ""))
     base = str(request.base_url).rstrip("/") if t["role"] == "admin" else (config.PUBLIC_URL or str(request.base_url).rstrip("/"))
     return {"upload": upload, "open_url": f"{base}/s/{h}"}
 
@@ -711,7 +712,8 @@ def handoff_landing(handoff: str, request: Request):
     named = bool(h) and h["owner"].startswith("p:")  # named people do not depend on the share password
     if not h or (role == "user" and not named and not auth.share_enabled()):
         resp = RedirectResponse("/#/print?share_error=expired", status_code=303)
-    elif _other_session(request, h["owner"]):  # handoff consumed, identity not switched, upload not attached
+    elif _other_session(request, h["owner"], h.get("creator", "")):  # identity not switched, upload not attached
+        devicetokens.put_back(handoff, h)  # still usable after signing out / in a private tab, until it expires
         resp = RedirectResponse("/#/print?switch=blocked", status_code=303)
     else:
         resp = RedirectResponse(f"/#/print?upload={h['upload_id']}", status_code=303)

@@ -724,7 +724,8 @@ def test_handoff_and_invite_do_not_replace_other_session():
         assert g.status_code == 303 and g.headers["location"] == "/#/print?switch=blocked"
         assert c1.get("/api/me").json()["person"]["name"] == "An"
         assert c1.get(f"/api/uploads/{s['upload']['id']}").status_code == 404
-        assert lan().get(f"/s/{h}", follow_redirects=False).headers["location"].endswith("share_error=expired")  # consumed
+        # not consumed: still opens in a browser without a session (private tab / after signing out)
+        assert lan().get(f"/s/{h}", follow_redirects=False).headers["location"] == f"/#/print?upload={s['upload']['id']}"
         # same owner re-using own link keeps working
         s2 = lan().post("/api/share", headers={"Authorization": f"Bearer {tok}"}, files={"file": ("a.pdf", make_pdf(), "application/pdf")}).json()
         g2 = c2.get("/s/" + s2["open_url"].rsplit("/s/", 1)[1], follow_redirects=False)
@@ -850,3 +851,35 @@ def test_csrf_guard_and_frame_headers(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "WEB_DIST", dist)
     r = lan().get("/")
     assert r.headers["content-security-policy"] == "frame-ancestors 'none'" and r.headers["x-frame-options"] == "DENY"
+
+
+def test_guest_own_token_handoff_in_own_browser():
+    from .test_v3 import SHARE_PW
+    with admin() as a, lan() as u:
+        a.put("/api/settings/share-password", json={"password": SHARE_PW})
+        assert u.post("/api/login", json={"password": SHARE_PW}).status_code == 200
+        tok = u.post("/api/me/tokens", json={"label": "ip"}).json()["token"]
+        s = lan().post("/api/share", headers={"Authorization": f"Bearer {tok}"},
+                       files={"file": ("a.pdf", make_pdf(), "application/pdf")}).json()
+        g = u.get("/s/" + s["open_url"].rsplit("/s/", 1)[1], follow_redirects=False)
+        assert g.headers["location"] == f"/#/print?upload={s['upload']['id']}"
+        assert u.get(f"/api/uploads/{s['upload']['id']}").status_code == 200
+
+
+def test_csrf_accepts_public_url_host(monkeypatch):
+    from app import config
+    from app.upload_guard import csrf_blocked
+    H = lambda **kw: [(k.replace("_", "-").encode(), v.encode()) for k, v in kw.items()]  # noqa: E731
+    hdr = H(origin="https://print.example.com", host="127.0.0.1:8080")
+    monkeypatch.setattr(config, "PUBLIC_URL", "")
+    assert csrf_blocked("POST", "/api/jobs", hdr)
+    monkeypatch.setattr(config, "PUBLIC_URL", "https://print.example.com")
+    assert not csrf_blocked("POST", "/api/jobs", hdr)
+
+
+def test_secret_key_persisted(tmp_path, monkeypatch):
+    from app import config
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    k1 = config._persisted_secret()
+    assert len(k1) == 64 and config._persisted_secret() == k1
+    assert (tmp_path / "secret_key").stat().st_mode & 0o777 == 0o600

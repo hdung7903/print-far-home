@@ -38,7 +38,7 @@ def lookup(token: str | None, role: str, touch: bool = False) -> dict | None:
     """{"id","owner","role"} if token is a live token of `role`."""
     if not token or len(token) > 100 or not token.startswith(PREFIX):
         return None
-    r = db.q1("SELECT id, owner, role, pw_fp FROM device_tokens WHERE token_sha256=?", (db.sha(token),))
+    r = db.q1("SELECT id, owner, role, pw_fp, created_by_owner FROM device_tokens WHERE token_sha256=?", (db.sha(token),))
     if not r or r["role"] != role:
         return None
     if role == "admin":
@@ -52,7 +52,7 @@ def lookup(token: str | None, role: str, touch: bool = False) -> dict | None:
         who = db.q1("SELECT disabled FROM people WHERE id=?", (r["owner"][2:],))
         if not who or who["disabled"]:
             return None
-    return {"id": r["id"], "owner": r["owner"], "role": r["role"]}
+    return {"id": r["id"], "owner": r["owner"], "role": r["role"], "created_by": r["created_by_owner"] or ""}
 
 
 def list_group(role: str, created_by: str) -> list[dict]:
@@ -90,7 +90,7 @@ _handoffs: dict[str, dict] = {}
 _hlock = threading.Lock()
 
 
-def new_handoff(owner: str, role: str, upload_id: str) -> str:
+def new_handoff(owner: str, role: str, upload_id: str, creator: str = "") -> str:
     now = time.time()
     h = secrets.token_urlsafe(24)
     with _hlock:
@@ -99,7 +99,7 @@ def new_handoff(owner: str, role: str, upload_id: str) -> str:
         if len(_handoffs) >= MAX_HANDOFFS:
             for k in sorted(_handoffs, key=lambda k: _handoffs[k]["exp"])[:MAX_HANDOFFS // 10]:
                 del _handoffs[k]
-        _handoffs[h] = {"owner": owner, "role": role, "upload_id": upload_id, "exp": now + HANDOFF_TTL,
+        _handoffs[h] = {"owner": owner, "role": role, "upload_id": upload_id, "exp": now + HANDOFF_TTL, "creator": creator,
                         "pw_fp": _admin_fp() if role == "admin" else None}
     return h
 
@@ -113,6 +113,12 @@ def take_handoff(h: str, role: str) -> dict | None:
     if role == "admin" and v.get("pw_fp") != _admin_fp():  # admin password changed since the handoff was minted
         return None
     return v
+
+
+def put_back(h: str, v: dict) -> None:
+    """Re-arm a handoff that was taken but not used (switch blocked), so it can be opened after signing out."""
+    with _hlock:
+        _handoffs[h] = v
 
 
 def _admin_fp():

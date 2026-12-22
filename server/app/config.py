@@ -22,7 +22,7 @@ if len(APP_PASSWORD) < MIN_PASSWORD_LEN or APP_PASSWORD.lower() in EXAMPLE_PASSW
         f"APP_PASSWORD chưa đặt, còn để giá trị mẫu, hoặc ngắn hơn {MIN_PASSWORD_LEN} ký tự. "
         "Hãy đặt mật khẩu mạnh trong .env (vd: openssl rand -base64 18).")
 
-SECRET_KEY = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
+SECRET_KEY = os.environ.get("SECRET_KEY", "")  # if unset, persisted in DATA_DIR/secret_key (see below)
 SHARE_PASSWORD = os.environ.get("SHARE_PASSWORD", "")  # optional seed for the share password (see db settings)
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "50"))
 MAX_UPLOAD_STORAGE_MB = int(os.environ.get("MAX_UPLOAD_STORAGE_MB", "2048"))  # total stored uploads + previews
@@ -79,6 +79,30 @@ def find_soffice() -> str | None:
 
 
 DATA_DIR = Path(os.environ["DATA_DIR"]) if os.environ.get("DATA_DIR") else default_data_dir()
+
+
+def _persisted_secret() -> str:
+    """Random SECRET_KEY kept in DATA_DIR so sessions and admin iPhone tokens survive restarts when it is unset."""
+    f = DATA_DIR / "secret_key"
+    try:
+        k = f.read_text().strip()
+        if len(k) >= 32:
+            return k
+    except OSError:
+        pass
+    k = secrets.token_hex(32)
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(k)
+    except OSError:
+        pass  # read-only data dir: fall back to a per-process key
+    return k
+
+
+if not SECRET_KEY:
+    SECRET_KEY = _persisted_secret()
 WEB_DIST = Path(os.environ["WEB_DIST"]) if os.environ.get("WEB_DIST") else (
     REPO_ROOT / "web" / "dist" if (REPO_ROOT / "web" / "dist").is_dir() else Path("/srv/web/dist"))
 AGENT_DIST = Path(os.environ["AGENT_DIST"]) if os.environ.get("AGENT_DIST") else (
