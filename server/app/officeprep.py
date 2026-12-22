@@ -183,10 +183,30 @@ def _svg_clean(data: bytes) -> bytes:
     return SVG_IMPORT_RE.sub(b"", data)
 
 
+SVG_HEAD_RE = re.compile(rb"<svg[\s>/]")
+
+
 def _is_svg_entry(low: str, head: bytes) -> bool:
+    """By content, not by name/folder (LibreOffice sniffs graphics): `head` is the first bytes of the entry, already
+    gunzipped when the entry is gzip. An .svg/.svgz name is enough on its own."""
     if low.endswith((".svg", ".svgz")):
         return True
-    return low.startswith(MEDIA_DIRS) and head.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<")
+    return SVG_HEAD_RE.search(head.lower()) is not None
+
+
+def _entry_head(zin, info, n: int = 4096) -> tuple[bytes, bool]:
+    """First bytes of an entry and whether it is gzip (then the head is of the decompressed stream)."""
+    with zin.open(info) as fi:
+        head = fi.read(n)
+    if head[:2] != b"\x1f\x8b":
+        return head, False
+    import gzip
+    import io
+    try:
+        with zin.open(info) as fi, gzip.GzipFile(fileobj=fi) as gz:
+            return gz.read(n), True
+    except (OSError, EOFError):
+        return b"", True
 
 
 def _clean_svg_entry(data: bytes, gz: bool) -> bytes:
@@ -237,10 +257,9 @@ def strip_external_links(path: Path, ext: str) -> None:
                 elif odf and info.filename in ODF_PARTS and info.file_size <= MAX_UNZIPPED:
                     clean = _odf_clean
                 elif info.file_size <= MAX_UNZIPPED and not info.is_dir():
-                    with zin.open(info) as fi:
-                        head = fi.read(256)
-                    if _is_svg_entry(low, head):
-                        clean = lambda d, gz=low.endswith(".svgz"): _clean_svg_entry(d, gz)
+                    head, gz = _entry_head(zin, info)
+                    if _is_svg_entry(low, head) or (gz and not head):
+                        clean = lambda d, gz=gz or low.endswith(".svgz"): _clean_svg_entry(d, gz)
                 if clean:
                     data = zin.read(info)
                     new = clean(data)

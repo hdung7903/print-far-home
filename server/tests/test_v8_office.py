@@ -439,3 +439,38 @@ def test_soffice_killed_reports_too_big(tmp_path, monkeypatch):
     with pytest.raises(HTTPException) as e:
         convert._office_to_pdf(p, tmp_path / "o.pdf")
     assert e.value.detail == "File quá lớn để chuyển đổi"
+
+
+def _zip_with(tmp_path, name, entries, flavour="ooxml"):
+    import zipfile as _z
+    p = tmp_path / name
+    with _z.ZipFile(p, "w") as z:
+        if flavour == "odf":
+            z.writestr("mimetype", "application/vnd.oasis.opendocument.text")
+            z.writestr("content.xml", "<office:document-content/>")
+        else:
+            z.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+        for k, v in entries.items():
+            z.writestr(k, v)
+    return p
+
+
+EVIL_SVG = b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><image href="file:///etc/x.png"/></svg>'
+
+
+@pytest.mark.parametrize("name,entry,data,flavour", [
+    ("a.docx", "word/media/x.png", "gz", "ooxml"),         # gzip SVG disguised as png
+    ("b.docx", "word/x.dat", "plain", "ooxml"),             # SVG outside media dirs
+    ("c.odt", "Object 1/x.png", "plain", "odf"),            # ODF object dir
+])
+def test_svg_detected_by_content(tmp_path, name, entry, data, flavour):
+    import gzip
+    import zipfile as _z
+    from app import officeprep
+    blob = gzip.compress(EVIL_SVG) if data == "gz" else EVIL_SVG
+    p = _zip_with(tmp_path, name, {entry: blob}, flavour)
+    officeprep.strip_external_links(p, p.suffix.lstrip("."))
+    out = _z.ZipFile(p).read(entry)
+    if data == "gz":
+        out = gzip.decompress(out)
+    assert b"file:///" not in out
