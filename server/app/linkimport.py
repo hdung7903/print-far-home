@@ -179,7 +179,7 @@ def check_url(url: str) -> httpx.URL:
 
 CT_EXT = {
     "application/pdf": ".pdf", "image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/gif": ".gif",
-    "image/webp": ".webp", "image/bmp": ".bmp", "image/tiff": ".tif",
+    "image/webp": ".webp", "image/bmp": ".bmp", "image/tiff": ".tif", "image/heic": ".heic", "image/heif": ".heic",
     "application/msword": ".doc", "application/vnd.ms-excel": ".xls", "application/vnd.ms-powerpoint": ".ppt",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
@@ -190,7 +190,8 @@ CT_EXT = {
 }
 ODF_MIME = {"application/vnd.oasis.opendocument.text": ".odt", "application/vnd.oasis.opendocument.spreadsheet": ".ods",
             "application/vnd.oasis.opendocument.presentation": ".odp"}
-KNOWN_EXT = set(CT_EXT.values()) | {".jpeg", ".tiff"}
+KNOWN_EXT = set(CT_EXT.values()) | {".jpeg", ".tiff", ".heif"}
+HEIF_BRANDS = {b"heic", b"heix", b"hevc", b"heim", b"heis", b"hevm", b"hevs", b"mif1", b"msf1"}
 
 
 def parse_content_disposition(value: str | None) -> str | None:
@@ -235,6 +236,8 @@ def sniff_ext(path: Path) -> str | None:
         return ".webp"
     if head[:4] in (b"II*\x00", b"MM\x00*"):
         return ".tif"
+    if head[4:8] == b"ftyp" and head[8:12] in HEIF_BRANDS:
+        return ".heic"
     if head.startswith(b"{\\rtf"):
         return ".rtf"
     if head.startswith(b"PK"):

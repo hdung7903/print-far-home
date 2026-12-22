@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- **In ảnh HEIC/HEIF của iPhone**: hub đọc trực tiếp ảnh `.heic`/`.heif` (nhận dạng theo nội dung file, kể cả khi thiếu đuôi hoặc sai đuôi), tự xoay theo EXIF, dùng chung giới hạn kích thước/pixel như ảnh khác. Không cần bước "Chuyển đổi hình ảnh" trong phím tắt nữa.
+- **Phím tắt iPhone đơn giản hơn**: thay một phím tắt có nhiều nhánh "Nếu" bằng hai phím tắt nhỏ, mỗi cái 4 hành động ("In file" và "In link"). Viết lại `docs/ios-shortcut.md` và hướng dẫn ở trang Thêm vào iPhone cho khớp.
+
 ## v2.5.1
 - **Bộ cài agent Windows không cần winget**: thiếu winget thì tự tải SumatraPDF 3.6.1 portable chính thức (kiểm tra SHA-256); chỉ đường dẫn có sẵn bằng `$env:PFH_SUMATRA` / `$env:PFH_PYTHON`; thông báo lỗi rõ cách khắc phục.
 - **Agent 1.2.1, Windows không còn báo "thành công" giả**: SumatraPDF thoát mã 0 nhưng spooler không bao giờ thấy job thì in thử/in thường báo **lỗi** ("SumatraPDF không gửi được trang nào vào hàng đợi in của Windows - kiểm tra driver máy in"), thay vì "hoàn tất" sau 5 giây. Agent lấy mẫu spooler dày hơn ngay sau khi Sumatra thoát (job rất ngắn vẫn được thấy); job kẹt trong spooler vì lỗi / offline / hết giấy / cần xử lý hiện lý do ở trạng thái job.

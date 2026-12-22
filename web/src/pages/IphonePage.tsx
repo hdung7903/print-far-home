@@ -80,7 +80,7 @@ function IosGuide({ me }: { me: Me }) {
         <Step n={2} title="Cài phím tắt">
           {me.shortcut_url ? (
             <>
-              <p className="text-sm text-muted">Mở bằng Safari trên iPhone, chọn "Thêm phím tắt".</p>
+              <p className="text-sm text-muted">Mở bằng Safari trên iPhone, chọn "Thêm phím tắt". Đây là phím tắt <strong className="font-medium text-ink">In file</strong> (ảnh, PDF, tệp). Muốn in link từ trình duyệt hoặc tin nhắn, nhờ chủ máy gửi thêm phím tắt <strong className="font-medium text-ink">In link</strong>.</p>
               <a className="btn-ghost" href={me.shortcut_url} target="_blank" rel="noreferrer">Cài phím tắt <ExternalLink className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} /></a>
             </>
           ) : (
@@ -90,7 +90,7 @@ function IosGuide({ me }: { me: Me }) {
         <Step n={3} title="Dán mã và dùng thử">
           <p className="text-sm text-muted">
             Khi phím tắt hỏi "Dán mã cá nhân", dán mã vừa sao chép. Sau đó mở file hoặc ảnh bất kỳ (Zalo, Messenger, Ảnh, Tệp),
-            bấm <strong className="font-medium text-ink">Chia sẻ</strong> rồi chọn <strong className="font-medium text-ink">In với Print Far Home</strong>.
+            bấm <strong className="font-medium text-ink">Chia sẻ</strong> rồi chọn <strong className="font-medium text-ink">In file</strong> (hoặc <strong className="font-medium text-ink">In link</strong> cho link). Ảnh HEIC của iPhone in được luôn.
           </p>
         </Step>
       </ol>

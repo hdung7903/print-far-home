@@ -13,13 +13,16 @@ from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
 from PIL import Image, ImageOps
+from pillow_heif import register_heif_opener
 
 from . import config, pdfwork
 from .safe_env import safe_env
 
 log = logging.getLogger("pfh.convert")
 
-IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
+register_heif_opener()  # iPhone photos (.heic/.heif) open through the same Pillow pipeline, same pixel limits
+
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".heic", ".heif"}
 OFFICE_EXT = {".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf", ".txt", ".csv"}
 MAX_FRAMES = 20  # each frame -> A4@200dpi RGB page (~11.6 MB in memory)
 _SLOTS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()

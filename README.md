@@ -39,7 +39,7 @@ Sau khi cài, mở tab **Máy in & thiết bị** và bấm **Chẩn đoán**. B
 - **Khả năng của máy:** in 2 mặt, màu, khổ giấy, khay giấy.
 
 ## Tính năng in
-- File: PDF, Word (doc/docx/odt/rtf), Excel (xls/xlsx/ods/csv, có tuỳ chọn mỗi sheet vừa 1 trang), PowerPoint (ppt/pptx/odp), ảnh (png/jpg/gif/bmp/tiff/webp), txt.
+- File: PDF, Word (doc/docx/odt/rtf), Excel (xls/xlsx/ods/csv, có tuỳ chọn mỗi sheet vừa 1 trang), PowerPoint (ppt/pptx/odp), ảnh (png/jpg/gif/bmp/tiff/webp, HEIC/HEIF của iPhone), txt.
 - **Xem trước** từng trang sau khi chuyển đổi; bấm vào ảnh trang để chọn trang cần in; hiện số tờ giấy sẽ dùng.
 - **Tuỳ chọn in:**
   - Số bản, gom bộ

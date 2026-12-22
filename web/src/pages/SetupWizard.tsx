@@ -143,7 +143,7 @@ export default function SetupWizard({ status: initial, onLeave, onDone }: { stat
           <section aria-labelledby="w-h" className="space-y-4">
             <h1 id="w-h" className="text-xl">Phím tắt cho iPhone</h1>
             <p className="text-sm text-muted">
-              Tạo phím tắt "In với Print Far Home" một lần theo hướng dẫn trong <code>docs/ios-shortcut.md</code>, rồi dán link iCloud vào đây.
+              Tạo hai phím tắt "In file" và "In link" một lần theo hướng dẫn trong <code>docs/ios-shortcut.md</code>, rồi dán link iCloud của "In file" vào đây.
               Bỏ qua nếu không ai dùng iPhone.
             </p>
             <ul className="space-y-2"><Line ok={st.shortcut_url_set}>{st.shortcut_url_set ? "Đã có link phím tắt" : "Chưa có link phím tắt"}</Line></ul>
