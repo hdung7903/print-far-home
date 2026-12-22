@@ -20,6 +20,7 @@ class Config:
     only_brother: bool = True
     auto_setup: bool = True
     sumatra: str = ""
+    auto_update: bool = True
 
 
 _TRUE = {"1", "true", "yes", "on", "y"}
@@ -71,6 +72,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--auto-setup", nargs="?", const="true", metavar="BOOL",
                    help="Auto-create CUPS queues for USB Brother printers (PFH_AUTO_SETUP, default true)")
     p.add_argument("--sumatra", help="Windows: path to SumatraPDF.exe (PFH_SUMATRA)")
+    p.add_argument("--no-auto-update", action="store_true",
+                   help="Refuse hub-pushed self-updates (PFH_NO_AUTO_UPDATE=1, or auto_update=false in the config file)")
     p.add_argument("--config", help="Path to JSON config file (PFH_CONFIG)")
     return p
 
@@ -99,6 +102,9 @@ def load_config(argv: Optional[Sequence[str]] = None,
     cfg.only_brother = parse_bool(pick("only_brother", args.only_brother, "PFH_ONLY_BROTHER"), True)
     cfg.auto_setup = parse_bool(pick("auto_setup", args.auto_setup, "PFH_AUTO_SETUP"), True)
     cfg.sumatra = str(pick("sumatra", args.sumatra, "PFH_SUMATRA") or "").strip()
+    cfg.auto_update = (parse_bool(filedata.get("auto_update"), True)
+                       and not args.no_auto_update
+                       and not parse_bool(environ.get("PFH_NO_AUTO_UPDATE"), False))
 
     if not cfg.server:
         raise ConfigError("Thiếu --server / PFH_SERVER")

@@ -131,10 +131,21 @@ if have systemctl; then
   systemctl enable --now cups 2>/dev/null || systemctl enable --now cups.socket 2>/dev/null || true
 fi
 
+# Root only ever runs code from a tree that root itself just built: on a re-install the old tree (which may belong to the
+# service user, see below) is thrown away instead of being upgraded in place by root.
+if have systemctl; then systemctl stop pfh-agent 2>/dev/null || true; fi
+rm -rf /opt/pfh-agent
 log "Tạo venv /opt/pfh-agent"
 python3 -m venv /opt/pfh-agent
 /opt/pfh-agent/bin/pip install --quiet --upgrade pip
 /opt/pfh-agent/bin/pip install --quiet --upgrade "$PKG"
+
+# Self-update opt-out chosen at install time (PFH_NO_AUTO_UPDATE=1, or kept from an earlier install): the agent then
+# never writes to its own code, so the tree stays root-owned.
+NO_AUTO_UPDATE=""
+if [ "${PFH_NO_AUTO_UPDATE:-}" = "1" ] || { [ -r /etc/pfh-agent.env ] && grep -qx 'PFH_NO_AUTO_UPDATE=1' /etc/pfh-agent.env; }; then
+  NO_AUTO_UPDATE=1
+fi
 
 # Run the agent as an unprivileged user that belongs to a CUPS admin group listed in SystemGroup
 # (cups-files.conf). Preference: lpadmin, then lp, then sys. Never wheel/root/adm/sudo (too broad).
@@ -153,7 +164,14 @@ if [ -n "$ADMIN_GROUP" ]; then
     useradd -r -M -d /nonexistent -s /sbin/nologin pfh-agent
   usermod -a -G "$ADMIN_GROUP" pfh-agent
   RUN_USER=pfh-agent
-  log "Agent chạy bằng user pfh-agent (nhóm $ADMIN_GROUP)"
+  # Tự cập nhật: agent pip-install vào chính venv này nên user dịch vụ phải ghi được vào đó. Vì vậy root KHÔNG BAO GIỜ
+  # chạy mã trong cây này (xem wrapper /usr/local/bin/pfh-agent bên dưới). Tắt tự cập nhật thì cây giữ nguyên của root.
+  if [ -z "$NO_AUTO_UPDATE" ]; then
+    chown -R pfh-agent /opt/pfh-agent
+    log "Agent chạy bằng user pfh-agent (nhóm $ADMIN_GROUP); /opt/pfh-agent thuộc pfh-agent để tự cập nhật"
+  else
+    log "Agent chạy bằng user pfh-agent (nhóm $ADMIN_GROUP); tự cập nhật đã tắt nên /opt/pfh-agent giữ quyền root"
+  fi
 else
   log "CẢNH BÁO: không tìm thấy nhóm quản trị CUPS, agent sẽ chạy bằng root"
 fi
@@ -181,6 +199,7 @@ PFH_ONLY_BROTHER=$ONLY_BROTHER
 PFH_AUTO_SETUP=$AUTO_SETUP
 ENVEOF
 [ -z "$ALLOW_HTTP_LINE" ] || echo "$ALLOW_HTTP_LINE" >> /etc/pfh-agent.env
+[ -z "$NO_AUTO_UPDATE" ] || echo "PFH_NO_AUTO_UPDATE=1" >> /etc/pfh-agent.env
 chmod 600 /etc/pfh-agent.env
 umask 022
 
@@ -200,18 +219,86 @@ StateDirectory=pfh-agent
 ProtectSystem=full
 ProtectHome=true
 PrivateTmp=true
+# Restart=always: agent thoát mã 75 sau khi tự cập nhật và được systemd bật lại
 Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
 UNITEOF
-ln -sf /opt/pfh-agent/bin/pfh-agent /usr/local/bin/pfh-agent 2>/dev/null || true
+
+# /usr/local/bin/pfh-agent: a small ROOT-OWNED launcher, not a symlink into the venv. When the venv belongs to the service
+# user, running it as root (sudo pfh-agent pair) would execute code that user can rewrite; the launcher drops to the
+# service user instead and does the root-only parts (writing /etc/pfh-agent.env, restarting the service) itself.
+mkdir -p /usr/local/bin
+rm -f /usr/local/bin/pfh-agent
+cat > /usr/local/bin/pfh-agent <<'WRAPEOF'
+#!/bin/sh
+# Print Far Home launcher (written by install.sh, root-owned). Root never executes service-user-writable code.
+DIR=/opt/pfh-agent
+BIN=$DIR/bin/pfh-agent
+SVC=pfh-agent
+ENVF=/etc/pfh-agent.env
+if [ "$(id -u)" -ne 0 ]; then exec "$BIN" "$@"; fi
+
+# Is every file in the tree root-owned and not group/other-writable (symlinks: owner only)?
+unsafe=0
+if [ -L "$DIR" ] || [ -L "$DIR/bin" ]; then
+  unsafe=1
+elif [ -n "$(find "$DIR" \( ! -user root -o \( ! -type l \( -perm -0020 -o -perm -0002 \) \) \) -print -quit 2>/dev/null)" ]; then
+  unsafe=1
+fi
+if [ "$unsafe" = 0 ]; then exec "$BIN" "$@"; fi
+
+id "$SVC" >/dev/null 2>&1 || { echo "pfh-agent: $DIR không thuộc root và không có user dịch vụ; từ chối chạy bằng root. Cài lại bằng install.sh." >&2; exit 1; }
+command -v runuser >/dev/null 2>&1 || { echo "pfh-agent: thiếu 'runuser' (gói util-linux); không chạy mã của $DIR bằng root." >&2; exit 1; }
+# --pty (util-linux >= 2.38): the service-user process gets its own pseudo-terminal, not root's tty, so it cannot
+# inject keystrokes with TIOCSTI. Older runuser: kernels >= 6.2 disable TIOCSTI by default (dev.tty.legacy_tiocsti=0).
+SS=""; runuser --help 2>&1 | grep -q -- '--pty' && SS="--pty"
+if [ "${1:-}" != "pair" ]; then exec runuser $SS -u "$SVC" -- "$BIN" "$@"; fi
+
+# pair: the network + approval part runs as the service user into a private temp file; root then installs the token.
+shift
+srv=$(sed -n 's/^PFH_SERVER=//p' "$ENVF" 2>/dev/null | tail -n 1)
+allow=""
+grep -qx 'PFH_ALLOW_HTTP=1' "$ENVF" 2>/dev/null && allow=1
+nosvc=0
+for a in "$@"; do [ "$a" = "--no-service" ] && nosvc=1; done
+T=$(mktemp -d) || exit 1
+trap 'rm -rf "$T"' EXIT INT TERM
+chown "$SVC" "$T" && chmod 700 "$T" || exit 1
+if [ -n "$srv" ]; then set -- --server "$srv" "$@"; fi
+runuser $SS -u "$SVC" -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 TERM="${TERM:-dumb}" ${allow:+PFH_ALLOW_HTTP=1} \
+  "$BIN" pair "$@" --config "" --env-file "$T/env" --no-service
+rc=$?
+[ "$rc" -eq 0 ] || exit "$rc"
+tok=$(sed -n 's/^PFH_TOKEN=//p' "$T/env" 2>/dev/null | tail -n 1)
+nsrv=$(sed -n 's/^PFH_SERVER=//p' "$T/env" 2>/dev/null | head -n 1)
+case "$tok" in ''|*[!A-Za-z0-9_.~+/=-]*) echo "pfh-agent: token nhận về không hợp lệ" >&2; exit 1 ;; esac
+umask 077
+NEW="$ENVF.new.$$"
+if [ -f "$ENVF" ]; then
+  { grep -v '^PFH_TOKEN=' "$ENVF"; echo "PFH_TOKEN=$tok"; } > "$NEW" || exit 1
+else
+  case "$nsrv" in http://*|https://*) ;; *) echo "pfh-agent: địa chỉ hub không hợp lệ" >&2; exit 1 ;; esac
+  # strict: the env file may later be sourced by root (". /etc/pfh-agent.env"), so no shell metacharacters
+  printf '%s' "$nsrv" | grep -Eqx 'https?://[A-Za-z0-9.:_-]+|https?://\[[0-9A-Fa-f:.]+\](:[0-9]+)?|https?://[A-Za-z0-9.:_-]+/[A-Za-z0-9._~/-]*' \
+    || { echo "pfh-agent: địa chỉ hub không hợp lệ" >&2; exit 1; }
+  { echo "PFH_SERVER=$nsrv"; echo "PFH_TOKEN=$tok"; } > "$NEW" || exit 1
+fi
+chmod 600 "$NEW" && mv -f "$NEW" "$ENVF" || exit 1
+echo "Ghép nối thành công! Đã lưu token vào $ENVF"
+if [ "$nosvc" = 0 ] && [ -f /etc/systemd/system/pfh-agent.service ] && command -v systemctl >/dev/null 2>&1; then
+  systemctl enable pfh-agent >/dev/null 2>&1; systemctl restart pfh-agent && echo "Đã khởi động lại dịch vụ pfh-agent."
+fi
+exit 0
+WRAPEOF
+chmod 755 /usr/local/bin/pfh-agent
 
 # Không bao giờ bật dịch vụ khi chưa có token: ghép nối bằng mã (foreground, không cần nhập gì).
 if [ -z "$PFH_TOKEN" ]; then
   log "Chưa có token: ghép nối bằng mã"
-  if ! /opt/pfh-agent/bin/pfh-agent pair --server "$PFH_SERVER" --no-service; then
+  if ! /usr/local/bin/pfh-agent pair --server "$PFH_SERVER" --no-service; then
     echo "Ghép nối chưa thành công; dịch vụ CHƯA được bật."
     echo "Chạy lại:  sudo pfh-agent pair"
     echo "Sau đó:    sudo systemctl enable --now pfh-agent"

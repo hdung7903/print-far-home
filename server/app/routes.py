@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import agent_ws, auth, channel, config, convert, db, devicetokens, hub, hubchecks, linkimport, monitor, notify, pairing, pdfprep, pdfwork, people, policy, uploads
+from . import agent_ws, audit, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, linkimport, monitor, notify, pairing, pdfprep, pdfwork, people, policy, uploads
 
 log = logging.getLogger("pfh.routes")
 router = APIRouter()
@@ -69,8 +69,11 @@ async def login(body: LoginBody, request: Request, response: Response):
     except asyncio.TimeoutError:
         raise HTTPException(429, "Máy chủ đang bận, thử lại sau")
     if not ok:
+        if role == "admin":
+            audit.log(f"ip:{ip}", "login_fail", "", "sai mật khẩu")
         raise HTTPException(401, "Sai mật khẩu")
     if role == "admin":
+        audit.log("admin", "login", f"ip:{ip}")
         owner = auth.ADMIN_OWNER
     else:
         cid = auth.new_client_id()  # rotated on every login: a shared browser never inherits the previous user's data
@@ -174,7 +177,10 @@ def me(p: dict = Depends(auth.require_user)):
             "limits": {"daily_page_limit": limit, "pages_today": used}, "policy": policy.get(),
             "max_upload_mb": config.MAX_UPLOAD_MB,
             "office_supported": bool(config.SOFFICE), "extensions": convert.allowed_extensions(),
-            "shortcut_url": db.get_setting(SHORTCUT_KEY) or None, "public_url": config.PUBLIC_URL}
+            "shortcut_url": db.get_setting(SHORTCUT_KEY) or None, "public_url": config.PUBLIC_URL,
+            "telegram_bot": bool(db.get_setting(notify.TOKEN_KEY)),
+            "telegram_linked": bool(p.get("person")) and db.q1("SELECT 1 FROM telegram_links WHERE person_id=?",
+                                                              (p["person"]["id"],)) is not None}
 
 
 # ---------------------------------------------------------------- agents / printers
@@ -201,7 +207,7 @@ def _printers(row, role: str = "admin") -> list[dict]:
 def agent_dict(row) -> dict:
     return {"id": row["id"], "name": row["name"], "hostname": row["hostname"], "os": row["os"],
             "version": row["version"], "online": hub.is_online(row["id"]), "last_seen": row["last_seen"],
-            "created_at": row["created_at"], "printers": _printers(row)}
+            "created_at": row["created_at"], "printers": _printers(row), **agentupdate.info(row)}
 
 
 def _public_target() -> dict:
@@ -320,6 +326,7 @@ async def create_agent(body: AgentBody):
     agent_id = uuid.uuid4().hex[:12]
     db.x("INSERT INTO agents(id,name,token_sha256,created_at) VALUES(?,?,?,?)",
          (agent_id, name, db.sha(token), time.time()))
+    audit.log("admin", "agent_create", agent_id, name)
     install = {
         "linux": f"curl -fsSL {u}/agent/install.sh | sudo{allow} PFH_SERVER={u} PFH_TOKEN={token} PFH_SHA256={h} sh",
         "docker": (f"docker run -d --name pfh-agent --restart unless-stopped -v /dev/bus/usb:/dev/bus/usb "
@@ -432,6 +439,7 @@ async def approve_pairing(body: ApproveBody):
                  (old["token_sha256"], old["hostname"], old["os"], old["version"], agent_id))
             raise HTTPException(404, _BAD_CODE)
         await hub.kick(agent_id)  # drop the connection that used the old token
+        audit.log("admin", "agent_pair_approve", agent_id, f"thay thế {old['name']}")
         return {"agent": agent_dict(db.agent_by_id(agent_id))}
     name = (body.name or "").strip()[:60] or r["hostname"].strip()[:60] or "Máy in mới"
     agent_id = uuid.uuid4().hex[:12]
@@ -440,12 +448,14 @@ async def approve_pairing(body: ApproveBody):
     if not pairing.approve(r["pair_id"], agent_id, token):
         db.x("DELETE FROM agents WHERE id=?", (agent_id,))
         raise HTTPException(404, _BAD_CODE)
+    audit.log("admin", "agent_pair_approve", agent_id, name)
     return {"agent": agent_dict(db.agent_by_id(agent_id))}
 
 
 @admin_only.delete("/api/agents/pairing/{pair_id}")
 def reject_pairing(pair_id: str):
     pairing.reject(pair_id)
+    audit.log("admin", "agent_pair_reject", pair_id)
     return {"ok": True}
 
 
@@ -475,6 +485,7 @@ async def delete_agent(agent_id: str):
         hub.remove_file(r["id"])
     db.x("DELETE FROM jobs WHERE agent_id=?", (agent_id,))
     db.x("DELETE FROM agents WHERE id=?", (agent_id,))
+    audit.log("admin", "agent_delete", agent_id)
     return {"ok": True}
 
 
@@ -650,14 +661,22 @@ def create_my_token(body: TokenBody, p: dict = Depends(auth.require_user)):
         raise HTTPException(400, "Tên mã phải dài từ 1 đến 40 ký tự")
     if devicetokens.count_group(p["role"], p["owner"]) >= devicetokens.MAX_PER_GROUP:
         raise HTTPException(400, f"Tối đa {devicetokens.MAX_PER_GROUP} mã cá nhân, hãy thu hồi bớt mã cũ")
+    if not devicetokens.rate_ok("tokens:" + p["owner"]):
+        raise HTTPException(429, "Thao tác quá nhanh, thử lại sau ít phút")
     tid, token = devicetokens.create(p["role"], p["owner"], label)
+    if p["role"] == "admin":  # user/guest token churn is not audited (keeps the log small)
+        audit.log("admin", "token_create", tid, label)
     return {"id": tid, "label": label, "token": token}
 
 
 @protected.delete("/api/me/tokens/{token_id}")
 def delete_my_token(token_id: str, p: dict = Depends(auth.require_user)):
+    if not devicetokens.rate_ok("tokens-del:" + p["owner"]):
+        raise HTTPException(429, "Thao tác quá nhanh, thử lại sau ít phút")
     if not devicetokens.delete(token_id, p["role"], p["owner"]):
         raise HTTPException(404, "Không tìm thấy mã")
+    if p["role"] == "admin":
+        audit.log("admin", "token_revoke", token_id)
     return {"ok": True}
 
 
@@ -670,6 +689,7 @@ def all_tokens():
 def delete_any_token(token_id: str):
     if not devicetokens.delete(token_id):
         raise HTTPException(404, "Không tìm thấy mã")
+    audit.log("admin", "token_revoke", token_id, "admin")
     return {"ok": True}
 
 
@@ -931,7 +951,7 @@ async def create_job(body: JobBody, p: dict = Depends(auth.require_user)):
                 status, est)
     if status == db.PENDING:
         who = people.label_for(p["owner"])
-        notify.emit("pending_approval", job_id, f"Print Far Home: {who} muốn in \"{up['filename']}\" ({est} trang), "
+        notify.emit("pending_approval", job_id, f"Print Far Home: {who} muốn in {notify.safe_name(up['filename'])} ({est} trang), "
                                                   "cần bạn duyệt.", "/#/jobs")
     else:
         await hub.dispatch(job_id)
@@ -959,6 +979,7 @@ async def approve_job(job_id: str):
         raise HTTPException(404, "Không tìm thấy tác vụ")
     if not hub.set_status(job_id, "queued", ""):
         raise HTTPException(409, "Tác vụ không còn chờ duyệt")
+    audit.log("admin", "job_approve", job_id)
     await hub.dispatch(job_id)
     return {"job": _job(db.q1("SELECT * FROM jobs WHERE id=?", (job_id,)), {"owner": auth.ADMIN_OWNER})}
 
@@ -973,6 +994,7 @@ def reject_job(job_id: str, body: RejectBody | None = None):
         raise HTTPException(404, "Không tìm thấy tác vụ")
     if not hub.reject(job_id, (body.reason if body else "").strip()):
         raise HTTPException(409, "Tác vụ không còn chờ duyệt")
+    audit.log("admin", "job_reject", job_id, (body.reason if body else "").strip()[:100])
     return {"job": _job(db.q1("SELECT * FROM jobs WHERE id=?", (job_id,)), {"owner": auth.ADMIN_OWNER})}
 
 
@@ -1010,18 +1032,22 @@ async def put_share_password(body: ShareBody):
     if auth.check_password(pw):
         raise HTTPException(400, "Mật khẩu chia sẻ phải khác mật khẩu quản trị")
     await asyncio.to_thread(auth.set_share, pw)
+    audit.log("admin", "share_password_set")
     return {"ok": True}
 
 
 @admin_only.delete("/api/settings/share-password")
 def delete_share_password():
     auth.clear_share()
+    audit.log("admin", "share_password_clear")
     return {"ok": True}
 
 
 @admin_only.post("/api/settings/revoke-users")
 def revoke_users():
-    return {"ok": True, "revoked": auth.revoke_users(include_people=True)}
+    n = auth.revoke_users(include_people=True)
+    audit.log("admin", "users_revoke", "", f"{n} phiên")
+    return {"ok": True, "revoked": n}
 
 
 class ShortcutBody(BaseModel):
@@ -1033,10 +1059,12 @@ def put_shortcut_url(body: ShortcutBody):
     u = body.url.strip()
     if not u:
         db.del_setting(SHORTCUT_KEY)
+        audit.log("admin", "shortcut_url_clear")
         return {"ok": True, "shortcut_url": None}
     if not SHORTCUT_RE.match(u):
         raise HTTPException(400, "Link phím tắt phải có dạng https://www.icloud.com/shortcuts/<mã>")
     db.set_setting(SHORTCUT_KEY, u)
+    audit.log("admin", "shortcut_url_set")
     return {"ok": True, "shortcut_url": u}
 
 
@@ -1073,7 +1101,9 @@ def list_people():
 
 @admin_only.post("/api/people")
 def create_person(body: PersonBody):
-    return people.create(_person_name(body.name))
+    out = people.create(_person_name(body.name))
+    audit.log("admin", "person_create", out["id"], out["name"])
+    return out
 
 
 @admin_only.patch("/api/people/{pid}")
@@ -1088,6 +1118,7 @@ def patch_person(pid: str, body: PersonPatch):
         db.x("UPDATE people SET disabled=? WHERE id=?", (int(body.disabled), pid))
     if "daily_page_limit" in sent:
         db.x("UPDATE people SET daily_page_limit=? WHERE id=?", (body.daily_page_limit, pid))
+    audit.log("admin", "person_update", pid, ", ".join(sorted(k for k in sent if k in ("name", "disabled", "daily_page_limit"))))
     return people.person_dict(people.get(pid))
 
 
@@ -1095,6 +1126,7 @@ def patch_person(pid: str, body: PersonPatch):
 def delete_person(pid: str):
     if not people.delete(pid):
         raise HTTPException(404, "Không tìm thấy người dùng")
+    audit.log("admin", "person_delete", pid)
     return {"ok": True}
 
 
@@ -1102,6 +1134,7 @@ def delete_person(pid: str):
 def revoke_person_sessions(pid: str):
     _person_or_404(pid)
     people.revoke_access(pid)
+    audit.log("admin", "person_sessions_revoke", pid)
     return {"ok": True}
 
 
@@ -1118,6 +1151,7 @@ def create_invite(body: InviteBody, request: Request):
     if body.person_id:
         _person_or_404(body.person_id)
     inv, token = people.create_invite(name, body.person_id, body.max_uses, body.expires_hours)
+    audit.log("admin", "invite_create", inv["id"], name)
     base = config.PUBLIC_URL or str(request.base_url).rstrip("/")
     return {"invite": inv, "url": f"{base}/i/{token}"}
 
@@ -1131,6 +1165,7 @@ def list_invites():
 def revoke_invite(iid: str):
     if not db.x("UPDATE invites SET revoked=1 WHERE id=?", (iid,)):
         raise HTTPException(404, "Không tìm thấy link mời")
+    audit.log("admin", "invite_revoke", iid)
     return {"ok": True}
 
 
@@ -1141,7 +1176,9 @@ def get_policy():
 
 @admin_only.put("/api/settings/policy")
 def put_policy(body: policy.Policy):
-    return policy.put(body)
+    out = policy.put(body)
+    audit.log("admin", "policy_update", "", json.dumps(out, ensure_ascii=False)[:280])
+    return out
 
 
 @admin_only.get("/api/dashboard")
@@ -1162,6 +1199,7 @@ def get_telegram():
 @admin_only.put("/api/settings/telegram")
 def put_telegram(body: TelegramBody):
     """Omitted field = keep; empty string = clear."""
+    changed = [k for k, v in (("bot_token", body.bot_token), ("chat_id", body.chat_id)) if v is not None]
     for val, key, rx, msg in ((body.bot_token, notify.TOKEN_KEY, notify.TOKEN_RE, "Bot token không đúng định dạng (123456:ABC...)"),
                               (body.chat_id, notify.CHAT_KEY, notify.CHAT_RE, "chat_id phải là số (hoặc @tên_kênh)")):
         if val is None:
@@ -1170,6 +1208,7 @@ def put_telegram(body: TelegramBody):
         if val and not rx.match(val):
             raise HTTPException(400, msg)
         db.set_setting(key, val) if val else db.del_setting(key)
+    audit.log("admin", "telegram_update", "", ", ".join(changed))  # field names only, never values
     return notify.public_config()
 
 
@@ -1201,6 +1240,7 @@ def setup_status():
 @admin_only.post("/api/setup/done")
 def setup_done():
     db.set_setting("setup_done", "1")
+    audit.log("admin", "setup_done")
     return {"ok": True}
 
 
@@ -1217,7 +1257,7 @@ def agent_job_file(job_id: str, request: Request):
 
 @router.get("/agent/{filename}")
 def agent_dist(filename: str):
-    if filename not in AGENT_FILES:
+    if filename not in AGENT_FILES and not agentupdate.is_wheel_name(filename):
         raise HTTPException(404, "Không tìm thấy")
     p = config.AGENT_DIST / filename
     if not p.is_file():
@@ -1227,3 +1267,4 @@ def agent_dist(filename: str):
 
 router.include_router(protected)
 router.include_router(admin_only)
+router.include_router(agentupdate.router)

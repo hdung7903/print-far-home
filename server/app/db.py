@@ -38,6 +38,16 @@ CREATE TABLE IF NOT EXISTS invites (
   id TEXT PRIMARY KEY, token_sha256 TEXT NOT NULL UNIQUE, person_id TEXT, name TEXT NOT NULL,
   max_uses INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, expires_at REAL, created_at REAL NOT NULL,
   revoked INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, actor TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts);
+CREATE TABLE IF NOT EXISTS telegram_links (
+  chat_id INTEGER PRIMARY KEY, person_id TEXT NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS telegram_jobs (
+  job_id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS telegram_printed (
+  upload_id TEXT PRIMARY KEY, created_at REAL NOT NULL);
 """
 
 TERMINAL = ("completed", "failed", "canceled")
@@ -70,6 +80,8 @@ def init() -> None:
                                 ("jobs", "person_name", "TEXT NOT NULL DEFAULT ''"),
                                 ("jobs", "pages_estimate", "INTEGER NOT NULL DEFAULT 0"),
                                 ("jobs", "reject_reason", "TEXT NOT NULL DEFAULT ''"),
+                                ("agents", "last_update_at", "REAL"),
+                                ("agents", "last_update_error", "TEXT NOT NULL DEFAULT ''"),
                                 ("device_tokens", "pw_fp", "TEXT")):
             if col not in {r["name"] for r in _conn.execute(f"PRAGMA table_info({table})")}:
                 _conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")

@@ -39,6 +39,11 @@ function PersonSheet({ person, onClose, onInvite }: { person: Person | "new" | n
     onSuccess: () => { toast.success(`Đã thu hồi phiên và mã của ${p!.name}`); },
     onError: (e: Error) => toast.error(e.message),
   });
+  const unTg = useMutation({
+    mutationFn: () => api.adminTelegramUnlink(p!.id),
+    onSuccess: () => { toast.success(`Đã gỡ Telegram của ${p!.name}`); refresh(); onClose(); },
+    onError: (e: Error) => toast.error(e.message),
+  });
   const del = useMutation({
     mutationFn: () => api.deletePerson(p!.id),
     onSuccess: () => { toast.success("Đã xóa người dùng"); refresh(); onClose(); },
@@ -61,6 +66,10 @@ function PersonSheet({ person, onClose, onInvite }: { person: Person | "new" | n
       {p && (
         <div className="mt-6 space-y-2 border-t border-line pt-4">
           <button className="btn-ghost w-full" onClick={() => onInvite(p)}><Link2 className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} /> Tạo link mời cho {p.name}</button>
+          {p.telegram && (
+            <button className="btn-ghost w-full" disabled={unTg.isPending}
+              onClick={() => { if (confirm(`Gỡ kết nối Telegram của ${p.name}?`)) unTg.mutate(); }}>Gỡ kết nối Telegram</button>
+          )}
           <button className="btn-ghost w-full" disabled={revoke.isPending}
             onClick={() => { if (confirm(`Đăng xuất ${p.name} khỏi mọi thiết bị? Họ cần link mời mới để vào lại.`)) revoke.mutate(); }}>
             Thu hồi phiên và mã trên mọi thiết bị
@@ -206,6 +215,7 @@ export default function PeoplePage() {
                   <div className="flex items-baseline gap-2">
                     <span className={cn("truncate font-medium", p.disabled && "text-muted line-through")}>{p.name}</span>
                     {p.disabled && <span className="badge tone-mute">Đã khóa</span>}
+                    {p.telegram && <span className="badge tone-ok">Telegram</span>}
                   </div>
                   <div className="text-xs text-muted">
                     Hôm nay {nf(p.pages_today)}{p.daily_page_limit != null ? `/${nf(p.daily_page_limit)}` : ""} trang · 30 ngày {nf(p.pages_30d)} trang

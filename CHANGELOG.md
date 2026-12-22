@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased (v2) — sửa lỗi bảo mật
+- Review PR #3 (v2.2): installer Linux không để root chạy mã user dịch vụ ghi được (dựng lại venv bằng root, launcher root-owned, `PFH_NO_AUTO_UPDATE=1` lúc cài thì không chown);
+  bot token không còn lọt vào log httpx; sao lưu có chữ ký HMAC, allowlist settings, dry-run và xác nhận file ngoài; kiểm tra số trong file sao lưu;
+  offset Telegram lưu bền và nút "In ngay" idempotent; giới hạn tốc độ token cá nhân / nút Telegram; audit giới hạn 50 000 dòng.
 - Token admin gắn với mật khẩu hiện tại (`pw_fp`): đổi `APP_PASSWORD` thu hồi session và mã cá nhân admin.
   Mã cá nhân admin tạo trước bản này bị thu hồi một lần — tạo lại trong Cài đặt. Nếu không đặt `SECRET_KEY`,
   hub tự sinh và lưu ở `DATA_DIR/secret_key` để session và mã không mất sau khi khởi động lại.

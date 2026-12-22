@@ -15,7 +15,7 @@ from typing import Any, Dict, Optional
 import httpx
 import websockets
 
-from . import __version__
+from . import __version__, selfupdate
 from .backends.base import Backend, BackendError
 from .state import JobStore, default_state_path
 
@@ -76,6 +76,10 @@ class Agent:
         self._last_printers_json = ""
         self._last_printers_sent = 0.0
         self._bg: set = set()
+        self.restart_requested = False
+        self._pending_update: Optional[Dict[str, Any]] = None
+        self._updating = False
+        self.backoff_path = selfupdate.default_backoff_path()
 
     # ------------------------------------------------------------ connection loop
     async def run(self) -> None:
@@ -85,6 +89,8 @@ class Agent:
             try:
                 started = time.time()
                 await self._session()
+                if self.restart_requested:
+                    return
                 if time.time() - started > 20:
                     backoff = BACKOFF_MIN
                 delay = backoff
@@ -101,6 +107,8 @@ class Agent:
                     backoff = min(backoff * 2, BACKOFF_MAX)
             finally:
                 self.ws = None
+            if self.restart_requested:
+                return
             await asyncio.sleep(delay)
 
     async def _session(self) -> None:
@@ -161,6 +169,8 @@ class Agent:
             await self._on_job(msg)
         elif t == "cancel":
             await self._on_cancel(str(msg.get("job_id", "")))
+        elif t == "update":
+            await self._on_update(msg)
         elif t == "diagnose":
             task = asyncio.ensure_future(self._on_diagnose(str(msg.get("request_id", ""))))
             self._bg.add(task)
@@ -185,6 +195,72 @@ class Agent:
         if status in TERMINAL:
             self.store.remove(run.job_id)
         await self._send({"type": "job_status", "job_id": run.job_id, "status": status, "message": message})
+        if status in TERMINAL and self._pending_update is not None:
+            self._maybe_update()
+
+    # ------------------------------------------------------------ self-update
+    def _busy(self) -> bool:
+        return any(r.status not in TERMINAL for r in self.jobs.values())
+
+    async def _on_update(self, msg: Dict[str, Any]) -> None:
+        version = str(msg.get("version", ""))
+        if self._updating or self.restart_requested:
+            return
+        if version == __version__:
+            return
+        try:
+            selfupdate.check(self.cfg.server, version, __version__, getattr(self.cfg, "auto_update", True))
+        except selfupdate.UpdateError as e:
+            log.warning("Từ chối cập nhật agent %s: %s", version, e)
+            await self._send({"type": "update_result", "ok": False, "version": __version__, "error": str(e)[:300]})
+            return
+        if not msg.get("force") and selfupdate.backoff_active(self.backoff_path):
+            log.info("Bỏ qua cập nhật %s: vừa lỗi, thử lại sau 6 giờ", version)
+            return
+        self._pending_update = msg
+        self._maybe_update()
+
+    def _maybe_update(self) -> None:
+        if self._busy():
+            log.info("Đang in: hoãn cập nhật agent cho tới khi rảnh")
+            return
+        msg, self._pending_update = self._pending_update, None
+        if msg is None or self._updating:
+            return
+        self._updating = True
+        task = asyncio.ensure_future(self._do_update(msg))
+        self._bg.add(task)
+        task.add_done_callback(self._bg.discard)
+
+    async def _do_update(self, msg: Dict[str, Any]) -> None:
+        version = str(msg.get("version", ""))
+        try:
+            log.info("Cập nhật agent %s -> %s", __version__, version)
+            # msg["url"] is deliberately ignored: the URL is derived from our own configured server
+            await asyncio.to_thread(selfupdate.apply, self.cfg.server, version,
+                                    str(msg.get("wheel_sha256", "")), __version__,
+                                    getattr(self.cfg, "auto_update", True))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.error("Cập nhật agent lỗi: %s", e)
+            selfupdate.record_failure(self.backoff_path)
+            self._updating = False
+            await self._send({"type": "update_result", "ok": False, "version": __version__, "error": str(e)[:300]})
+            return
+        selfupdate.clear_failure(self.backoff_path)
+        if self._busy():  # a job slipped in while installing: restart anyway only once it is idle
+            while self._busy():
+                await asyncio.sleep(1)
+        await self._send({"type": "update_result", "ok": True, "version": version, "error": ""})
+        log.info("Đã cài agent %s, khởi động lại (mã %d)", version, selfupdate.RESTART_EXIT_CODE)
+        self.restart_requested = True
+        ws = self.ws
+        if ws is not None:
+            try:
+                await ws.close()
+            except Exception:
+                pass
 
     async def _on_job(self, msg: Dict[str, Any]) -> None:
         job_id = str(msg.get("job_id", ""))

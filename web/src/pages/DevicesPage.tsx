@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Stethoscope, Plus, Trash2, Monitor, Server, Apple, Terminal, AlertTriangle, Loader2, Copy, Check, Info, Printer as PrinterIcon } from "lucide-react";
+import { Stethoscope, Plus, Trash2, Monitor, Server, Apple, Terminal, AlertTriangle, Loader2, Download, Copy, Check, Info, Printer as PrinterIcon } from "lucide-react";
 import { api } from "../api";
 import type { Agent, CreateAgentResult, PairLookup, PairNetwork, PairingRequest, Report, Via } from "../types";
 import { Sheet } from "../components/ui";
@@ -21,6 +21,11 @@ function OsIcon({ os }: { os: string }) {
 export default function DevicesPage() {
   const qc = useQueryClient();
   const agents = useQuery({ queryKey: ["agents"], queryFn: api.agents, refetchInterval: 5000 });
+  const upd = useMutation({
+    mutationFn: (id: string) => api.updateAgent(id),
+    onSuccess: (r) => { toast.success(`Đã gửi lệnh cập nhật lên ${r.version}. Agent sẽ cập nhật khi không in và tự khởi động lại.`); qc.invalidateQueries({ queryKey: ["agents"] }); },
+    onError: (e: Error) => toast.error(e.message),
+  });
   const [adding, setAdding] = useState(false);
   const [approving, setApproving] = useState<PairingRequest | null>(null);
   const [deleting, setDeleting] = useState<Agent | null>(null);
@@ -97,7 +102,21 @@ export default function DevicesPage() {
                 <p className="text-xs text-muted">
                   {a.hostname || "chưa kết nối"}{a.version && ` · v${a.version}`} · {a.online ? "đang kết nối" : `thấy lần cuối ${relTime(a.last_seen)}`}
                 </p>
+                {a.update_available && (
+                  <p className="mt-1 text-xs text-warn">Có bản mới {a.bundled_version}{a.online ? "" : " (sẽ cập nhật khi máy kết nối lại)"}</p>
+                )}
+                {a.last_update_at && (
+                  <p className={cn("mt-1 text-xs", a.last_update_error ? "text-err" : "text-muted")}>
+                    Cập nhật gần nhất {relTime(a.last_update_at)}: {a.last_update_error || "thành công"}
+                  </p>
+                )}
               </div>
+              {a.update_available && (
+                <button className="btn-ghost btn-sm" disabled={!a.online || (upd.isPending && upd.variables === a.id)} onClick={() => upd.mutate(a.id)}
+                  title={a.online ? undefined : "Máy tính đang offline"}>
+                  {upd.isPending && upd.variables === a.id ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Download className="h-4 w-4" aria-hidden />} Cập nhật ngay
+                </button>
+              )}
               <button className="btn-ghost btn-sm" disabled={!a.online || (diag.isPending && diag.variables === a.id)} onClick={() => diag.mutate(a.id)}
                 title={a.online ? undefined : "Máy tính đang offline"}>
                 {diag.isPending && diag.variables === a.id ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Stethoscope className="h-4 w-4" aria-hidden />} Chẩn đoán

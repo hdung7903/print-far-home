@@ -122,7 +122,7 @@ def set_status(job_id: str, status: str, message: str = "", expected_updated_at:
 def _notify_failed(job_id: str, message: str) -> None:
     r = db.q1("SELECT filename, person_name, agent_name FROM jobs WHERE id=?", (job_id,))
     if r:
-        notify.emit("job_failed", job_id, f"Print Far Home: in lỗi \"{r['filename']}\" ({r['person_name'] or 'Khách'}, "
+        notify.emit("job_failed", job_id, f"Print Far Home: in lỗi {notify.safe_name(r['filename'])} ({r['person_name'] or 'Khách'}, "
                                            f"{r['agent_name']}): {message or 'không rõ lý do'}"[:500], "/#/jobs")
 
 

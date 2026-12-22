@@ -110,6 +110,9 @@ class UploadGuard:
         if method == "POST" and path in ("/api/uploads", "/api/share"):
             limit = config.MAX_UPLOAD_MB * 1024 * 1024 + MARGIN
             too_big = "File quá lớn (tối đa %d MB)" % config.MAX_UPLOAD_MB
+        elif method == "POST" and path == "/api/backup/restore":
+            limit = 2 * 1024 * 1024 + 4096
+            too_big = "File sao lưu quá lớn (tối đa 2 MB)"
         else:
             limit = SMALL_LIMIT
             too_big = "Dữ liệu gửi lên quá lớn"

@@ -23,6 +23,17 @@ _seen: dict[tuple[str, str], float] = {}
 _lock = threading.Lock()
 
 
+_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+")
+
+
+def safe_name(name: object, limit: int = 60) -> str:
+    """A user-supplied filename made safe for a chat message: no control chars/newlines, one line, <=60 chars, quoted."""
+    s = " ".join(_CTRL.sub(" ", str(name or "")).split())
+    if len(s) > limit:
+        s = s[:limit - 1].rstrip() + "…"
+    return '"' + (s.replace('"', "'") or "file") + '"'
+
+
 class SendError(Exception):
     """Message is safe to show to the admin (never contains the token)."""
 

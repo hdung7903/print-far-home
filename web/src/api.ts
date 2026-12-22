@@ -1,4 +1,4 @@
-import type { CreatedInvite, Dashboard, Invite, Person, Policy, TelegramCfg, AdminToken, Agent, CreatedToken, PersonalToken, SetupStatus, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
+import type { AuditEntry, RestoreResult, CreatedInvite, Dashboard, Invite, Person, Policy, TelegramCfg, AdminToken, Agent, CreatedToken, PersonalToken, SetupStatus, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
 
 type UnauthHandler = () => void;
 let onUnauth: UnauthHandler = () => {};
@@ -56,6 +56,10 @@ export const api = {
   setupStatus: () => request<SetupStatus>("/api/setup/status"),
   setupDone: () => request<{ ok: boolean }>("/api/setup/done", { method: "POST" }),
   agents: () => request<Agent[]>("/api/agents"),
+  updateAgent: (id: string) => request<{ ok: boolean; version: string }>(`/api/agents/${encodeURIComponent(id)}/update`, { method: "POST" }),
+  agentUpdateSetting: () => request<{ auto_update: boolean; bundled_version: string }>("/api/settings/agent-update"),
+  setAgentAutoUpdate: (enabled: boolean) =>
+    request<{ auto_update: boolean }>("/api/settings/agent-auto-update", { method: "PUT", body: JSON.stringify({ enabled }) }),
   createAgent: (name: string, via?: Via) => request<CreateAgentResult>("/api/agents", json({ name, via })),
   installTargets: () => request<InstallTargets>("/api/agents/install-targets"),
   pairing: () => request<PairingState>("/api/agents/pairing"),
@@ -95,6 +99,17 @@ export const api = {
   telegram: () => request<TelegramCfg>("/api/settings/telegram"),
   setTelegram: (v: { bot_token?: string; chat_id: string }) => request<TelegramCfg>("/api/settings/telegram", { method: "PUT", body: JSON.stringify(v) }),
   testTelegram: () => request<{ ok: boolean }>("/api/settings/telegram/test", { method: "POST" }),
+  telegramLink: () => request<{ url: string; expires_in: number }>("/api/me/telegram-link", { method: "POST" }),
+  telegramUnlink: () => request<{ ok: boolean }>("/api/me/telegram", { method: "DELETE" }),
+  adminTelegramUnlink: (personId: string) => request<{ ok: boolean }>(`/api/people/${encodeURIComponent(personId)}/telegram`, { method: "DELETE" }),
+  audit: (o: { limit?: number; before?: number; action?: string } = {}) => {
+    const q = new URLSearchParams({ limit: String(o.limit ?? 50) });
+    if (o.before != null) q.set("before", String(o.before));
+    if (o.action) q.set("action", o.action);
+    return request<AuditEntry[]>(`/api/audit?${q}`);
+  },
+  restoreBackup: (data: unknown, opts: { dryRun?: boolean; acceptForeign?: boolean } = {}) =>
+    request<RestoreResult>("/api/backup/restore", json({ confirm: true, data, dry_run: !!opts.dryRun, accept_foreign: !!opts.acceptForeign })),
   cancelJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
