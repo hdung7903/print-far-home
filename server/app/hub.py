@@ -49,6 +49,37 @@ async def diagnose(agent_id: str) -> dict:
         _diag.pop(rid, None)
 
 
+LOGS_TIMEOUT = 20.0
+_logs: dict[str, tuple[str, asyncio.Future]] = {}
+
+
+def resolve_logs(agent_id: str, msg: dict) -> None:
+    ent = _logs.get(str(msg.get("request_id", "")))
+    if ent and ent[0] == agent_id and not ent[1].done():
+        ent[1].set_result({"ok": bool(msg.get("ok")), "path": str(msg.get("path", ""))[:300],
+                           "text": str(msg.get("text", ""))[:300_000], "error": str(msg.get("error", ""))[:300]})
+
+
+async def fetch_logs(agent_id: str, lines: int) -> dict:
+    """Ask a connected agent for the tail of its log (never stored). KeyError: offline, TimeoutError: no answer."""
+    ws = conns.get(agent_id)
+    if ws is None:
+        raise KeyError(agent_id)
+    rid = uuid.uuid4().hex
+    fut = asyncio.get_running_loop().create_future()
+    _logs[rid] = (agent_id, fut)
+    try:
+        try:
+            await ws.send_json({"type": "logs", "request_id": rid, "lines": lines})
+        except Exception:
+            raise KeyError(agent_id)
+        return await asyncio.wait_for(fut, LOGS_TIMEOUT)
+    except asyncio.TimeoutError:
+        raise TimeoutError(agent_id)
+    finally:
+        _logs.pop(rid, None)
+
+
 def is_online(agent_id: str) -> bool:
     return agent_id in conns
 

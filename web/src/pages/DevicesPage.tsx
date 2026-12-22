@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Stethoscope, Plus, Trash2, Monitor, Server, Apple, Terminal, AlertTriangle, Loader2, Download, Copy, Check, Info, Printer as PrinterIcon } from "lucide-react";
+import { Stethoscope, ScrollText, Plus, Trash2, Monitor, Server, Apple, Terminal, AlertTriangle, Loader2, Download, Copy, Check, Info, Printer as PrinterIcon } from "lucide-react";
 import { api } from "../api";
 import type { Agent, CreateAgentResult, Job, PairLookup, PairNetwork, PairingRequest, Report, Via } from "../types";
 import { Sheet } from "../components/ui";
 import DiagnosticsView from "../components/DiagnosticsView";
+import AgentLogsSheet from "../components/AgentLogsSheet";
 import { CapsSummary } from "../components/CapsSummary";
 import { SupplyStatus } from "../components/SupplyStatus";
 import { ConnIcon, OnlineDot, PrinterBadge } from "../components/Badges";
@@ -20,10 +21,15 @@ function OsIcon({ os }: { os: string }) {
 }
 
 /** Outcome of the last "In thử" on a printer: red with the agent's message when it failed. */
-function TestResult({ job, pending }: { job?: Job; pending: boolean }) {
+function TestResult({ job, pending, onLogs }: { job?: Job; pending: boolean; onLogs?: () => void }) {
   if (!job) return pending ? <p role="status" className="mt-2 text-sm text-muted">In thử: đang chờ kết quả…</p> : null;
   if (job.status === "completed") return <p role="status" className="mt-2 text-sm text-ok">In thử: máy in đã nhận và in xong.</p>;
-  if (job.status === "failed") return <p role="alert" className="mt-2 text-sm text-err">In thử lỗi: {job.message || "không rõ lý do"}</p>;
+  if (job.status === "failed") return (
+      <p role="alert" className="mt-2 text-sm text-err">
+        In thử lỗi: {job.message || "không rõ lý do"}
+        {onLogs && <> · <button type="button" className="underline underline-offset-2" onClick={onLogs}>Xem nhật ký</button></>}
+      </p>
+    );
   if (job.status === "canceled") return <p className="mt-2 text-sm text-muted">In thử đã bị hủy.</p>;
   return (
     <p role="status" className={cn("mt-2 text-sm", job.message ? "text-warn" : "text-muted")}>
@@ -43,6 +49,7 @@ export default function DevicesPage() {
   const [adding, setAdding] = useState(false);
   const [approving, setApproving] = useState<PairingRequest | null>(null);
   const [deleting, setDeleting] = useState<Agent | null>(null);
+  const [logsFor, setLogsFor] = useState<Agent | null>(null);
 
   const del = useMutation({
     mutationFn: (id: string) => api.deleteAgent(id),
@@ -143,6 +150,10 @@ export default function DevicesPage() {
                 title={a.online ? undefined : "Máy tính đang offline"}>
                 {diag.isPending && diag.variables === a.id ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Stethoscope className="h-4 w-4" aria-hidden />} Chẩn đoán
               </button>
+              <button className="btn-ghost btn-sm" disabled={!a.online} onClick={() => setLogsFor(a)}
+                title={a.online ? undefined : "Máy tính đang offline"}>
+                <ScrollText className="h-4 w-4" aria-hidden /> Nhật ký
+              </button>
               {a.id !== "local" && (
                 <button className="btn-danger btn-sm" onClick={() => setDeleting(a)} aria-label={`Xóa ${a.name}`}>
                   <Trash2 className="h-4 w-4" aria-hidden />
@@ -187,7 +198,8 @@ export default function DevicesPage() {
                       <span>{p.driver_hint || "Đang dùng driver chung: in được cơ bản nhưng có thể thiếu tính năng hoặc in sai. Cài driver chính hãng từ support.brother.com, agent tự nhận lại."}</span>
                     </p>
                   )}
-                  <TestResult job={jobs.data?.find((j) => j.id === testJobs[`${a.id}/${p.id}`])} pending={!!testJobs[`${a.id}/${p.id}`] && !jobs.data} />
+                  <TestResult job={jobs.data?.find((j) => j.id === testJobs[`${a.id}/${p.id}`])} pending={!!testJobs[`${a.id}/${p.id}`] && !jobs.data}
+                    onLogs={a.online ? () => setLogsFor(a) : undefined} />
                   {p.state !== "no_driver" && p.message && <p className="mt-1 text-xs text-muted">{p.message}</p>}
                 </li>
               ))}
@@ -203,6 +215,8 @@ export default function DevicesPage() {
           </li>
         ))}
       </ul>
+
+      {logsFor && <AgentLogsSheet agent={logsFor} onClose={() => setLogsFor(null)} />}
 
       {adding && <AddDialog pending={pending.data ?? []} onReject={(r) => reject.mutate(r.pair_id)}
         onClose={() => { setAdding(false); qc.invalidateQueries({ queryKey: ["agents"] }); qc.invalidateQueries({ queryKey: ["pairing"] }); }} />}
