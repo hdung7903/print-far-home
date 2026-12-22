@@ -63,7 +63,10 @@ def csrf_blocked(method: str, path: str, headers: list) -> bool:
     origin = _header(headers, b"origin")
     if origin:
         host = (urlsplit(origin).netloc if origin != "null" else "").lower()
-        allowed = {_header(headers, b"host").lower(), _header(headers, b"x-forwarded-host").lower()} - {""}
+        # X-Forwarded-Host is accepted from any peer: harmless for CSRF, since a cross-site page cannot set it.
+        # PUBLIC_URL's host covers proxies that rewrite Host without X-Forwarded-Host (nginx default proxy_pass).
+        allowed = {_header(headers, b"host").lower(), _header(headers, b"x-forwarded-host").lower(),
+                   urlsplit(config.PUBLIC_URL).netloc.lower()} - {""}
         if not host or host not in allowed:
             return True
     return False

@@ -2,6 +2,11 @@
 
 ## Unreleased (v2) — sửa lỗi bảo mật
 - Token admin gắn với mật khẩu hiện tại (`pw_fp`): đổi `APP_PASSWORD` thu hồi session và mã cá nhân admin.
+  Mã cá nhân admin tạo trước bản này bị thu hồi một lần — tạo lại trong Cài đặt. Nếu không đặt `SECRET_KEY`,
+  hub tự sinh và lưu ở `DATA_DIR/secret_key` để session và mã không mất sau khi khởi động lại.
+- Link handoff bị chặn (trình duyệt đang đăng nhập người khác) không bị tiêu: mở lại sau khi đăng xuất/tab riêng tư.
+  Phím tắt iPhone của khách mở trong chính trình duyệt đã tạo mã vẫn hoạt động.
+- Kiểm tra Origin chấp nhận host của `PUBLIC_URL` (proxy đổi Host mà không gửi `X-Forwarded-Host`).
 - Link chuyển giao (handoff) và link mời không còn thay phiên đăng nhập của người khác (409/`switch=blocked`).
 - `CLOUDFLARED_IPS`: giới hạn các peer cloudflared được tin `CF-Connecting-IP` ở chế độ tunnel.
 - Cổng quản trị bắt buộc dùng cột Gateway của `/proc/net/route` (`bridge_gateways`); không hỗ trợ macvlan/ipvlan.
