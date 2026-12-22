@@ -1,4 +1,5 @@
 """GET /api/agents/{id}/logs relay (docs/CONTRACT-v9.md, "Xem nhật ký agent")."""
+import asyncio
 import threading
 import time
 
@@ -81,3 +82,77 @@ def test_logs_route_hidden_on_print_channel():
     with lan() as c:
         assert c.get("/api/agents/local/logs").status_code == 404
         assert c.get("/api/agents/nope/logs?lines=300").status_code == 404
+
+
+def test_logs_unknown_version_counts_as_too_old(client):
+    c = client
+    for ver in ("", "dev"):
+        aid, hdr, _ = _mk_agent(c)
+        with c.websocket_connect("/api/agent/ws", headers=hdr) as ws:
+            _hello_v(ws, ver or "")
+            time.sleep(0.3)
+            r = c.get(f"/api/agents/{aid}/logs")
+            assert r.status_code == 409 and "Agent cũ chưa hỗ trợ xem nhật ký" in r.json()["detail"]
+
+
+def test_hub_redacts_logs_again():
+    from app import hub
+    assert hub.logredact.redact_text("ok line\nPFH_TOKEN=abcd1234efgh\nipp://u:pw@h/x\nK7QM-X3PT") == "ok line\nPFH_TOKEN=***\nipp://***@h/x\n****-****"
+
+
+def test_other_agents_request_id_is_ignored(client):
+    from app import hub
+    c = client
+    a, ha, _ = _mk_agent(c, "A")
+    b, hb, _ = _mk_agent(c, "B")
+    with c.websocket_connect("/api/agent/ws", headers=ha) as wa, c.websocket_connect("/api/agent/ws", headers=hb) as wb:
+        _hello_v(wa, "1.2.2")
+        _hello_v(wb, "1.2.2")
+        _wait_version(a, "1.2.2")
+        _wait_version(b, "1.2.2")
+        out = []
+        t = threading.Thread(target=_get, args=(c, a, out))
+        t.start()
+        f = wa.receive_json()
+        wb.send_json({"type": "logs", "request_id": f["request_id"], "ok": True, "text": "FROM B"})  # not A's answer
+        time.sleep(0.3)
+        assert not out
+        wa.send_json({"type": "logs", "request_id": f["request_id"], "ok": True, "path": "p", "text": "FROM A", "error": ""})
+        t.join(10)
+        assert out[0].json()["text"] == "FROM A"
+
+
+def test_disconnect_mid_request_returns_409_fast(client):
+    from app import hub
+    c = client
+    aid, hdr, _ = _mk_agent(c)
+    out = []
+    t0 = time.time()
+    with c.websocket_connect("/api/agent/ws", headers=hdr) as ws:
+        _hello_v(ws, "1.2.2")
+        _wait_version(aid, "1.2.2")
+        t = threading.Thread(target=_get, args=(c, aid, out))
+        t.start()
+        assert ws.receive_json()["type"] == "logs"
+    t.join(10)
+    assert out[0].status_code == 409 and time.time() - t0 < 10
+    assert not hub._logs and not hub._logs_inflight
+
+
+def test_concurrent_requests_share_one_in_flight_call(client):
+    c = client
+    aid, hdr, _ = _mk_agent(c)
+    with c.websocket_connect("/api/agent/ws", headers=hdr) as ws:
+        _hello_v(ws, "1.2.2")
+        _wait_version(aid, "1.2.2")
+        out = []
+        ts = [threading.Thread(target=_get, args=(c, aid, out)) for _ in range(2)]
+        ts[0].start()
+        f = ws.receive_json()
+        ts[1].start()
+        time.sleep(0.4)  # second caller must not send another frame
+        ws.send_json({"type": "logs", "request_id": f["request_id"], "ok": True, "path": "p", "text": "one", "error": ""})
+        for t in ts:
+            t.join(10)
+        assert [r.json()["text"] for r in out] == ["one", "one"]
+        ws.send_json({"type": "ping"})

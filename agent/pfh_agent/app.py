@@ -98,8 +98,8 @@ class _SafeRotatingFileHandler(_RFH):
 
 
 def setup_logging() -> _Redact:
-    """stderr everywhere (journald on Linux). Windows additionally gets a rotating file
-    %LOCALAPPDATA%\\pfh-agent\\agent.log (1 MB x 3): pythonw has no console to read."""
+    """stderr everywhere (journald on Linux) plus a rotating file agent.log (1 MB x 3) in the state dir
+    (%LOCALAPPDATA%\\pfh-agent on Windows: pythonw has no console to read)."""
     root = logging.getLogger()
     root.setLevel(logging.INFO)
     redact = _Redact()
@@ -109,14 +109,18 @@ def setup_logging() -> _Redact:
     supervised = sys.platform == "win32" and bool(os.environ.get("PFH_SUPERVISED"))
     if sys.stderr is not None and not supervised:
         handlers.append(logging.StreamHandler(sys.stderr))
-    if sys.platform == "win32":
-        try:
-            path = log_file_path()
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            handlers.append(_SafeRotatingFileHandler(path, maxBytes=1024 * 1024, backupCount=3, encoding="utf-8"))
-        except OSError as e:
-            if sys.stderr is not None:
-                sys.stderr.write("pfh-agent: cannot open log file: %s\n" % e)
+    # Rotating file on every platform (the admin web reads it through the hub): Windows has no console, and on
+    # Linux/macOS stderr (journald / launchd) stays as well. Unwritable state dir: skip silently.
+    try:
+        path = log_file_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        handlers.append(_SafeRotatingFileHandler(path, maxBytes=1024 * 1024, backupCount=3, encoding="utf-8"))
+        if sys.platform == "darwin":
+            # launchd's StandardOutPath/ErrorPath is this same agent.log: stderr too would write every line twice
+            handlers = [h for h in handlers if type(h) is not logging.StreamHandler]
+    except OSError as e:
+        if sys.platform == "win32" and sys.stderr is not None:
+            sys.stderr.write("pfh-agent: cannot open log file: %s\n" % e)
     for h in handlers:
         h.setFormatter(fmt)
         h.addFilter(redact)

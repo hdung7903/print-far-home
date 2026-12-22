@@ -1,4 +1,4 @@
-import type { AuditEntry, RestoreResult, CreatedInvite, Dashboard, HistoryFilter, HistoryPage, Invite, PrinterQueue, Person, Policy, Scan, ScanOptions, Scanner, TelegramCfg, AdminToken, Agent, CreatedToken, PersonalToken, SetupStatus, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
+import type { AgentLogs, AuditEntry, RestoreResult, CreatedInvite, Dashboard, HistoryFilter, HistoryPage, Invite, PrinterQueue, Person, Policy, Scan, ScanOptions, Scanner, TelegramCfg, AdminToken, Agent, CreatedToken, PersonalToken, SetupStatus, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
 
 type UnauthHandler = () => void;
 let onUnauth: UnauthHandler = () => {};
@@ -91,7 +91,7 @@ export const api = {
   diagnose: (agentId: string) =>
     request<{ report: Report }>(`/api/agents/${encodeURIComponent(agentId)}/diagnose`, { method: "POST" }).then((r) => r.report),
   agentLogs: (agentId: string, lines: number) =>
-    request<{ ok: boolean; path: string; text: string; error: string }>(`/api/agents/${encodeURIComponent(agentId)}/logs?lines=${lines}`),
+    request<AgentLogs>(`/api/agents/${encodeURIComponent(agentId)}/logs?lines=${lines}`),
   pendingJobs: () => request<Job[]>("/api/jobs?status=pending_approval&limit=50"),
   approveJob: (id: string) => request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}/approve`, { method: "POST" }),
   rejectJob: (id: string, reason?: string) => request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}/reject`, json({ reason: reason || undefined })),

@@ -108,6 +108,8 @@ export type UsbDevice = {
   port: string; speed: string; is_printer_class: boolean;
   queue: string | null; driver: string | null; driver_matches_model: boolean | null;
 };
+/** Reply of GET /api/agents/{id}/logs: tail of the agent's own log (never stored by the hub). */
+export type AgentLogs = { ok: boolean; path: string; text: string; error: string };
 export type Report = {
   generated_at: number;
   agent_version: string;

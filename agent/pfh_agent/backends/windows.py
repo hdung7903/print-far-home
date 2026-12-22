@@ -136,6 +136,7 @@ class WinJob:
         self.tag = tag                      # substring of the spool pDocument that identifies our job
         self.submitted_at = time.time()
         self.copy: Optional[str] = None     # temp pfh-<job_id>.pdf handed to Sumatra
+        self.other_logged: set = set()          # new spool ids of other people's jobs already noted (id only)
         self.tagged_ids: set = set()            # spool ids whose document name carries our tag
         self.last_status: Dict[int, int] = {}   # spool id -> last Status seen while it was queued
         self.seen_spool = False             # a spool job of ours was observed at least once
@@ -377,6 +378,10 @@ class WindowsBackend(Backend):
                         # Logged so real-hardware runs show whether Sumatra's spool name carries our tag.
                         log.info("Spool job %s for %s: document=%r tag=%r", jid, job.title, j.get("pDocument"), job.tag)
                     job.spool_ids.add(jid)
+                elif jid not in job.before_ids and jid not in job.other_logged:
+                    # Not ours: never write another user's document name to our log, only its id and name length.
+                    job.other_logged.add(jid)
+                    log.info("Spool job %s: document=<khác, %d ký tự>", jid, len(str(j.get("pDocument") or "")))
         cur = {j["JobId"]: j for j in jobs}
         for jid in job.spool_ids & set(cur):
             job.seen_spool = True

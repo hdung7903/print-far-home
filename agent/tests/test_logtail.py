@@ -1,6 +1,8 @@
 import asyncio
 import os
 
+import pytest
+
 from pfh_agent import app as appmod
 from pfh_agent import logtail
 from tests.test_state_client import FakeBackend, make_agent
@@ -97,3 +99,128 @@ def test_agent_logs_message(tmp_path, monkeypatch):
     asyncio.run(go2())
     m = [x for x in a.sent if x.get("request_id") == "r3"][0]
     assert m["ok"] is False and m["error"]
+
+
+def test_redaction_shapes():
+    r = logtail.redact_line
+    cases = {
+        "PFH_TOKEN=abcd1234efgh": "abcd1234efgh", "APP_PASSWORD=hunter22": "hunter22", "SECRET_KEY=s3cr3tvalue": "s3cr3tvalue",
+        "API_KEY=zzzz9999": "zzzz9999", "poll_secret=pollpoll1": "pollpoll1", "secret_key: kkkk1111": "kkkk1111",
+        "app_password: pw123456": "pw123456", "authorization=Basic_abc123": "Basic_abc123",
+        "{'token': 'tok12345'}": "tok12345", '{"secret": "sec12345"}': "sec12345", "PFH_TOKEN='quoted123'": "quoted123",
+        'password = "pass1234"': "pass1234", "{'password': 'two words here'}": "words here",
+        '{"api_key": "has spaces inside"}': "spaces inside",
+        "connect ipp://user:pw0rd@10.0.0.5/ipp/print": "pw0rd", "smb://adm:s3cret@host/share": "s3cret",
+        "GET https://h.example/api/x?code=ABCDEFG&sid=999 200": "sid=999", "wss://hub/api/agent/ws?t=abc123xyz": "abc123xyz",
+        "Authorization: Basic dXNlcjpwYXNzd29yZA==": "dXNlcjpwYXNzd29yZA", "Authorization: Bearer abcdefghijkl123456": "abcdefghijkl123456",
+        "send to bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw_x ok": "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw_x",
+        "pair code K7QM-X3PT shown": "K7QM-X3PT",
+    }
+    for line, leak in cases.items():
+        out = r(line)
+        assert leak not in out, (line, out)
+    assert "https://h.example/api/x?***" in r("GET https://h.example/api/x?code=ABCDEFG&sid=999 200")
+    assert "ipp://***@10.0.0.5/ipp/print" in r("connect ipp://user:pw0rd@10.0.0.5/ipp/print")
+    # ordinary lines survive; pairing regex only matches the server alphabet (no 0/1/I/L/O)
+    for ok in ("job 12 done in 3 s", "2026-12-22 10:00:00 INFO pfh_agent: printed 3 pages", "model HL-L2360D", "HELLO-WORLD x", "ABCD-0123"):
+        assert r(ok) == ok, ok
+
+
+def test_server_copy_of_redaction_is_identical():
+    import importlib.util
+    here = os.path.dirname(__file__)
+    spec = importlib.util.spec_from_file_location("logredact", os.path.join(here, "..", "..", "server", "app", "logredact.py"))
+    if not os.path.exists(spec.origin):
+        pytest.skip("server tree not present")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert [(p.pattern, r) for p, r in mod._PATTERNS] == [(p.pattern, r) for p, r in logtail._PATTERNS]
+
+
+def test_pid_fallback_file_is_newest_and_console_rotation(tmp_path):
+    p = str(tmp_path / "agent.log")
+    _w(p, ["main %d" % i for i in range(3)])
+    _w(p + ".1", ["rot 0"])
+    old, new = str(tmp_path / "agent.111.log"), str(tmp_path / "agent.222.log")
+    _w(old, ["pid111"])
+    _w(new, ["pid222 a", "pid222 b"])
+    os.utime(old, (1000, 1000))
+    os.utime(new, (2000, 2000))
+    os.utime(p, (500, 500))
+    ls = logtail.read_logs(p, 5)["text"].split("\n")
+    assert ls == ["main 1", "main 2", "pid222 a", "pid222 b"][:0] + ["rot 0", "main 0", "main 1", "main 2", "pid222 a", "pid222 b"][-5:]
+    assert "pid111" not in "\n".join(ls)
+    _w(str(tmp_path / "agent-console.log.1"), ["old crash"])
+    _w(str(tmp_path / "agent-console.log"), ["new crash"])
+    t = logtail.read_logs(p, 5)["text"]
+    assert t.endswith("old crash\nnew crash") and "(2 dòng cuối)" in t
+
+
+def test_giant_single_line_in_file_over_cap(tmp_path):
+    p = str(tmp_path / "agent.log")
+    with open(p, "wb") as f:
+        f.write(b"x" * (3 * 1024 * 1024))  # one 3 MB line, no newline
+    _w(p + ".1", ["older line"])
+    r = logtail.read_logs(p, 300)
+    assert r["ok"] and 0 < len(r["text"]) <= logtail.MAX_LINE_CHARS  # clipped, not a crash
+    assert "older line" not in r["text"]  # file over the read cap: do not fall through to older files
+
+
+def test_cut_boundary_keeps_complete_first_line(tmp_path):
+    p = str(tmp_path / "agent.log")
+    line = "y" * 127 + "\n"            # 128 bytes: the read cap (1 MiB) is exactly 8192 lines
+    with open(p, "w", newline="\n") as f:
+        f.write(line * 10000)
+    lines, cut = logtail._tail_lines(p, 100000)
+    assert cut and len(lines) == 8192 and all(len(l) == 127 for l in lines)  # byte before the cut is "\n": keep the first
+    with open(p, "a", newline="\n") as f:
+        f.write("w" * 50)               # now the cut lands mid-line
+    lines, cut = logtail._tail_lines(p, 100000)
+    assert cut and len(lines) == 8192 and lines[-1] == "w" * 50 and all(len(l) == 127 for l in lines[:-1])
+
+
+def test_console_lines_truncated_before_header(tmp_path):
+    p = str(tmp_path / "agent.log")
+    _w(p, ["a"])
+    _w(str(tmp_path / "agent-console.log"), ["z" * 1500 for _ in range(50)])  # ~75 KB > cap/4
+    t = logtail.read_logs(p)["text"]
+    assert "===== agent-console.log (50 dòng cuối) =====" in t and len(t.encode()) <= logtail.MAX_BYTES
+
+
+def test_setup_logging_writes_rotating_file_on_linux(tmp_path, monkeypatch):
+    import logging
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    root = logging.getLogger()
+    before = list(root.handlers)
+    lvl = root.level
+    try:
+        red = appmod.setup_logging()
+        red.secrets.append("TOPSECRETVALUE")
+        files = [h for h in root.handlers if h not in before and isinstance(h, appmod._SafeRotatingFileHandler)]
+        assert files and os.path.dirname(files[0].baseFilename) == os.path.dirname(appmod.log_file_path())
+        assert any(type(h) is logging.StreamHandler for h in root.handlers if h not in before)  # stderr kept (journald)
+        logging.getLogger("pfh_agent.t").info("hello TOPSECRETVALUE")
+        for h in files:
+            h.flush()
+        txt = open(files[0].baseFilename, encoding="utf-8").read()
+        assert "hello ***" in txt and "TOPSECRETVALUE" not in txt
+    finally:
+        for h in list(root.handlers):
+            if h not in before:
+                root.removeHandler(h)
+                h.close()
+        root.setLevel(lvl)
+
+
+def test_setup_logging_unwritable_state_dir_is_silent(monkeypatch):
+    import logging
+    monkeypatch.setattr(appmod, "log_file_path", lambda: "/proc/nope/x/agent.log")
+    root = logging.getLogger()
+    before = list(root.handlers)
+    try:
+        appmod.setup_logging()
+        assert not [h for h in root.handlers if h not in before and isinstance(h, appmod._SafeRotatingFileHandler)]
+    finally:
+        for h in list(root.handlers):
+            if h not in before:
+                root.removeHandler(h)
