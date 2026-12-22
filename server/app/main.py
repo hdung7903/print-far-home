@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 
 from . import agent_ws, auth, channel, config, db, hub, local_agent, pairing, pdfwork, routes, uploads as uploads_mod
 from .upload_guard import UploadGuard
@@ -97,6 +97,15 @@ public_app = channel.wrap(app, None)    # channel from the socket (print unless 
 admin_app = channel.wrap(app, "admin")  # dedicated admin listener
 
 
+@app.post("/share-target", include_in_schema=False)
+def share_target_fallback():
+    """Android PWA share target when the service worker is not active: land on the print page."""
+    return RedirectResponse("/#/print", status_code=303)
+
+
+NO_CACHE = {"Cache-Control": "no-cache"}
+
+
 @app.get("/{path:path}", include_in_schema=False)
 def spa(path: str):
     if path == "api" or path.startswith("api/") or path == "agent" or path.startswith("agent/"):
@@ -107,8 +116,12 @@ def spa(path: str):
     if path:
         cand = (root / path).resolve()
         if cand.is_file() and root.resolve() in cand.parents:
+            if cand.name == "manifest.webmanifest":
+                return FileResponse(cand, media_type="application/manifest+json", headers=NO_CACHE)
+            if cand.name == "sw.js":
+                return FileResponse(cand, media_type="text/javascript", headers=NO_CACHE)
             return FileResponse(cand)
     index = root / "index.html"
     if index.is_file():
-        return FileResponse(index)
+        return FileResponse(index, headers=NO_CACHE)
     return PlainTextResponse("Print Far Home: thiếu index.html trong WEB_DIST.")

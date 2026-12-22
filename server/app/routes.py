@@ -11,10 +11,10 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from fastapi.responses import FileResponse, RedirectResponse
+from pydantic import BaseModel, Field
 
-from . import agent_ws, auth, channel, config, convert, db, hub, hubchecks, pairing, pdfprep, pdfwork, uploads
+from . import agent_ws, auth, channel, config, convert, db, devicetokens, hub, hubchecks, linkimport, pairing, pdfprep, pdfwork, uploads
 
 log = logging.getLogger("pfh.routes")
 router = APIRouter()
@@ -30,6 +30,8 @@ QUALITY = ("draft", "normal", "high")
 ORIENT = ("auto", "portrait", "landscape")
 PPS = (1, 2, 4, 6, 9, 16)
 RANGE_RE = re.compile(r"^\d+(-\d+)?(,\d+(-\d+)?)*$")
+SHORTCUT_KEY = "shortcut_url"
+SHORTCUT_RE = re.compile(r"^https://www\.icloud\.com/shortcuts/[A-Za-z0-9]{8,64}$")
 AGENT_FILES = {"install.sh", "install.ps1", "pfh_agent.tar.gz"}
 
 
@@ -96,7 +98,8 @@ def healthz():
 @protected.get("/api/me")
 def me(p: dict = Depends(auth.require_user)):
     return {"ok": True, "role": p["role"], "max_upload_mb": config.MAX_UPLOAD_MB,
-            "office_supported": bool(config.SOFFICE), "extensions": convert.allowed_extensions()}
+            "office_supported": bool(config.SOFFICE), "extensions": convert.allowed_extensions(),
+            "shortcut_url": db.get_setting(SHORTCUT_KEY) or None, "public_url": config.PUBLIC_URL}
 
 
 # ---------------------------------------------------------------- agents / printers
@@ -438,21 +441,33 @@ def _upload_row(upload_id: str, p: dict):
     return r
 
 
-@protected.post("/api/uploads")
-async def create_upload(file: UploadFile = File(...), single_page_sheets: str = Form("false"),
-                        paper_hint: str = Form(""), p: dict = Depends(auth.require_user)):
-    filename = convert.safe_name(file.filename)
-    ext = Path(filename).suffix.lower()
+def _check_ext(ext: str) -> None:
     if ext not in convert.allowed_extensions():
         if ext in convert.OFFICE_EXT:
             raise HTTPException(400, "Server chưa cài LibreOffice nên không in được file này. Hãy xuất PDF trước.")
         raise HTTPException(400, f"Không hỗ trợ định dạng {ext or '(không có đuôi)'}")
-    spp = single_page_sheets.strip().lower() in ("true", "1", "yes", "on")
+
+
+async def ingest_upload(filename: str | None, owner: str, save, spp: bool = False, sniff: bool = False) -> dict:
+    """Shared upload pipeline: `save(dest) -> size` stores the raw bytes, then quota, convert, inspect, DB row.
+    sniff=True: when the extension is unusable, infer it from the file's magic bytes."""
+    filename = convert.safe_name(filename)
+    ext = Path(filename).suffix.lower()
+    if not sniff:
+        _check_ext(ext)
     upload_id = uuid.uuid4().hex[:16]
-    tmp = config.TMP_DIR / f"{upload_id}{ext}"
+    part = config.TMP_DIR / f"{upload_id}.part"
+    tmp = part
     out = uploads.pdf_path(upload_id)
     try:
-        in_size = await convert.save_upload(file, tmp)
+        in_size = await save(part)
+        if ext not in convert.allowed_extensions():
+            guess = await asyncio.to_thread(linkimport.sniff_ext, part) if sniff else None
+            if guess:
+                filename, ext = convert.safe_name((Path(filename).stem or "file") + guess), guess
+            _check_ext(ext)
+        tmp = config.TMP_DIR / f"{upload_id}{ext}"
+        part.rename(tmp)
         uploads.make_room(in_size)  # enforce the cap before spending CPU on conversion
         await convert.to_pdf(tmp, ext, out, spp)
         pages, orient = await convert.run_pdf(pdfwork.w_inspect, str(out))
@@ -462,12 +477,146 @@ async def create_upload(file: UploadFile = File(...), single_page_sheets: str = 
         raise
     finally:
         tmp.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
     now = time.time()
     db.x("INSERT INTO uploads(id,filename,size,source_type,pages,orientation,created_at,expires_at,file_path,owner) "
          "VALUES(?,?,?,?,?,?,?,?,?,?)",
          (upload_id, filename, out.stat().st_size, _source_type(ext), pages, orient, now,
-          now + config.UPLOAD_TTL, str(out), p["owner"]))
-    return {"upload": db.upload_dict(db.q1("SELECT * FROM uploads WHERE id=?", (upload_id,)))}
+          now + config.UPLOAD_TTL, str(out), owner))
+    return db.upload_dict(db.q1("SELECT * FROM uploads WHERE id=?", (upload_id,)))
+
+
+def _file_saver(file: UploadFile):
+    async def save(dest: Path) -> int:
+        return await convert.save_upload(file, dest)
+    return save
+
+
+def _rate_limit(owner: str) -> None:
+    if not devicetokens.rate_ok(owner):
+        raise HTTPException(429, "Bạn nhập link/chia sẻ quá nhanh (tối đa 10 lần mỗi phút), thử lại sau ít phút")
+
+
+async def import_from_url(url: str, owner: str) -> dict:
+    """Download a share link (SSRF-safe) and push it through the normal upload pipeline."""
+    url = url.strip()
+    linkimport.check_url(url)
+    raw = config.TMP_DIR / f"{uuid.uuid4().hex[:16]}.dl"
+    try:
+        info = await linkimport.fetch(url, raw)
+
+        async def save(dest: Path) -> int:
+            raw.replace(dest)
+            return info.size
+        return await ingest_upload(info.filename, owner, save)
+    finally:
+        raw.unlink(missing_ok=True)
+
+
+@protected.post("/api/uploads")
+async def create_upload(file: UploadFile = File(...), single_page_sheets: str = Form("false"),
+                        paper_hint: str = Form(""), p: dict = Depends(auth.require_user)):
+    spp = single_page_sheets.strip().lower() in ("true", "1", "yes", "on")
+    return {"upload": await ingest_upload(file.filename, p["owner"], _file_saver(file), spp)}
+
+
+class UrlBody(BaseModel):
+    url: str = Field(max_length=linkimport.MAX_URL_LEN)
+
+
+@protected.post("/api/uploads/url")
+async def create_upload_from_url(body: UrlBody, p: dict = Depends(auth.require_user)):
+    _rate_limit(p["owner"])
+    return {"upload": await import_from_url(body.url, p["owner"])}
+
+
+# ---------------------------------------------------------------- personal tokens, share API, handoff (CONTRACT-v4 s.2)
+
+class TokenBody(BaseModel):
+    label: str
+
+
+@protected.get("/api/me/tokens")
+def my_tokens(p: dict = Depends(auth.require_user)):
+    return devicetokens.list_group(p["role"], p["owner"])
+
+
+@protected.post("/api/me/tokens")
+def create_my_token(body: TokenBody, p: dict = Depends(auth.require_user)):
+    label = body.label.strip()
+    if not 1 <= len(label) <= 40:
+        raise HTTPException(400, "Tên mã phải dài từ 1 đến 40 ký tự")
+    if devicetokens.count_group(p["role"], p["owner"]) >= devicetokens.MAX_PER_GROUP:
+        raise HTTPException(400, f"Tối đa {devicetokens.MAX_PER_GROUP} mã cá nhân, hãy thu hồi bớt mã cũ")
+    tid, token = devicetokens.create(p["role"], p["owner"], label)
+    return {"id": tid, "label": label, "token": token}
+
+
+@protected.delete("/api/me/tokens/{token_id}")
+def delete_my_token(token_id: str, p: dict = Depends(auth.require_user)):
+    if not devicetokens.delete(token_id, p["role"], p["owner"]):
+        raise HTTPException(404, "Không tìm thấy mã")
+    return {"ok": True}
+
+
+@admin_only.get("/api/settings/tokens")
+def all_tokens():
+    return devicetokens.list_all()
+
+
+@admin_only.delete("/api/settings/tokens/{token_id}")
+def delete_any_token(token_id: str):
+    if not devicetokens.delete(token_id):
+        raise HTTPException(404, "Không tìm thấy mã")
+    return {"ok": True}
+
+
+def share_principal(request: Request) -> dict:
+    ch = channel.channel_of(request.scope)
+    t = devicetokens.lookup(auth.bearer(request.headers), auth.role_for(ch), touch=True)
+    if not t:
+        raise HTTPException(401, "Mã cá nhân không hợp lệ hoặc đã bị thu hồi")
+    return t
+
+
+_URL_IN_TEXT = re.compile(r"https?://[^\s<>\"']+", re.I)
+
+
+@router.post("/api/share")
+async def share(request: Request, file: UploadFile | None = File(None), url: str = Form(""), text: str = Form(""),
+                t: dict = Depends(share_principal)):
+    owner = t["owner"]
+    link = url.strip()
+    if not (file is not None and file.filename) and not link:
+        m = _URL_IN_TEXT.search(text)
+        link = m.group(0).rstrip(".,;:!?)]}") if m else ""
+        if not link:
+            raise HTTPException(400, "Không có file hoặc link nào để in")
+    _rate_limit(owner)
+    if file is not None and file.filename:
+        upload = await ingest_upload(file.filename, owner, _file_saver(file), sniff=True)
+    else:
+        upload = await import_from_url(link, owner)
+    h = devicetokens.new_handoff(owner, t["role"], upload["id"])
+    base = str(request.base_url).rstrip("/") if t["role"] == "admin" else (config.PUBLIC_URL or str(request.base_url).rstrip("/"))
+    return {"upload": upload, "open_url": f"{base}/s/{h}"}
+
+
+@router.get("/s/{handoff}", include_in_schema=False)
+def handoff_landing(handoff: str, request: Request):
+    ch = channel.channel_of(request.scope)
+    role = auth.role_for(ch)
+    h = devicetokens.take_handoff(handoff, role)
+    if not h or (role == "user" and not auth.share_enabled()):
+        resp = RedirectResponse("/#/print?share_error=expired", status_code=303)
+    else:
+        resp = RedirectResponse(f"/#/print?upload={h['upload_id']}", status_code=303)
+        if role == "user":
+            _set_cookie(request, resp, auth.CLIENT_COOKIE, auth.new_client_id(), 365 * 24 * 3600)
+        _set_cookie(request, resp, auth.cookie_name(ch), auth.make_token(role, h["owner"]), config.SESSION_HOURS * 3600)
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    return resp
 
 
 @protected.get("/api/uploads/{upload_id}")
@@ -720,6 +869,42 @@ def delete_share_password():
 @admin_only.post("/api/settings/revoke-users")
 def revoke_users():
     return {"ok": True, "revoked": auth.revoke_users()}
+
+
+class ShortcutBody(BaseModel):
+    url: str = Field(max_length=500)
+
+
+@admin_only.put("/api/settings/shortcut-url")
+def put_shortcut_url(body: ShortcutBody):
+    u = body.url.strip()
+    if not u:
+        db.del_setting(SHORTCUT_KEY)
+        return {"ok": True, "shortcut_url": None}
+    if not SHORTCUT_RE.match(u):
+        raise HTTPException(400, "Link phím tắt phải có dạng https://www.icloud.com/shortcuts/<mã>")
+    db.set_setting(SHORTCUT_KEY, u)
+    return {"ok": True, "shortcut_url": u}
+
+
+# ---------------------------------------------------------------- first-run setup (admin only)
+
+@admin_only.get("/api/setup/status")
+def setup_status():
+    printers = [pr for r in db.q("SELECT * FROM agents") for pr in _printers(r)]
+    return {"done": db.get_setting("setup_done") == "1",
+            "agents_online": sum(1 for r in db.q("SELECT id FROM agents") if hub.is_online(r["id"])),
+            "printers": len(printers), "brother_printers": sum(1 for pr in printers if pr["is_brother"]),
+            "share_enabled": auth.share_enabled(), "public_url": config.PUBLIC_URL,
+            "public_url_https": config.PUBLIC_URL.startswith("https://"),
+            "test_print_ok": db.q1("SELECT 1 FROM jobs WHERE kind='test' AND status='completed' LIMIT 1") is not None,
+            "shortcut_url_set": bool(db.get_setting(SHORTCUT_KEY))}
+
+
+@admin_only.post("/api/setup/done")
+def setup_done():
+    db.set_setting("setup_done", "1")
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- agent HTTP

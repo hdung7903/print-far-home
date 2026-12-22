@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS uploads (
 CREATE TABLE IF NOT EXISTS sessions (
   token_sha256 TEXT PRIMARY KEY, pw_fp TEXT NOT NULL, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS device_tokens (
+  id TEXT PRIMARY KEY, token_sha256 TEXT NOT NULL UNIQUE, owner TEXT NOT NULL, role TEXT NOT NULL,
+  label TEXT NOT NULL, created_at REAL NOT NULL, last_used_at REAL, created_by_owner TEXT NOT NULL DEFAULT '');
 """
 
 TERMINAL = ("completed", "failed", "canceled")

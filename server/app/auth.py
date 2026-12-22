@@ -10,7 +10,7 @@ from collections import deque
 
 from fastapi import HTTPException, Request
 
-from . import channel, config, db
+from . import channel, config, db, devicetokens
 
 ADMIN_COOKIE = "pfh_admin"    # admin channel
 USER_COOKIE = "pfh_session"   # print channel
@@ -19,7 +19,7 @@ SHARE_KEY = "share_password"
 ADMIN_OWNER = "admin"
 NOT_FOUND = "Không tìm thấy"
 # Endpoints only an admin may use; on the print channel they do not exist (404).
-ADMIN_ONLY = re.compile(r"^/api/(agents(/|$)|printers/test$|settings(/|$))")
+ADMIN_ONLY = re.compile(r"^/api/(agents(/|$)|printers/test$|setup(/|$)|settings(/|$))")
 
 
 def cookie_name(channel: str) -> str:
@@ -80,6 +80,8 @@ def revoke(token: str | None) -> None:
 
 
 def revoke_users() -> int:
+    """Delete every user session and every role=user personal token."""
+    devicetokens.revoke_users()
     return db.x("DELETE FROM sessions WHERE role='user'")
 
 

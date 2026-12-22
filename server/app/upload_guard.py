@@ -3,7 +3,7 @@ import json
 
 from starlette.requests import cookie_parser
 
-from . import auth, channel, config, proxycheck
+from . import auth, channel, config, devicetokens, proxycheck
 
 MARGIN = 1024 * 1024
 SMALL_LIMIT = 64 * 1024
@@ -32,7 +32,23 @@ def _needs_auth(method: str, path: str) -> bool:
         return False
     if method == "GET" and path == "/api/whoami":
         return False
+    if method == "POST" and path == "/api/share":
+        return False  # cookie-less: authenticated by its Bearer token below
     return not path.startswith("/api/agent/")
+
+
+class _Headers:
+    """Minimal case-insensitive .get() over raw ASGI headers (for auth.bearer)."""
+
+    def __init__(self, raw):
+        self._raw = raw
+
+    def get(self, name: str, default: str = "") -> str:
+        n = name.lower().encode()
+        for k, v in self._raw:
+            if k == n:
+                return v.decode("latin-1")
+        return default
 
 
 class UploadGuard:
@@ -51,7 +67,10 @@ class UploadGuard:
             return await _reply(send, 404, auth.NOT_FOUND)  # admin-only endpoints do not exist on this channel
         if _needs_auth(method, path) and not auth.token_valid(_cookie(headers, auth.cookie_name(ch)), ch):
             return await _reply(send, 401, "Chưa đăng nhập")
-        if method == "POST" and path == "/api/uploads":
+        if method == "POST" and path == "/api/share":
+            if not devicetokens.lookup(auth.bearer(_Headers(headers)), auth.role_for(ch)):
+                return await _reply(send, 401, "Mã cá nhân không hợp lệ hoặc đã bị thu hồi")  # before any body is read
+        if method == "POST" and path in ("/api/uploads", "/api/share"):
             limit = config.MAX_UPLOAD_MB * 1024 * 1024 + MARGIN
             too_big = "File quá lớn (tối đa %d MB)" % config.MAX_UPLOAD_MB
         else:
