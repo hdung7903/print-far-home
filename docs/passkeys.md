@@ -28,5 +28,5 @@ Passkey đăng nhập đúng danh tính đã tạo ra nó. Với khách dùng m�
 - `sign_count` phải tăng (khi thiết bị có đếm); cập nhật có điều kiện để chặn dùng song song cùng giá trị.
 - Khách: passkey lưu `share_epoch`; đổi/tắt mật khẩu chia sẻ tăng epoch và xóa mọi passkey khách. "Thu hồi mọi phiên" xóa cả passkey khách lẫn người có tên.
 - Người có tên: khóa, xóa hoặc "thu hồi phiên" đều xóa passkey của họ; đăng nhập còn kiểm tra người đó chưa bị khóa.
-- Mọi lỗi đăng nhập trả cùng một thông báo (không lộ passkey có tồn tại hay không). Kiểm tra Origin/CSRF áp dụng như các API khác.
+- Mọi lỗi đăng nhập trả cùng một thông báo. Riêng passkey không còn trên hub (đã xóa, hoặc danh tính hết hiệu lực) trả thêm `stale: true` để trình duyệt bỏ gợi ý cũ; mã passkey là ngẫu nhiên nên chỉ người đang giữ passkey đó biết được điều này. Kiểm tra Origin/CSRF áp dụng như các API khác.
 - Tối đa 20 passkey cho mỗi tài khoản. Nhật ký quản trị: `passkey_register`, `passkey_login`, `passkey_login_fail`, `passkey_delete`, `passkey_rename`.

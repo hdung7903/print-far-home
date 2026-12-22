@@ -273,8 +273,9 @@ def test_disabled_person_cannot_login_even_with_row():
     assert passkey_login(a)[1].status_code == 401
 
 
-def test_limit_per_identity():
+def test_limit_per_identity(monkeypatch):
     from app import passkeys
+    monkeypatch.setattr(passkeys, "REGISTER_PER_MIN", 1000)
     c, _ = person_client()
     for _ in range(passkeys.MAX_PER_IDENTITY):
         assert register(c)[1].status_code == 200
@@ -512,3 +513,16 @@ def test_bad_public_url_port_disables_passkeys(monkeypatch):
         assert passkeys.available() is False and passkeys.rp_id() is None
         r = pub().get("/api/whoami")
         assert r.status_code == 200 and r.json()["passkeys"] is False
+
+
+def test_register_alert_deduped_per_identity_and_register_capped(monkeypatch):
+    from app import notify, passkeys
+    subjects = []
+    monkeypatch.setattr(notify, "emit", lambda kind, subject, text, link=None, dedupe=0: subjects.append(subject) or True)
+    c = guest()
+    register(c)
+    register(c)
+    assert len(subjects) == 2 and subjects[0] == subjects[1] and subjects[0].startswith("share:")
+    for _ in range(passkeys.REGISTER_PER_MIN - 2):
+        assert c.post("/api/passkeys/register/options").status_code == 200
+    assert c.post("/api/passkeys/register/options").status_code == 429

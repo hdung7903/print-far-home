@@ -43,20 +43,37 @@ OPTIONS_PER_MIN = 20
 _opts_hits: dict[str, list[float]] = {}
 
 
-def options_allowed(ip: str) -> bool:
-    if auth.is_shared_ip(ip):  # a proxy/gateway address stands for many people: only the table limit applies
-        return True
+def _hit(key: str, limit: int) -> bool:
     now = time.monotonic()
     if len(_opts_hits) > 10_000:
         for k in [k for k, v in _opts_hits.items() if not v or now - v[-1] > 60]:
             del _opts_hits[k]
-    hits = [t for t in _opts_hits.get(ip, []) if now - t < 60]
-    if len(hits) >= OPTIONS_PER_MIN:
-        _opts_hits[ip] = hits
+    hits = [t for t in _opts_hits.get(key, []) if now - t < 60]
+    if len(hits) >= limit:
+        _opts_hits[key] = hits
         return False
     hits.append(now)
-    _opts_hits[ip] = hits
+    _opts_hits[key] = hits
     return True
+
+
+def options_allowed(ip: str) -> bool:
+    if auth.is_shared_ip(ip):  # a proxy/gateway address stands for many people: only the table limit applies
+        return True
+    return _hit(ip, OPTIONS_PER_MIN)
+
+
+REGISTER_PER_MIN = 5
+
+
+def register_allowed(p: dict) -> bool:
+    """Per-identity cap on registration ceremonies (a signed-in guest must not be able to fill the challenge table)."""
+    return _hit("reg:" + identity_key(p), REGISTER_PER_MIN)
+
+
+def identity_key(p: dict) -> str:
+    """'p:<id>' for named people, 'share:<owner bucket>' for share-password guests."""
+    return p["owner"] if p.get("person") else "share:" + p.get("owner", "")
 
 
 # ---- relying party

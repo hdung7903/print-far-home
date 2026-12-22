@@ -42,6 +42,8 @@ class LabelBody(BaseModel):
 @router.post("/api/passkeys/register/options")
 async def register_options(request: Request):
     p = _print_user(request)
+    if not passkeys.register_allowed(p):
+        raise HTTPException(429, "Thử lại sau một phút", headers=NO_STORE)
     try:
         out = await asyncio.to_thread(passkeys.registration_options, p, request.cookies.get(auth.cookie_name("print")) or "")
     except passkeys.Busy as e:
@@ -62,7 +64,7 @@ async def register_verify(body: CredBody, request: Request):
     audit.log(audit.actor_of(p), "passkey_register", out["id"], out["label"])
     who = p["person"]["name"] if p.get("person") else "Khách dùng mật khẩu chung"
     ip = request.client.host if request.client else ""
-    notify.emit("passkey_register", out["id"], f"Print Far Home: passkey mới được lưu cho {notify.safe_name(who)} "
+    notify.emit("passkey_register", passkeys.identity_key(p), f"Print Far Home: passkey mới được lưu cho {notify.safe_name(who)} "
                 f"({notify.safe_name(out['label'])}, IP {notify.safe_name(ip, 45)}). Không phải bạn? Xóa ở trang Người dùng.",
                 "/#/people")
     return JSONResponse({"ok": True, "passkey": out}, headers=NO_STORE)
