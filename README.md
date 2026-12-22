@@ -81,11 +81,12 @@ Nếu proxy chạy trong Docker (Traefik/Coolify/Caddy) hoặc trên máy khác,
 
 1. Tạo ứng dụng từ repo này, build pack **Dockerfile**, cổng `8000`, domain `https://print.example.com`.
 2. Biến môi trường: `APP_PASSWORD`, `SECRET_KEY`, `PUBLIC_URL=https://print.example.com`, `ENABLE_LOCAL_AGENT=false`
-   (VPS không có USB), `FORWARDED_ALLOW_IPS` = dải mạng Docker của Traefik (vd `172.16.0.0/12`), và `TRUST_CLOUDFLARE=true`
-   nếu domain đi qua Cloudflare (proxy cam hoặc tunnel) để lấy IP thật từ `CF-Connecting-IP`.
+   (VPS không có USB), `FORWARDED_ALLOW_IPS` = dải mạng Docker của Traefik (vd `172.16.0.0/12`), và để lấy IP thật từ `CF-Connecting-IP`:
+   `TRUST_CLOUDFLARE=true` nếu domain dùng proxy cam của Cloudflare, `TRUST_CLOUDFLARE=tunnel` nếu đi qua Cloudflare Tunnel (cloudflared).
 3. Volume bền vững cho `/data`.
 4. Cổng quản trị: Ports Mappings `127.0.0.1:8081:8001` (rồi `ssh -L 8081:127.0.0.1:8081 user@server`), hoặc
-   `<IP-Tailscale-của-server>:8081:8001`. **Không** gắn domain cho cổng 8001.
+   `<IP-Tailscale-của-server>:8081:8001` kèm biến `ADMIN_TRUST_TAILNET=true` (Docker giữ IP 100.x của máy trong tailnet).
+   **Không** gắn domain cho cổng 8001.
 5. Trên máy ở nhà cắm máy Brother: vào trang quản trị → Thiết bị → Thêm máy → Ghép nối bằng mã.
 
 ### Máy Brother cắm thẳng vào VPS
