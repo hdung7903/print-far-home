@@ -406,3 +406,16 @@ def test_pixel_budget_rejected_before_decoding(tmp_path, monkeypatch):
     with pytest.raises(sc.ScanError, match="1200 dpi"):
         sc.convert_pages(pages, "pdf", 1200, str(tmp_path / "o.pdf"))
     assert not called
+
+
+def test_parse_options_default_with_nested_brackets():
+    # brother4 prints the default of --mode as "[24bit Color[Fast]]"; the option used to be dropped (no Gray/B&W modes)
+    text = ("All options specific to device `brother4:bus1;dev1':\n"
+            "    --mode 24bit Color[Fast]|Black & White|True Gray|Gray[Error Diffusion] [24bit Color[Fast]]\n"
+            "        Select the scan mode\n"
+            "    --resolution 100|150|200|300|400|600|1200|2400|4800|9600|19200dpi [200]\n"
+            "    --brightness -50..50% (in steps of 1) [inactive]\n")
+    o = sc.parse_options(text)
+    assert o["mode"]["default"] == "24bit Color[Fast]"
+    assert sc.map_modes(o["mode"]["values"]) == {"Color": "24bit Color[Fast]", "Lineart": "Black & White", "Gray": "True Gray"}
+    assert "brightness" not in o and o["resolution"]["default"] == "200"

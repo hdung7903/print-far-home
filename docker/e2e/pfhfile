@@ -1,0 +1,16 @@
+#!/bin/sh
+# CUPS backend: argv = job-id user title copies options [file]
+if [ $# -eq 0 ]; then
+  echo 'direct pfhfile "Unknown" "E2E file printer"'
+  exit 0
+fi
+DIR=/var/spool/pfh-out
+JOB=$1; USER=$2; TITLE=$3; COPIES=$4; OPTS=$5
+N=$(printf '%06d' "$JOB")
+if [ -n "$6" ]; then cat "$6" > "$DIR/$N.prn"; else cat > "$DIR/$N.prn"; fi
+python3 - "$DIR/$N.json" "$JOB" "$USER" "$TITLE" "$COPIES" "$OPTS" <<'PY'
+import json, sys
+p, job, user, title, copies, opts = sys.argv[1:7]
+json.dump({"job": job, "user": user, "title": title, "copies": copies, "options": opts}, open(p, "w"))
+PY
+exit 0

@@ -63,7 +63,7 @@ def parse_devices(output: str) -> List[Tuple[str, str]]:
     return out
 
 
-_OPT = re.compile(r"^\s+--(?P<name>[A-Za-z0-9-]+)(?:\s+(?P<vals>.*?))?\s+\[(?P<default>[^\]]*)\]\s*$")
+_OPT = re.compile(r"^\s+--(?P<name>[A-Za-z0-9-]+)(?:\s+(?P<vals>.*?))?\s+\[(?P<default>.*)\]\s*$")
 
 
 def parse_options(output: str) -> Dict[str, Dict[str, Any]]:

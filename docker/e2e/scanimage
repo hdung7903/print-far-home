@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Fake `scanimage` emulating a Brother MFC-L2710DW (brother4 backend) so the agent's scanner code runs for real."""
+import os, struct, sys, zlib
+
+DEV = "brother4:bus1;dev1"
+OPTIONS = """All options specific to device `brother4:bus1;dev1':
+  Scan Mode:
+    --mode 24bit Color[Fast]|Black & White|True Gray|Gray[Error Diffusion] [24bit Color[Fast]]
+        Select the scan mode
+    --resolution 100|150|200|300|400|600|1200|2400|4800|9600|19200dpi [200]
+        Sets the resolution of the scanned image.
+    --source FlatBed|Automatic Document Feeder(left aligned)|Automatic Document Feeder(centrally aligned) [Automatic Document Feeder(left aligned)]
+        Selects the scan source (such as a document-feeder).
+    --brightness -50..50% (in steps of 1) [inactive]
+        Controls the brightness of the acquired image.
+  Geometry:
+    -l 0..215.9mm (in steps of 0.0999908) [0]
+        Top-left x position of scan area.
+"""
+
+
+def png(w, h, gray, seed):
+    ch = 1 if gray else 3
+    row_tpl = bytearray(w * ch)
+    rows = []
+    for y in range(h):
+        if y % 50 == 0:
+            for x in range(w):
+                v = (x * 255 // max(w - 1, 1)) ^ (seed * 40 & 255)
+                for c in range(ch):
+                    row_tpl[x * ch + c] = (v + c * 60) & 255
+        band = 0 if (y // 60) % 2 else 255  # black/white stripes: obviously not blank
+        rows.append(b"\x00" + (bytes(row_tpl) if y % 7 else bytes([band]) * (w * ch)))
+    raw = b"".join(rows)
+
+    def chunk(t, d):
+        c = struct.pack(">I", len(d)) + t + d
+        return c + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0 if gray else 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 1)) + chunk(b"IEND", b""))
+
+
+def main(argv):
+    if "-L" in argv or "--list-devices" in argv:
+        print("device `%s' is a Brother MFC-L2710DW USB scanner" % DEV)
+        return 0
+    dev = None
+    if "-d" in argv:
+        dev = argv[argv.index("-d") + 1]
+    if dev != DEV:
+        sys.stderr.write("scanimage: open of device %s failed: Invalid argument\n" % dev)
+        return 1
+    if "-A" in argv or "--all-options" in argv:
+        sys.stdout.write(OPTIONS)
+        return 0
+    def val(name, default):
+        return argv[argv.index(name) + 1] if name in argv else default
+    res = int(val("--resolution", "200"))
+    mode = val("--mode", "24bit Color[Fast]")
+    source = val("--source", "FlatBed")
+    gray = mode != "24bit Color[Fast]"
+    w, h = int(8.27 * res), int(11.69 * res)
+    batch = next((a.split("=", 1)[1] for a in argv if a.startswith("--batch=")), None)
+    if batch:
+        count = int(next((a.split("=", 1)[1] for a in argv if a.startswith("--batch-count=")), "50"))
+        for i in range(1, min(count, 2) + 1):  # the ADF holds two sheets
+            with open(batch % i, "wb") as f:
+                f.write(png(w, h, gray, i))
+        sys.stderr.write("scanimage: sane_start: Document feeder out of documents\n")
+        return 7
+    sys.stdout.buffer.write(png(w, h, gray, 0))
+    sys.stdout.buffer.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
