@@ -187,3 +187,14 @@ def test_same_version_after_ok_update_backs_off_and_pushes_are_audited():
     assert "vẫn chạy bản 1.0.0" in row["last_update_error"]
     asyncio.run(au.on_hello(AG, W(), "1.0.0"))
     assert len(sent) == 1  # still backed off (BACKOFF window)
+
+
+def test_agent_dist_cache_headers():
+    # mutable install files must never be served stale by a CDN; versioned wheels are immutable
+    from .test_flow import public_app
+    c = TestClient(public_app)
+    r = c.get("/agent/pfh_agent.tar.gz")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    r = c.get("/agent/pfh_agent-2.0.0-py3-none-any.whl")
+    assert r.status_code == 200 and "immutable" in r.headers["cache-control"]
+    assert c.get("/agent/pfh_agent-9.9.9-py3-none-any.whl").headers["cache-control"] == "no-store"  # 404
