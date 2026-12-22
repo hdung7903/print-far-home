@@ -44,6 +44,8 @@ async def register_options(request: Request):
     p = _print_user(request)
     try:
         out = await asyncio.to_thread(passkeys.registration_options, p, request.cookies.get(auth.cookie_name("print")) or "")
+    except passkeys.Busy as e:
+        raise HTTPException(429, str(e))
     except passkeys.PasskeyError as e:
         raise HTTPException(409, str(e))
     return JSONResponse(out, headers=NO_STORE)
@@ -63,8 +65,13 @@ async def register_verify(body: CredBody, request: Request):
 
 @router.post("/api/passkeys/login/options")
 async def login_options(request: Request):
-    _gate(request)
-    return JSONResponse(await asyncio.to_thread(passkeys.login_options), headers=NO_STORE)
+    ip = _gate(request)
+    if not passkeys.options_allowed(ip):
+        raise HTTPException(429, "Thử quá nhanh, hãy đợi một chút", headers=NO_STORE)
+    try:
+        return JSONResponse(await asyncio.to_thread(passkeys.login_options), headers=NO_STORE)
+    except passkeys.Busy as e:
+        raise HTTPException(429, str(e), headers=NO_STORE)
 
 
 @router.post("/api/passkeys/login/verify")
@@ -73,7 +80,8 @@ async def login_verify(body: CredBody, request: Request, response: Response):
     try:
         row = await asyncio.to_thread(passkeys.login_verify, body.credential)
     except passkeys.PasskeyError as e:
-        auth.record_failure(ip, "user")
+        if not isinstance(e, passkeys.UnknownCredential):
+            auth.record_failure(ip, "user")
         audit.log(f"ip:{ip}", "passkey_login_fail")
         await auth.fail_delay(auth.extra_delay(ip, "user"))
         raise HTTPException(401, str(e), headers=NO_STORE)

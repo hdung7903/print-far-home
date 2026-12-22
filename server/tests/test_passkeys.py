@@ -31,12 +31,14 @@ class Authenticator:
         self.key = ec.generate_private_key(ec.SECP256R1())
         self.cid = os.urandom(32)
         self.count = 0
+        self.handle = b64(b"x")
         self.flags = 0x01 | (0x04 if uv else 0)  # UP | UV
 
     def _client(self, typ, challenge, origin=ORIGIN):
         return json.dumps({"type": typ, "challenge": challenge, "origin": origin, "crossOrigin": False}).encode()
 
     def create(self, options, origin=ORIGIN):
+        self.handle = options["user"]["id"]
         nums = self.key.public_key().public_numbers()
         cose = cbor2.dumps({1: 2, 3: -7, -1: 1, -2: nums.x.to_bytes(32, "big"), -3: nums.y.to_bytes(32, "big")})
         auth = (hashlib.sha256(RP.encode()).digest() + bytes([self.flags | 0x40]) + struct.pack(">I", self.count)
@@ -53,7 +55,7 @@ class Authenticator:
         sig = self.key.sign(auth + hashlib.sha256(cd).digest(), ec.ECDSA(hashes.SHA256()))
         return {"id": b64(self.cid), "rawId": b64(self.cid), "type": "public-key",
                 "response": {"clientDataJSON": b64(cd), "authenticatorData": b64(auth), "signature": b64(sig),
-                             "userHandle": b64(b"x")}, "clientExtensionResults": {}}
+                             "userHandle": self.handle}, "clientExtensionResults": {}}
 
 
 @pytest.fixture(autouse=True)
@@ -62,6 +64,8 @@ def clean(monkeypatch):
     monkeypatch.setattr(config, "COOKIE_SECURE", False)
     monkeypatch.setattr(config, "ADMIN_NETWORKS", "tailscale")
     auth.reset_limiter()
+    from app import passkeys
+    passkeys._opts_hits.clear()
     monkeypatch.setattr(auth, "MAX_HOLD", 0.0)
     if db._conn is None:
         db.init()
@@ -311,13 +315,103 @@ def test_print_channel_hides_admin_passkey_endpoints_and_csrf():
 def test_login_failures_rate_limited_and_audited(monkeypatch):
     from app import auth, audit, config
     monkeypatch.setattr(config, "LOGIN_MAX_FAILURES", 3)
-    a = Authenticator()
-    for _ in range(3):
-        assert passkey_login(a)[1].status_code == 401
-    p = pub()
-    assert p.post("/api/passkeys/login/options").status_code == 429
+    a, _ = register(guest())
+    a.count = 5
+    for _ in range(3):  # known credential, bad signature origin: counts as a failure
+        c = pub()
+        o = c.post("/api/passkeys/login/options").json()
+        assert c.post("/api/passkeys/login/verify", json={"credential": a.get(o, origin="https://evil.example")}).status_code == 401
+    assert pub().post("/api/passkeys/login/options").status_code == 429
     assert any(x["action"] == "passkey_login_fail" for x in audit.listing(20))
     auth.reset_limiter()
-    a2, _ = register(guest())
-    assert passkey_login(a2)[1].status_code == 200
+    assert passkey_login(a)[1].status_code == 200
     assert any(x["action"] == "passkey_login" for x in audit.listing(20))
+
+
+def test_unknown_credential_does_not_count_towards_lock(monkeypatch):
+    from app import auth, config
+    monkeypatch.setattr(config, "LOGIN_MAX_FAILURES", 3)
+    a, _ = register(guest())
+    for _ in range(5):
+        r = passkey_login(Authenticator())[1]
+        assert r.status_code == 401 and r.json()["detail"] == "Không đăng nhập được bằng passkey"
+    assert not auth.login_locked("8.8.4.4", "user")
+    assert pub().post("/api/login", json={"password": SHARE_PW}).status_code == 200
+    # a share password change makes every guest passkey unknown: still no lock for devices behind one NAT
+    auth.set_share("another-share-pass")
+    for _ in range(5):
+        assert passkey_login(a)[1].status_code == 401
+    assert pub().post("/api/login", json={"password": "another-share-pass"}).status_code == 200
+
+
+def test_options_per_ip_cap_and_table_full_never_evicts(monkeypatch):
+    from app import db, passkeys
+    for _ in range(passkeys.OPTIONS_PER_MIN):
+        assert pub("9.9.9.9").post("/api/passkeys/login/options").status_code == 200
+    assert pub("9.9.9.9").post("/api/passkeys/login/options").status_code == 429
+    assert pub("9.9.9.10").post("/api/passkeys/login/options").status_code == 200  # other IPs unaffected
+    # full table of live challenges: refuse, keep the real ones
+    monkeypatch.setattr(passkeys, "MAX_CHALLENGES", 3)
+    db.x("DELETE FROM passkey_challenges")
+    for i in range(3):
+        assert pub(f"7.7.7.{i}").post("/api/passkeys/login/options").status_code == 200
+    before = {r["challenge"] for r in db.q("SELECT challenge FROM passkey_challenges")}
+    assert pub("7.7.7.9").post("/api/passkeys/login/options").status_code == 429
+    assert {r["challenge"] for r in db.q("SELECT challenge FROM passkey_challenges")} == before
+    db.x("UPDATE passkey_challenges SET expires=?", (time.time() - 1,))  # expired rows are reclaimed
+    assert pub("7.7.7.9").post("/api/passkeys/login/options").status_code == 200
+
+
+def test_user_handle_must_match_when_present():
+    a, _ = register(guest())
+    a.handle = b64(b"someone-else")
+    assert passkey_login(a)[1].status_code == 401
+    a.handle = None  # authenticators may omit it
+    assert passkey_login(a)[1].status_code == 200
+
+
+def test_origin_drops_default_ports(monkeypatch):
+    from app import config, passkeys
+    for url, origin in (("https://print.example.com:443", "https://print.example.com"),
+                        ("https://Print.Example.com/", "https://print.example.com"),
+                        ("https://print.example.com:8443", "https://print.example.com:8443"),
+                        ("http://localhost:80", "http://localhost"), ("http://localhost:8090", "http://localhost:8090")):
+        monkeypatch.setattr(config, "PUBLIC_URL", url)
+        assert passkeys._parts()[1] == origin
+    monkeypatch.setattr(config, "PUBLIC_URL", "https://print.example.com:443")
+    a, r = register(guest())
+    assert r.status_code == 200 and passkey_login(a)[1].status_code == 200
+
+
+def test_restore_revokes_passkeys_and_bumps_epoch():
+    from app import auth, backup, db, passkeys
+    auth.set_share(SHARE_PW)
+    data = backup.build(True)
+    auth.set_share("different-share-pass")  # backup carries the older password
+    g = pub()
+    assert g.post("/api/login", json={"password": "different-share-pass"}).status_code == 200
+    ga, _ = register(g)
+    pc, pid = person_client()
+    pa, _ = register(pc)
+    assert passkey_login(ga)[1].status_code == 200 and passkey_login(pa)[1].status_code == 200
+    db.x("INSERT INTO passkey_challenges(challenge,kind,expires) VALUES('x','login',?)", (time.time() + 99,))
+    ep = auth.share_epoch()
+    backup.restore(data)
+    assert auth.share_epoch() == ep + 1
+    assert db.q1("SELECT COUNT(*) AS n FROM passkeys")["n"] == 0
+    assert db.q1("SELECT COUNT(*) AS n FROM passkey_challenges")["n"] == 0
+    assert passkey_login(ga)[1].status_code == 401 and passkey_login(pa)[1].status_code == 401
+    # and an old-epoch guest passkey row can never be revived
+    assert not passkeys.identity_valid("share", ep)
+
+
+def test_missing_epoch_is_initialised_at_startup():
+    from app import auth, db
+    db.del_setting(auth.EPOCH_KEY)
+    auth.seed_share()
+    assert db.get_setting(auth.EPOCH_KEY) == "1"
+    c = guest()
+    a, _ = register(c)
+    assert passkey_login(a)[1].status_code == 200
+    auth.set_share("x" * 12)
+    assert passkey_login(a)[1].status_code == 401

@@ -198,6 +198,8 @@ def clear_share() -> None:
 
 
 def seed_share() -> None:
+    if db.get_setting(EPOCH_KEY) is None:  # installs from before passkeys: make the epoch explicit
+        db.set_setting(EPOCH_KEY, "1")
     if config.SHARE_PASSWORD and not share_enabled():
         if SHARE_MIN <= len(config.SHARE_PASSWORD) <= SHARE_MAX:
             set_share(config.SHARE_PASSWORD)

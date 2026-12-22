@@ -29,6 +29,34 @@ class PasskeyError(Exception):
     """Message is safe to show to the user."""
 
 
+class Busy(PasskeyError):
+    """Too many pending challenges or too many option requests: HTTP 429."""
+
+
+class UnknownCredential(PasskeyError):
+    """Credential not on file (or its identity is no longer valid). Same generic message as any failure, but it is not a
+    guess at a secret, so it must not count towards the shared per-IP login lock."""
+
+
+# per-IP cap on challenge-issuing calls (login/options is unauthenticated)
+OPTIONS_PER_MIN = 20
+_opts_hits: dict[str, list[float]] = {}
+
+
+def options_allowed(ip: str) -> bool:
+    now = time.monotonic()
+    if len(_opts_hits) > 10_000:
+        for k in [k for k, v in _opts_hits.items() if not v or now - v[-1] > 60]:
+            del _opts_hits[k]
+    hits = [t for t in _opts_hits.get(ip, []) if now - t < 60]
+    if len(hits) >= OPTIONS_PER_MIN:
+        _opts_hits[ip] = hits
+        return False
+    hits.append(now)
+    _opts_hits[ip] = hits
+    return True
+
+
 # ---- relying party
 def _parts():
     u = urlsplit(config.PUBLIC_URL or "")
@@ -41,7 +69,9 @@ def _parts():
     except ValueError:
         pass
     if u.scheme == "https" or (u.scheme == "http" and host == "localhost"):
-        return host, f"{u.scheme}://{u.netloc}".lower()
+        port = u.port  # raises on garbage; default ports are dropped so the origin matches what browsers send
+        keep = port is not None and port != (443 if u.scheme == "https" else 80)
+        return host, f"{u.scheme}://{host}{f':{port}' if keep else ''}"
     return None
 
 
@@ -97,8 +127,7 @@ def _store_challenge(ch: bytes, kind: str, bind: str = "", handle: str = "") -> 
     now = time.time()
     db.x("DELETE FROM passkey_challenges WHERE expires<?", (now,))
     if db.q1("SELECT COUNT(*) AS n FROM passkey_challenges")["n"] >= MAX_CHALLENGES:
-        db.x("DELETE FROM passkey_challenges WHERE challenge IN (SELECT challenge FROM passkey_challenges ORDER BY expires LIMIT ?)",
-             (MAX_CHALLENGES // 4,))
+        raise Busy("Máy chủ đang bận, thử lại sau ít phút")  # never evict live challenges
     db.x("INSERT INTO passkey_challenges(challenge,kind,bind,user_handle,expires) VALUES(?,?,?,?,?)",
          (bytes_to_base64url(ch), kind, bind, handle, now + CHALLENGE_TTL))
 
@@ -195,6 +224,9 @@ def login_verify(credential: dict):
         raise PasskeyError(GENERIC_FAIL)
     row = db.q1("SELECT * FROM passkeys WHERE credential_id=?", (cid,))
     if not row or not identity_valid(row["identity"], row["share_epoch"]):
+        raise UnknownCredential(GENERIC_FAIL)
+    handle = credential["response"].get("userHandle") if isinstance(credential.get("response"), dict) else None
+    if handle and handle != row["user_handle"]:
         raise PasskeyError(GENERIC_FAIL)
     try:
         v = verify_authentication_response(credential=credential, expected_challenge=base64url_to_bytes(ch), expected_rp_id=rid,
