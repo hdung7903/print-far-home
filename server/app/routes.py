@@ -1322,7 +1322,11 @@ def agent_dist(filename: str):
     p = config.AGENT_DIST / filename
     if not p.is_file():
         raise HTTPException(404, "Không tìm thấy")
-    return FileResponse(p)
+    # install.sh / install.ps1 / pfh_agent.tar.gz change with every release and the install command pins the
+    # tarball's SHA-256: a CDN (Cloudflare caches .gz/.ps1/.sh by extension) must never serve a stale copy.
+    # Wheels are named by version, so they are immutable.
+    cache = "public, max-age=31536000, immutable" if filename not in AGENT_FILES else "no-store"
+    return FileResponse(p, headers={"Cache-Control": cache})
 
 
 router.include_router(protected)
