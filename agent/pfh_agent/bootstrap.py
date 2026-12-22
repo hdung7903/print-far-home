@@ -299,10 +299,40 @@ def _rollback(m: dict, current: str) -> bool:
     return ok
 
 
+def _lock_supervisor():
+    """Take the single-supervisor lock (an OS lock on <state>/supervisor.lock, released automatically when the
+    process dies, never inherited by the worker). Returns the open file, None if another supervisor already holds
+    it, or False when locking is impossible (then run unguarded rather than not at all)."""
+    try:
+        ensure_private_dir(state_dir())
+        f = open(os.path.join(state_dir(), "supervisor.lock"), "a+b")
+    except OSError:
+        return False
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    except ImportError:
+        f.close()
+        return False
+    return f
+
+
 def _supervise(argv: list) -> int:
     """Windows: Task Scheduler is not a reliable restarter, so relaunch the real process ourselves. Relaunches on 75
     quickly and on any other failure after a delay (so a crash loop reaches startup_check's rollback); a child that
     keeps dying within 30 s gives up after 12 tries (the scheduled task's restart-on-failure takes over)."""
+    lock = _lock_supervisor()
+    if lock is None:  # a second scheduled-task trigger (startup + logon) or a manual start: never stack supervisors
+        sys.stderr.write("pfh-agent: another supervisor is already running, exiting\n")
+        return 0
     env = dict(os.environ, PFH_SUPERVISED="1")
     args = [sys.executable, "-m", "pfh_agent"] + list(argv)
     # agent.log is the child's rotating log (app.setup_logging); this file only catches what bypasses
@@ -330,6 +360,8 @@ def _supervise(argv: list) -> int:
         if rc == 0:
             return 0
         if rc == RESTART_EXIT_CODE:
+            # Self-update: this same supervisor starts the next worker (never a new supervisor under the old one),
+            # so after any number of updates there is one supervisor and one worker.
             quick_fails = 0
             time.sleep(2)
             continue

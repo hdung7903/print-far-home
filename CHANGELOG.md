@@ -1,5 +1,12 @@
 # Changelog
 
+## Chưa phát hành
+- **Agent 1.2.3, in Windows nhanh và dễ chẩn đoán hơn**:
+  - Job đang xếp sau lệnh in của người khác trong hàng đợi Windows hiện "Đang chờ N lệnh in khác trong hàng đợi Windows" (chỉ đếm số lệnh, không ghi tên tài liệu của người khác); khi tới lượt thì về "Đang in". Việc vào/ra trạng thái chờ gửi lên hub ngay, số N thay đổi mới bị giãn 10 giây.
+  - Mỗi job ghi một dòng nhật ký `Job <tên> timing: sumatra_start→exit …, spool_seen …, left_queue …, total …` để xem trong "Nhật ký" trên web đoạn nào chậm. Chu kỳ kiểm tra job giảm 3 giây xuống 1 giây, kiểm tra ngay lần đầu và báo "Đã in xong" ngay khi job rời hàng đợi.
+  - Không còn chồng tiến trình giám sát: chỉ một supervisor chạy tại một thời điểm (khóa `supervisor.lock`), sau mỗi lần tự cập nhật supervisor đó chạy lại đúng một worker. Nhật ký ghi thêm dòng `Process: pid=… ppid=…`. Lưu ý: trên Windows `pythonw.exe` trong venv là bộ chạy trung gian sinh thêm một tiến trình con, nên 4 tiến trình lồng nhau (task, launcher, supervisor, launcher, worker) có thể là bình thường.
+  - Kiểm tra `SumatraPDF.exe` trước khi in (tên sản phẩm phải chứa SumatraPDF, không phải bộ cài đặt, dung lượng hợp lý; kết quả nhớ theo đường dẫn và thời gian sửa file). File hỏng báo lỗi rõ cách cài lại bản portable từ sumatrapdfreader.org hoặc chạy lại `install.ps1`; `install.ps1` bỏ qua file hỏng và tải bản portable 3.6.1 có SHA-256 cố định.
+
 ## v2.5.3
 - **Xem nhật ký agent từ web** (agent 1.2.2): nút "Nhật ký" ở mỗi máy tính trong trang Thiết bị, và liên kết "Xem nhật ký" khi in thử lỗi. Hiện 300/1000 dòng cuối của `agent.log` (kèm `agent-console.log` nếu có), tô màu WARNING/ERROR, có Làm mới và Sao chép. Token và mã ghép nối được che; hub không lưu nhật ký. Xem `docs/CONTRACT-v9.md`.
 

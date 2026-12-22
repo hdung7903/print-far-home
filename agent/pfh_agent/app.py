@@ -167,6 +167,11 @@ def main(argv=None) -> int:
     if getattr(cfg, "token", None):
         redact.secrets.append(cfg.token)
     log.info("Print Far Home agent %s, server=%s", __version__, cfg.server)
+    # Process layout, so a "nested pythonw" report can be read from the log: on Windows a venv's pythonw.exe is a
+    # launcher that starts the base interpreter as its child, so scheduled task -> venv launcher -> supervisor ->
+    # venv launcher -> worker is four processes for one supervisor and one worker.
+    log.info("Process: pid=%s ppid=%s supervised=%s exe=%s base_exe=%s", os.getpid(), os.getppid(),
+             bool(os.environ.get("PFH_SUPERVISED")), sys.executable, getattr(sys, "_base_executable", ""))
     _start_health_timer()
     from .client import Agent
     agent = Agent(cfg, make_backend(cfg))

@@ -24,7 +24,8 @@ log = logging.getLogger("pfh_agent.client")
 
 PRINTER_POLL = 5.0
 PRINTER_RESEND = 60.0
-JOB_POLL = 3.0
+JOB_POLL = 1.0   # spooler enumeration is cheap; a finished job is reported within about a second
+WAIT_PREFIX = "Đang chờ "  # Windows backend: other people's jobs ahead of ours in the spool queue
 MSG_REFRESH_MIN = 10.0
 STATUS_POLL = 60.0
 STATUS_RESEND = 600.0
@@ -566,13 +567,15 @@ class Agent:
             deadline = time.time() + JOB_TIMEOUT
             last_m, last_sent = "", 0.0
             while True:
-                await asyncio.sleep(JOB_POLL)
                 state = await asyncio.to_thread(self.backend.job_state, run.handle)
                 if state == "printing":
                     self._persist(run)
                     m = await asyncio.to_thread(self.backend.job_message, run.handle) or ""
-                    if m != last_m and not run.canceled and (not m or time.time() - last_sent >= MSG_REFRESH_MIN):
-                        # e.g. spooler job stuck on an error; at most one refresh per 10 s, clearing is immediate
+                    # Immediate: clearing a message, and entering / leaving the "waiting behind other jobs" state.
+                    # Throttled to one refresh per MSG_REFRESH_MIN: any other change (an error text, or the
+                    # waiting count N going down).
+                    urgent = not m or m.startswith(WAIT_PREFIX) != last_m.startswith(WAIT_PREFIX)
+                    if m != last_m and not run.canceled and (urgent or time.time() - last_sent >= MSG_REFRESH_MIN):
                         await self._status(run, "printing", m or "Đang in")
                         last_m, last_sent = m, time.time()
                 if run.canceled:
@@ -596,6 +599,7 @@ class Agent:
                         log.warning("cancel sau timeout lỗi: %s", e)
                     await self._status(run, "failed", "Quá thời gian chờ in")
                     return
+                await asyncio.sleep(JOB_POLL)
         except asyncio.CancelledError:
             raise
         except Exception as e:

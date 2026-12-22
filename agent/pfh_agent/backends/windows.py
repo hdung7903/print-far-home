@@ -19,11 +19,19 @@ try:  # guarded so the module imports on Linux/macOS (tests)
     import win32print  # type: ignore
 except Exception:  # pragma: no cover
     win32print = None
+try:
+    import win32api  # type: ignore
+except Exception:  # pragma: no cover
+    win32api = None
 
 log = logging.getLogger("pfh_agent.windows")
 
 SUMATRA_MISSING = ("Chưa cài SumatraPDF — chạy lại install.ps1 hoặc cài: "
                    "winget install SumatraPDF.SumatraPDF")
+SUMATRA_BAD = ("SumatraPDF.exe không dùng được: %s (%s) — hãy cài lại bản portable chính thức từ "
+               "sumatrapdfreader.org (SumatraPDF-3.6.1-64.zip) hoặc chạy lại install.ps1")
+SUMATRA_MIN_SIZE = 1024 * 1024      # the real exe is ~8 MB; a stub / truncated download is far smaller
+WAIT_MSG = "Đang chờ %d lệnh in khác trong hàng đợi Windows"
 TRACK_TIMEOUT = 120.0
 # After SumatraPDF exits 0 with no spool job of ours ever seen: sample fast for FAST_WINDOW seconds (a
 # tiny job can enter and leave the spooler between the client's 3 s polls), then keep polling until
@@ -140,6 +148,15 @@ class WinJob:
         self.tagged_ids: set = set()            # spool ids whose document name carries our tag
         self.last_status: Dict[int, int] = {}   # spool id -> last Status seen while it was queued
         self.seen_spool = False             # a spool job of ours was observed at least once
+        self.ahead = 0                      # jobs of other people queued ahead of ours (count only, never names)
+        # phase timestamps for the per-job timing log line
+        self.t_exit: Optional[float] = None       # Sumatra process seen exited
+        self.t_seen: Optional[float] = None       # first sighting of our spool job
+        self.t_left: Optional[float] = None       # our spool job gone from the queue
+        self.t_wait_since: Optional[float] = None  # start of the current "others ahead" stretch
+        self.wait_total = 0.0                     # seconds spent with others ahead of us
+        self.max_ahead = 0
+        self.timing_logged = False
 
 
 class WindowsBackend(Backend):
@@ -147,6 +164,8 @@ class WindowsBackend(Backend):
         self.only_brother = only_brother
         self.sumatra_cfg = sumatra
         self._caps_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        self.sumatra_rejected: List[Tuple[str, str]] = []
+        self._sumatra_checked: Dict[str, Tuple[float, int, str]] = {}   # path -> (mtime, size, problem or "")
 
     # ---- capabilities
     def capabilities(self, printer: str, port: str = "") -> Dict[str, Any]:
@@ -213,7 +232,7 @@ class WindowsBackend(Backend):
         return printerstatus.status_from_win(info.get("Status", 0), info.get("Attributes", 0))
 
     # ---- sumatra
-    def find_sumatra(self) -> Optional[str]:
+    def _sumatra_candidates(self) -> List[str]:
         cands = []
         if self.sumatra_cfg:
             cands.append(self.sumatra_cfg)
@@ -226,9 +245,59 @@ class WindowsBackend(Backend):
         cands.append(os.path.join(os.path.dirname(sys.executable), "SumatraPDF.exe"))
         if os.environ.get("LOCALAPPDATA"):
             cands.append(os.path.join(os.environ["LOCALAPPDATA"], "SumatraPDF", "SumatraPDF.exe"))
-        for c in cands:
-            if c and os.path.isfile(c):
+        return [c for c in cands if c and os.path.isfile(c)]
+
+    @staticmethod
+    def _inspect_sumatra(path: str) -> str:
+        """'' if `path` looks like the real portable SumatraPDF.exe, else a short Vietnamese reason."""
+        try:
+            size = os.path.getsize(path)
+        except OSError as e:
+            return "không đọc được file (%s)" % e
+        if size < SUMATRA_MIN_SIZE:
+            return "file quá nhỏ (%d KB)" % (size // 1024)
+        if win32api is None:
+            return ""  # no way to read the version resource here (not Windows / no pywin32): size check only
+        try:
+            lang, cp = win32api.GetFileVersionInfo(path, "\\VarFileInfo\\Translation")[0]
+        except Exception as e:
+            return "không đọc được thông tin phiên bản (%s)" % (str(e)[:80] or type(e).__name__)
+        def field(name: str) -> str:
+            try:
+                return str(win32api.GetFileVersionInfo(path, "\\StringFileInfo\\%04x%04x\\%s" % (lang, cp, name)) or "")
+            except Exception:
+                return ""
+        product, desc = field("ProductName"), field("FileDescription")
+        if "sumatrapdf" not in (product + " " + desc).lower():
+            return "không phải SumatraPDF (%s)" % ((product or desc or "không có tên sản phẩm")[:60])
+        if "install" in desc.lower():
+            return "đây là bộ cài đặt, không phải bản chạy (%s)" % desc[:60]
+        return ""
+
+    def check_sumatra(self, path: str) -> str:
+        """Validation result for `path`, cached per path + mtime + size ('' = fine)."""
+        try:
+            st = os.stat(path)
+            key = (st.st_mtime, st.st_size)
+        except OSError:
+            key = (0.0, -1)
+        hit = self._sumatra_checked.get(path)
+        if hit and (hit[0], hit[1]) == key:
+            return hit[2]
+        problem = self._inspect_sumatra(path)
+        self._sumatra_checked[path] = (key[0], key[1], problem)
+        if problem:
+            log.error("SumatraPDF %s không hợp lệ: %s", path, problem)
+        return problem
+
+    def find_sumatra(self) -> Optional[str]:
+        """First candidate that exists and passes the sanity check; remembers the rejected ones."""
+        self.sumatra_rejected = []
+        for c in self._sumatra_candidates():
+            why = self.check_sumatra(c)
+            if not why:
                 return c
+            self.sumatra_rejected.append((c, why))
         return None
 
     def _enum_jobs(self, printer: str) -> List[Dict[str, Any]]:
@@ -251,6 +320,9 @@ class WindowsBackend(Backend):
                   preprocessed: Optional[List[str]] = None) -> WinJob:
         exe = self.find_sumatra()
         if not exe:
+            if self.sumatra_rejected:
+                path, why = self.sumatra_rejected[0]
+                raise BackendError(SUMATRA_BAD % (why, path))
             raise BackendError(SUMATRA_MISSING)
         tray_ids = [t["id"] for t in (self._caps_cache.get(printer_id, (0, {}))[1].get("trays") or [])]
         # Deterministic spool document name: Sumatra names the spool job after the file, so the
@@ -337,6 +409,7 @@ class WindowsBackend(Backend):
 
     def _finish(self, job: WinJob, state: str, msg: str = "") -> str:
         job.state, job.message = state, msg
+        self._log_timing(job, state)
         if job.errfile is not None:
             try:
                 job.errfile.close()
@@ -354,6 +427,25 @@ class WindowsBackend(Backend):
         return state
 
     @staticmethod
+    def _log_timing(job: WinJob, state: str) -> None:
+        """One INFO line per job so the slow phase (Sumatra / spooler wait / printing) can be read in the web log viewer."""
+        if job.timing_logged:
+            return
+        job.timing_logged = True
+        now = time.time()
+        if job.t_wait_since is not None:
+            job.wait_total += now - job.t_wait_since
+            job.t_wait_since = None
+
+        def rel(t: Optional[float]) -> str:
+            return "+%.1fs" % (t - job.started) if t is not None else "n/a"
+        exit_s = "%.1fs" % (job.t_exit - job.started) if job.t_exit is not None else "n/a"
+        extra = (", behind_others %.1fs (max %d)" % (job.wait_total, job.max_ahead)) if job.max_ahead else ""
+        log.info("Job %s timing: sumatra_start→exit %s, spool_seen %s, left_queue %s, total %.1fs%s, result=%s%s",
+                 job.title, exit_s, rel(job.t_seen), rel(job.t_left), now - job.started, extra, state,
+                 " (resumed)" if job.resumed else "")
+
+    @staticmethod
     def job_problem(status: int) -> str:
         """Vietnamese description of a spooler job status with error bits, '' if none."""
         bad = [txt for bit, txt in JOB_ERRORS if status & bit]
@@ -366,6 +458,9 @@ class WindowsBackend(Backend):
         otherwise turn a swallowed job into a fake success, or get deleted by cancel()). Resumed jobs
         (after an agent restart) only trust the ids recorded before."""
         jobs = self._enum_jobs(job.printer)
+        now = time.time()
+        if job.proc is not None and job.t_exit is None and job.proc.poll() is not None:
+            job.t_exit = now
         if not job.resumed:
             running = job.proc is not None and job.proc.poll() is None
             for j in jobs:
@@ -389,7 +484,56 @@ class WindowsBackend(Backend):
         for jid in job.spool_ids & set(cur):
             job.seen_spool = True
             job.last_status[jid] = int(cur[jid].get("Status") or 0)
-        return [j for j in jobs if j["JobId"] in job.spool_ids]
+        ours = [j for j in jobs if j["JobId"] in job.spool_ids]
+        if ours:
+            if job.t_seen is None:
+                job.t_seen = now
+            job.ahead = self.count_ahead(jobs, job.spool_ids)
+            job.max_ahead = max(job.max_ahead, job.ahead)
+        else:
+            job.ahead = 0
+            if job.seen_spool and job.t_left is None:
+                job.t_left = now
+        if job.ahead > 0 and job.t_wait_since is None:
+            job.t_wait_since = now
+        elif job.ahead == 0 and job.t_wait_since is not None:
+            job.wait_total += now - job.t_wait_since
+            job.t_wait_since = None
+        return ours
+
+    @staticmethod
+    def count_ahead(jobs: List[Dict[str, Any]], ours: set) -> int:
+        """How many jobs that are not ours are queued before the first of ours (EnumJobs Position, else
+        Submitted time). Only a count: other users' document names are never read here. Jobs that are already
+        printed / deleting / deleted / complete do not hold the queue."""
+        mine = [j for j in jobs if j["JobId"] in ours]
+        if not mine:
+            return 0
+        done = 0x80 | 0x4 | 0x100 | 0x1000
+
+        def pos(j) -> int:
+            try:
+                return int(j.get("Position") or 0)
+            except (TypeError, ValueError):
+                return 0
+        my_pos = min((pos(j) for j in mine if pos(j) > 0), default=0)
+        subs = [j.get("Submitted") for j in mine if j.get("Submitted") is not None]
+        n = 0
+        for j in jobs:
+            if j["JobId"] in ours or int(j.get("Status") or 0) & done:
+                continue
+            if my_pos > 0 and pos(j) > 0:
+                n += pos(j) < my_pos
+                continue
+            try:  # no usable Position: fall back to the submit time
+                n += bool(subs) and j.get("Submitted") is not None and j["Submitted"] < min(subs)
+            except TypeError:
+                pass
+        return n
+
+    @staticmethod
+    def queue_message(job: "WinJob") -> str:
+        return WAIT_MSG % job.ahead if job.ahead > 0 else ""
 
     def job_state(self, job: WinJob) -> str:
         """printing | completed | failed.
@@ -414,6 +558,7 @@ class WindowsBackend(Backend):
                 if time.time() >= end or job.proc.poll() is not None:
                     break
                 time.sleep(FAST_STEP)
+            job.message = self.queue_message(job)
             return "printing"
         if rc != 0:
             err = ""
@@ -435,7 +580,7 @@ class WindowsBackend(Backend):
         if ours:
             # Still in the spooler: keep "printing" (no premature "completed"). The client's
             # job timeout cancels the job (SetJob delete) if it never drains.
-            job.message = ""
+            job.message = self.queue_message(job)
             for j in ours:
                 job.message = self.job_problem(int(j.get("Status") or 0)) or job.message
             if time.time() - job.exited_at > TRACK_TIMEOUT and not job.warned:

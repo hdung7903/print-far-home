@@ -65,18 +65,38 @@ function Find-Python {
     return $null
 }
 
+# SumatraPDF.exe must be the real portable build: VersionInfo names SumatraPDF, is not the installer, and is not a stub.
+# A bad copy (an installer renamed, a truncated file) exits 0 on -print-to and prints nothing.
+function Test-SumatraExe($exe) {
+    try {
+        $f = Get-Item -LiteralPath $exe -ErrorAction Stop
+        if ($f.Length -lt 1MB) { return $false }
+        $vi = $f.VersionInfo
+        $name = "$($vi.ProductName) $($vi.FileDescription)"
+        if ($name -notmatch "SumatraPDF") { return $false }
+        if ("$($vi.FileDescription)" -match "install") { return $false }
+        return $true
+    } catch { return $false }
+}
+
 function Find-Sumatra {
-    if ($env:PFH_SUMATRA -and (Test-Path $env:PFH_SUMATRA -PathType Leaf) -and ([IO.Path]::GetFileName($env:PFH_SUMATRA) -like "SumatraPDF*.exe")) { return $env:PFH_SUMATRA }
+    if ($env:PFH_SUMATRA -and (Test-Path $env:PFH_SUMATRA -PathType Leaf) -and ([IO.Path]::GetFileName($env:PFH_SUMATRA) -like "SumatraPDF*.exe")) {
+        if (Test-SumatraExe $env:PFH_SUMATRA) { return $env:PFH_SUMATRA }
+        Write-Warning "PFH_SUMATRA ($env:PFH_SUMATRA) khong phai SumatraPDF portable hop le - bo qua"
+    }
     $c = @("$env:ProgramFiles\SumatraPDF\SumatraPDF.exe", "${env:ProgramFiles(x86)}\SumatraPDF\SumatraPDF.exe",
            "$env:LOCALAPPDATA\SumatraPDF\SumatraPDF.exe", "$env:LOCALAPPDATA\Microsoft\WinGet\Links\SumatraPDF.exe")
-    $hit = $c | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    $hit = $c | Where-Object { $_ -and (Test-Path $_) -and (Test-SumatraExe $_) } | Select-Object -First 1
     if ($hit) { return $hit }
+    foreach ($bad in ($c | Where-Object { $_ -and (Test-Path $_) -and -not (Test-SumatraExe $_) })) {
+        Write-Warning "Bo qua $bad (khong phai SumatraPDF portable hop le: bo cai dat hoac file hong)"
+    }
     # PATH last: well-known install folders win over anything a user-writable PATH entry provides.
     $pathExe = Get-Command SumatraPDF.exe -ErrorAction SilentlyContinue
-    if ($pathExe) { return $pathExe.Source }
+    if ($pathExe -and (Test-SumatraExe $pathExe.Source)) { return $pathExe.Source }
     $pk = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages"
     if (Test-Path $pk) {
-        $f = Get-ChildItem -Path $pk -Filter "SumatraPDF*.exe" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1
+        $f = Get-ChildItem -Path $pk -Filter "SumatraPDF*.exe" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Where-Object { Test-SumatraExe $_.FullName } | Select-Object -First 1
         if ($f) { return $f.FullName }
     }
     return $null
@@ -139,6 +159,12 @@ if (-not $sumatra) {
     Write-Host "==> Cai SumatraPDF"
     Install-Winget "SumatraPDF.SumatraPDF"
     $sumatra = Find-Sumatra
+    if (-not $sumatra) {
+        # winget missing/failed, or only a bad copy (installer / broken exe) was found: take the SHA-pinned portable build
+        Write-Host "==> Tai SumatraPDF portable $sumatraVersion (SHA-256 co dinh)"
+        Install-SumatraPortable
+        $sumatra = Find-Sumatra
+    }
     if (-not $sumatra) { throw "Van khong tim thay SumatraPDF. Chep SumatraPDF.exe vao %LOCALAPPDATA%\SumatraPDF\ hoac dat `$env:PFH_SUMATRA='F:\path\SumatraPDF.exe'` roi chay lai." }
 }
 

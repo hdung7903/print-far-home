@@ -1,0 +1,87 @@
+"""Windows supervisor: after any number of self-update restarts (exit 75) there is one supervisor and one worker."""
+import os
+import sys
+
+from pfh_agent import app, bootstrap
+
+
+def simulate(monkeypatch, worker_codes):
+    """Run bootstrap.main as the scheduled task would on Windows. Every subprocess.call 'spawns' a process that
+    runs bootstrap.main again with the env the supervisor gave it (like the real child), recording the process tree."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("PFH_SUPERVISED", raising=False)
+    monkeypatch.setattr(bootstrap.time, "sleep", lambda s: None)
+    rec = {"supervisors": 0, "sup_depth": 0, "max_sup_depth": 0, "workers": 0, "live_workers": 0,
+           "max_live_workers": 0, "envs": [], "argv": []}
+    codes = list(worker_codes)
+
+    real_supervise = bootstrap._supervise
+
+    def counting_supervise(argv):
+        rec["supervisors"] += 1
+        rec["sup_depth"] += 1
+        rec["max_sup_depth"] = max(rec["max_sup_depth"], rec["sup_depth"])
+        try:
+            return real_supervise(argv)
+        finally:
+            rec["sup_depth"] -= 1
+    monkeypatch.setattr(bootstrap, "_supervise", counting_supervise)
+
+    def worker_main(argv=None):
+        rec["workers"] += 1
+        rec["live_workers"] += 1
+        rec["max_live_workers"] = max(rec["max_live_workers"], rec["live_workers"])
+        try:
+            return codes.pop(0)
+        finally:
+            rec["live_workers"] -= 1
+    monkeypatch.setattr(app, "main", worker_main)
+
+    def fake_call(args, env=None, **kw):
+        rec["envs"].append(env.get("PFH_SUPERVISED"))
+        rec["argv"].append(list(args[1:]))
+        old = dict(os.environ)
+        os.environ.update(env)
+        try:
+            return bootstrap.main(args[3:])      # the child process: python -m pfh_agent <argv>
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+    monkeypatch.setattr(bootstrap.subprocess, "call", fake_call)
+    rc = bootstrap.main(["--config", "c.json"])
+    return rc, rec
+
+
+def test_two_consecutive_update_restarts_keep_one_supervisor_and_one_worker(monkeypatch):
+    rc, rec = simulate(monkeypatch, [75, 75, 0])   # worker updates itself twice, then exits normally
+    assert rc == 0
+    assert rec["supervisors"] == 1 and rec["max_sup_depth"] == 1
+    assert rec["workers"] == 3 and rec["max_live_workers"] == 1     # restarted in turn, never nested
+    assert rec["envs"] == ["1", "1", "1"]
+    assert all(a == ["-m", "pfh_agent", "--config", "c.json"] for a in rec["argv"])
+
+
+def test_crash_then_update_still_single_chain(monkeypatch):
+    rc, rec = simulate(monkeypatch, [1, 75, 0])
+    assert rc == 0 and rec["supervisors"] == 1 and rec["max_live_workers"] == 1 and rec["workers"] == 3
+
+
+def test_second_supervisor_does_not_stack(monkeypatch):
+    held = bootstrap._lock_supervisor()
+    assert held not in (None, False)
+    try:
+        rc, rec = simulate(monkeypatch, [0])
+    finally:
+        held.close()
+    assert rc == 0 and rec["workers"] == 0       # refused to start a second supervisor / worker pair
+    rc, rec = simulate(monkeypatch, [0])         # lock released again: starts normally
+    assert rec["workers"] == 1
+
+
+def test_worker_with_supervised_env_never_supervises(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("PFH_SUPERVISED", "1")
+    called = []
+    monkeypatch.setattr(bootstrap, "_supervise", lambda a: called.append(a) or 0)
+    monkeypatch.setattr(app, "main", lambda argv=None: 0)
+    assert bootstrap.main([]) == 0 and called == []
