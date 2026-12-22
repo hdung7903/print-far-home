@@ -71,6 +71,10 @@ Mặc định hub chỉ lắng nghe ở `127.0.0.1:8080`, để chạy sau một
 
 Nếu proxy chạy trong Docker (Traefik/Coolify/Caddy) hoặc trên máy khác, đặt `FORWARDED_ALLOW_IPS` thành đúng IP của proxy (vd `172.18.0.2`). Đừng đặt cả dải IP nội bộ nếu port được mở ra Internet, vì như vậy ai cũng giả mạo được địa chỉ IP của mình.
 
+> ⚠️ Cổng quản trị trong Docker: chỉ map dạng `127.0.0.1:8081:8001` (hoặc `<IP-Tailscale>:8081:8001`). **Không** viết
+> `"8081:8001"` (mở mọi interface): với userland-proxy mặc định của Docker, mọi kết nối từ mạng/Internet sẽ hiện ra như
+> đến từ gateway của container và được coi là kênh quản trị (vẫn cần `APP_PASSWORD`, nhưng không nên lộ).
+
 > Image nhỏ hơn nhiều nếu bỏ hỗ trợ file Office: `docker compose build --build-arg INSTALL_LIBREOFFICE=false`
 
 ### Máy Brother cắm thẳng vào VPS
@@ -149,6 +153,9 @@ Lưu ý:
   kênh quản trị (chỉ còn bước đăng nhập `APP_PASSWORD`). Hãy giới hạn bằng ACL của tailnet. Hub chỉ coi là quản trị khi địa chỉ đích
   đúng là IP Tailscale thật của máy này (không phải cả dải 100.64.0.0/10).
 - Ghép nối máy in mới chỉ nhận yêu cầu từ Internet/LAN khi chủ máy đã mở cửa sổ ghép nối (10 phút) và phải xác nhận máy (tên, HĐH, IP) trước khi duyệt.
+- Agent coi http tới địa chỉ `100.64.0.0/10` là tin cậy (dải Tailscale). Nếu máy cắm máy in nằm sau CGNAT của nhà mạng hoặc dùng
+  Cloudflare WARP (cũng dùng dải 100.64/10), hãy dùng tên `*.ts.net` hoặc HTTPS thay vì IP 100.x. Thẻ duyệt ghép nối sẽ ghi
+  "chưa xác minh là Tailscale" khi yêu cầu không đến qua địa chỉ Tailscale thật của máy chủ.
 - `tailscale serve` / `tailscale funnel` proxy từ 127.0.0.1 nên luôn là **kênh in** (funnel là Internet), không dùng để quản trị.
 - Biến môi trường: `ADMIN_PORT` (0 = tắt), `ADMIN_HOST`, `ADMIN_NETWORKS` (`tailscale`, danh sách CIDR, hoặc `none`),
   `TAILNET_BIND` (`auto`/`off`/danh sách IP), `SHARE_PASSWORD` (giá trị khởi tạo, tuỳ chọn). Chi tiết: `docs/CONTRACT-v3.md`.

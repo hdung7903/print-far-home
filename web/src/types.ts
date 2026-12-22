@@ -142,6 +142,6 @@ export type InstallTargets = Record<Via, InstallTarget>;
 
 export type PairingRequest = { pair_id: string; hostname: string; os: string; version: string; ip: string; created_at: number; expires_at: number };
 export type PairingState = { open_until: number | null; requests: PairingRequest[] };
-export type PairNetwork = "tailnet" | "loopback" | "lan" | "public";
+export type PairNetwork = "tailnet" | "cgnat" | "loopback" | "lan" | "public";
 export type PairLookup = PairingRequest & { network: PairNetwork; existing_agent: { id: string; name: string } | null };
 export type PairCommand = { via: Via; server_url: string; open_until?: number; install: { linux: string; windows: string }; repair: { linux: string; macos: string; windows: string } };

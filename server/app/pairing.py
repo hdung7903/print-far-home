@@ -91,7 +91,7 @@ def create(hostname: str, os_name: str, version: str, ip: str, now: float | None
         pid = uuid.uuid4().hex
         _reqs[pid] = {"pair_id": pid, "hostname": hostname, "os": os_name, "version": version, "ip": ip, "key": key,
                       "code": code, "secret_sha": _digest(secret), "status": "pending", "token": None,
-                      "agent_id": None, "created_at": now, "expires_at": now + TTL, "waiters": []}
+                      "agent_id": None, "via_admin": admin, "created_at": now, "expires_at": now + TTL, "waiters": []}
     return {"pair_id": pid, "poll_secret": secret, "code": f"{code[:4]}-{code[4:]}", "expires_in": int(TTL)}
 
 

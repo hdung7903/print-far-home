@@ -270,3 +270,15 @@ def test_repair_replaces_existing_agent():
         assert a.post("/api/agents/pair/lookup", json={"code": r3["code"]}).json()["existing_agent"] is None
     a.delete("/api/agents/" + first["id"])
     a.__exit__(None, None, None)
+
+
+def test_lookup_labels_unverified_cgnat():
+    a = admin()
+    # 100.x peer reaching a non-Tailscale local address -> print channel -> "cgnat", not "tailnet"
+    with tail(peer="100.70.0.9", local="10.0.0.2") as c:
+        r = new_req(c, host="cg")
+    assert a.post("/api/agents/pair/lookup", json={"code": r["code"]}).json()["network"] == "cgnat"
+    with tail() as t:  # real tailnet (local address is a known Tailscale IP) -> admin channel -> "tailnet"
+        r2 = new_req(t, host="ts")
+    assert a.post("/api/agents/pair/lookup", json={"code": r2["code"]}).json()["network"] == "tailnet"
+    a.__exit__(None, None, None)

@@ -228,7 +228,7 @@ function PendingList({ items, onApprove, onReject, busy }: {
 const hhmm = (ts: number) => new Date(ts * 1000).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
 
 const NETWORK_LABEL: Record<PairNetwork, string> = {
-  tailnet: "Tailscale (tailnet của bạn)", loopback: "Chính máy chủ này (localhost)", lan: "Mạng nội bộ (LAN)", public: "Internet công khai",
+  tailnet: "Tailscale (tailnet của bạn)", loopback: "Chính máy chủ này (localhost)", lan: "Mạng nội bộ (LAN)", cgnat: "Dải 100.64/10 (chưa xác minh là Tailscale)", public: "Internet công khai",
 };
 
 function fmtCode(v: string) {
@@ -263,7 +263,7 @@ function ApproveForm({ defaultName = "", onDone, onCancel }: { defaultName?: str
             <dt>Kết nối từ</dt><dd>{NETWORK_LABEL[found.network]}</dd>
           </dl>
         </div>
-        {found.network === "public" && (
+        {(found.network === "public" || found.network === "cgnat") && (
           <p role="alert" className="rounded-xl border-2 border-red-500 bg-red-50 p-3 text-sm font-semibold text-red-700 dark:bg-red-950 dark:text-red-200">
             Máy này kết nối từ Internet công khai — chỉ duyệt nếu bạn chắc chắn đây là máy của bạn.
           </p>
@@ -282,7 +282,7 @@ function ApproveForm({ defaultName = "", onDone, onCancel }: { defaultName?: str
         )}
         <div className="flex justify-end gap-2">
           <button type="button" className="btn-ghost" onClick={() => setFound(null)}>Quay lại</button>
-          <button type="button" className={found.network === "public" ? "btn-primary !bg-red-600" : "btn-primary"} disabled={approve.isPending}
+          <button type="button" className={(found.network === "public" || found.network === "cgnat") ? "btn-primary !bg-red-600" : "btn-primary"} disabled={approve.isPending}
             onClick={() => approve.mutate(found)}>
             {approve.isPending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />} Xác nhận ghép nối
           </button>

@@ -319,6 +319,8 @@ def lookup_pairing(body: LookupBody):
         raise HTTPException(404, _BAD_CODE)
     out = {k: r[k] for k in ("pair_id", "hostname", "os", "version", "ip", "created_at", "expires_at")}
     out["network"] = channel.network_label(r["ip"])
+    if out["network"] == "tailnet" and not r.get("via_admin"):
+        out["network"] = "cgnat"  # 100.64/10 but not received on this host's real Tailscale address
     ex = db.q1("SELECT id, name FROM agents WHERE lower(hostname)=lower(?) AND hostname!='' ORDER BY last_seen DESC LIMIT 1",
                (r["hostname"],))
     out["existing_agent"] = {"id": ex["id"], "name": ex["name"]} if ex else None
