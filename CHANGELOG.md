@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.5.2
 - **In ảnh HEIC/HEIF của iPhone**: hub đọc trực tiếp ảnh `.heic`/`.heif` (nhận dạng theo nội dung file, kể cả khi thiếu đuôi hoặc sai đuôi), tự xoay theo EXIF, dùng chung giới hạn kích thước/pixel như ảnh khác. Không cần bước "Chuyển đổi hình ảnh" trong phím tắt nữa.
 - **Phím tắt iPhone đơn giản hơn**: thay một phím tắt có nhiều nhánh "Nếu" bằng hai phím tắt nhỏ, mỗi cái 4 hành động ("In file" và "In link"). Viết lại `docs/ios-shortcut.md` và hướng dẫn ở trang Thêm vào iPhone cho khớp.
 
