@@ -149,10 +149,20 @@ def forced_admin_ok(scope) -> bool:
         return False
     if a.is_loopback:
         return True
-    if in_container():
+    if in_container() and not host_network():
         gw = _addr(container_gateway() or "")
-        return gw is not None and a == gw
+        # Only a Docker bridge gateway (default pools live in 172.16/12); never a LAN router.
+        return gw is not None and a == gw and gw in DOCKER_BRIDGE_NET
     return False
+
+
+DOCKER_BRIDGE_NET = ipaddress.ip_network("172.16.0.0/12")
+
+
+def host_network(sys_net: str = "/sys/class/net") -> bool:
+    """True when the container shares the host's network namespace (network_mode: host):
+    the host's own docker0 bridge is then visible."""
+    return os.path.exists(os.path.join(sys_net, "docker0"))
 
 
 def network_label(ip: str) -> str:
@@ -270,3 +280,6 @@ def admin_urls(info: dict) -> list[str]:
         if info["dns_name"]:
             urls.append(f"http://{info['dns_name']}:{config.PORT}")
     return urls
+
+
+_hn = host_network  # original, for tests

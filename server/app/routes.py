@@ -236,6 +236,7 @@ async def create_agent(body: AgentBody):
         raise HTTPException(400, "Tên máy không được để trống")
     u, tailnet = await asyncio.to_thread(install_base_url, body.via)
     allow = " PFH_ALLOW_HTTP=1" if not tailnet and u.startswith("http://") else ""  # tailnet http is auto-allowed by the agent
+    win_allow = "$env:PFH_ALLOW_HTTP='1'; " if allow else ""
     h = agent_tarball_sha256()
     token = secrets.token_urlsafe(32)
     agent_id = uuid.uuid4().hex[:12]
@@ -245,7 +246,7 @@ async def create_agent(body: AgentBody):
         "linux": f"curl -fsSL {u}/agent/install.sh | sudo{allow} PFH_SERVER={u} PFH_TOKEN={token} PFH_SHA256={h} sh",
         "docker": (f"docker run -d --name pfh-agent --restart unless-stopped -v /dev/bus/usb:/dev/bus/usb "
                    f"--device-cgroup-rule='c 189:* rmw' -e PFH_SERVER={u} -e PFH_TOKEN={token} pfh-agent"),
-        "windows": (f"$env:PFH_SERVER='{u}'; $env:PFH_TOKEN='{token}'; $env:PFH_SHA256='{h}'; "
+        "windows": (f"{win_allow}$env:PFH_SERVER='{u}'; $env:PFH_TOKEN='{token}'; $env:PFH_SHA256='{h}'; "
                     f"irm {u}/agent/install.ps1 | iex"),
     }
     return {"agent": agent_dict(db.agent_by_id(agent_id)), "token": token, "install": install,
@@ -333,6 +334,8 @@ async def approve_pairing(body: ApproveBody):
     if not r or r["pair_id"] != body.pair_id:
         raise HTTPException(404, _BAD_CODE)
     token = secrets.token_urlsafe(32)
+    if body.replace_agent_id == "local":
+        raise HTTPException(400, "Không thể thay thế máy chủ cục bộ")
     if body.replace_agent_id:
         old = db.agent_by_id(body.replace_agent_id)
         if not old:
@@ -367,11 +370,12 @@ def reject_pairing(pair_id: str):
 async def pair_command(via: str | None = None):
     u, tailnet = await asyncio.to_thread(install_base_url, via or None)
     allow = " PFH_ALLOW_HTTP=1" if not tailnet and u.startswith("http://") else ""  # tailnet http is auto-allowed by the agent
+    win_allow = "$env:PFH_ALLOW_HTTP='1'; " if allow else ""
     h = agent_tarball_sha256()
     open_until = pairing.open_window()
     return {"via": "tailscale" if tailnet else "public", "server_url": u, "open_until": open_until,
             "install": {"linux": f"curl -fsSL {u}/agent/install.sh | sudo{allow} PFH_SERVER={u} PFH_SHA256={h} sh",
-                        "windows": f"$env:PFH_SERVER='{u}'; $env:PFH_SHA256='{h}'; irm {u}/agent/install.ps1 | iex"},
+                        "windows": f"{win_allow}$env:PFH_SERVER='{u}'; $env:PFH_SHA256='{h}'; irm {u}/agent/install.ps1 | iex"},
             "repair": {"linux": "sudo pfh-agent pair",
                        "macos": "~/.pfh-agent/venv/bin/pfh-agent pair",
                        "windows": r'& "$env:LOCALAPPDATA\pfh-agent\Scripts\pfh-agent.exe" pair'}}

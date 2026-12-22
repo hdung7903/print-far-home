@@ -258,6 +258,8 @@ def test_repair_replaces_existing_agent():
         assert look["existing_agent"] == {"id": first["id"], "name": "PC-Re"}
         assert a.post("/api/agents/pair/approve", json={"pair_id": r2["pair_id"], "code": r2["code"],
                                                          "replace_agent_id": "nope"}).status_code == 404
+        assert a.post("/api/agents/pair/approve", json={"pair_id": r2["pair_id"], "code": r2["code"],
+                                                         "replace_agent_id": "local"}).status_code == 400
         ok = a.post("/api/agents/pair/approve", json={"pair_id": r2["pair_id"], "code": r2["code"],
                                                        "replace_agent_id": first["id"]})
         assert ok.status_code == 200 and ok.json()["agent"]["id"] == first["id"]
@@ -281,4 +283,20 @@ def test_lookup_labels_unverified_cgnat():
     with tail() as t:  # real tailnet (local address is a known Tailscale IP) -> admin channel -> "tailnet"
         r2 = new_req(t, host="ts")
     assert a.post("/api/agents/pair/lookup", json={"code": r2["code"]}).json()["network"] == "tailnet"
+    a.__exit__(None, None, None)
+
+
+def test_windows_commands_carry_allow_http_for_lan(monkeypatch):
+    from app import channel, config
+    monkeypatch.setattr(channel, "tailscale_ips", lambda refresh=False: [])
+    monkeypatch.setattr(config, "PUBLIC_URL", "http://192.168.1.2:8080")
+    monkeypatch.setattr(config, "ALLOW_HTTP_INSTALL", True)
+    a = admin()
+    c = a.get("/api/agents/pair-command?via=public").json()
+    assert c["install"]["windows"].startswith("$env:PFH_ALLOW_HTTP='1'; ") and "PFH_ALLOW_HTTP=1" in c["install"]["linux"]
+    r = a.post("/api/agents", json={"name": "w", "via": "public"}).json()
+    assert r["install"]["windows"].startswith("$env:PFH_ALLOW_HTTP='1'; ")
+    a.delete("/api/agents/" + r["agent"]["id"])
+    monkeypatch.setattr(config, "PUBLIC_URL", "https://print.example.com")
+    assert "PFH_ALLOW_HTTP" not in a.get("/api/agents/pair-command?via=public").json()["install"]["windows"]
     a.__exit__(None, None, None)

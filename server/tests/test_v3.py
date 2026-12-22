@@ -96,8 +96,16 @@ def test_forced_admin_listener_peers(monkeypatch, tmp_path):
     assert ok("127.0.0.1") and ok("::1") and ok("::ffff:127.0.0.1")
     assert not ok("172.17.0.1") and not ok("8.8.8.8") and not ok("100.100.2.2")  # native: loopback only
     monkeypatch.setenv("PFH_IN_CONTAINER", "1")
+    sysnet = tmp_path / "net"
+    (sysnet / "eth0").mkdir(parents=True)
+    monkeypatch.setattr(channel, "host_network", lambda: channel.__dict__["_hn"](str(sysnet)))
     assert ok("127.0.0.1") and ok("172.17.0.1")
     assert not ok("172.17.0.2") and not ok("8.8.8.8") and not ok("100.100.2.2")
+    (sysnet / "docker0").mkdir()  # network_mode: host -> never trust the gateway
+    assert ok("127.0.0.1") and not ok("172.17.0.1")
+    (sysnet / "docker0").rmdir()
+    route.write_text("Iface\tDestination\tGateway\tFlags\neth0\t00000000\t0101A8C0\t0003\n")  # 192.168.1.1 LAN router
+    assert channel.container_gateway() == "192.168.1.1" and not ok("192.168.1.1")
     monkeypatch.setattr(channel, "ROUTE_FILE", str(tmp_path / "missing"))
     assert not ok("172.17.0.1")
 

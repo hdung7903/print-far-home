@@ -243,7 +243,7 @@ function ApproveForm({ defaultName = "", onDone, onCancel }: { defaultName?: str
   const [replace, setReplace] = useState(true);
   const lookup = useMutation({
     mutationFn: () => api.lookupPairing(code),
-    onSuccess: (r) => { setFound(r); setReplace(!!r.existing_agent); },
+    onSuccess: (r) => { setFound(r); setReplace(!!r.existing_agent && (r.network === "tailnet" || r.network === "loopback" || r.network === "lan")); },
     onError: (e: Error) => toast.error(e.message),
   });
   const approve = useMutation({
@@ -351,8 +351,10 @@ function useChosenVia() {
 function PairPanel({ pending, onReject, onClose }: { pending: PairingRequest[]; onReject: (r: PairingRequest) => void; onClose: () => void }) {
   const { chosen, setVia } = useChosenVia();
   const [tab, setTab] = useState<"linux" | "macos" | "windows">("linux");
-  // pair-command also opens (extends) the pairing window, so refetch it before it lapses
-  const cmd = useQuery({ queryKey: ["pair-command", chosen], queryFn: () => api.pairCommand(chosen ?? undefined), enabled: !!chosen, refetchInterval: 5 * 60_000 });
+  // pair-command opens the 10-minute pairing window once; never re-fetch it in the background
+  // (an idle tab must not keep public pairing open). Re-open explicitly with the button.
+  const cmd = useQuery({ queryKey: ["pair-command", chosen], queryFn: () => api.pairCommand(chosen ?? undefined), enabled: !!chosen,
+    staleTime: Infinity, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false });
   const [pick, setPick] = useState<PairingRequest | null>(null);
   return (
     <div className="space-y-4">
