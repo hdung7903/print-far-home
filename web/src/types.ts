@@ -208,6 +208,8 @@ export type Policy = {
   approval_over_pages: number | null;
   allowed_hours: { start: string; end: string; tz: string } | null;
   guest_daily_page_limit: number | null;
+  allow_scan: boolean;
+  guest_allow_scan: boolean;
 };
 export type AuditEntry = { id: number; ts: number; actor: string; action: string; target: string; detail: string };
 export type RestoreResult = {
@@ -224,4 +226,17 @@ export type Dashboard = {
   pending_pairing: number;
   alerts: { level: "error" | "warn"; text: string; since: number }[];
   top_people_30d: { name: string; pages: number }[];
+};
+
+export type ScanMode = "Color" | "Gray" | "Lineart";
+export type ScanSource = "Flatbed" | "ADF";
+export type ScanFormat = "pdf" | "jpeg";
+export type Scanner = {
+  agent_id: string; agent_name: string; online: boolean; id: string; name: string;
+  sources: ScanSource[]; resolutions: number[]; modes: ScanMode[];
+};
+export type ScanOptions = { resolution: number; mode: ScanMode; source: ScanSource; format: ScanFormat };
+export type Scan = {
+  id: string; agent_id: string; scanner: string; scanner_name: string; state: "pending" | "scanning" | "done" | "failed";
+  error: string; options: ScanOptions; format: ScanFormat; mime: string; size: number; created_at: number; updated_at: number; ready: boolean;
 };

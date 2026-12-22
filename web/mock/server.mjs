@@ -104,6 +104,7 @@ function mkUpload(fn, size, forceType) {
   return up;
 }
 const jobs = [];
+const scans = [];
 let userSessions = 2;
 let seq = 1;
 for (const [o, f, st] of [["user", "bai-tap.pdf", "completed"], ["admin", "hoa-don.docx", "completed"], ["other", "cua-nguoi-khac.pdf", "failed"]])
@@ -142,7 +143,7 @@ const invites = [
   { id: "i1", name: "Cô Hạnh", person_id: null, max_uses: 1, uses: 0, expires_at: now() + 86400 * 2, created_at: now() - 3600, revoked: false },
   { id: "i2", name: "Minh", person_id: "p2", max_uses: 3, uses: 1, expires_at: now() + 3600 * 40, created_at: now() - 86400, revoked: false },
 ];
-let policy = { force_monochrome: false, default_duplex: null, max_copies: 5, max_pages_per_job: 100, approval_over_pages: 30, allowed_hours: null, guest_daily_page_limit: 10 };
+let policy = { force_monochrome: false, default_duplex: null, max_copies: 5, max_pages_per_job: 100, approval_over_pages: 30, allowed_hours: null, guest_daily_page_limit: 10, allow_scan: true, guest_allow_scan: false };
 let telegram = { token: "", chat_id: "" };
 // v6 (v2.2) demo hooks: Telegram link (people with tg:true; linking completes after ~4 s), audit log, backup/restore.
 //   - "Kết nối Telegram" shows only when a Telegram bot token is set in Cài đặt -> Thông báo Telegram
@@ -439,6 +440,40 @@ const handler = (channel) => async (req, res) => {
     const i = agents.findIndex((a) => a.id === m[1]);
     if (i >= 0) agents.splice(i, 1);
     return send(res, 200, { ok: true });
+  }
+  // --- v8 scanning: one fake scanner on the "local" agent; scans go pending (1 s) -> scanning (3 s) -> done
+  if (p === "/api/scanners" && req.method === "GET") {
+    const ok = role === "admin" || (personOf(req) ? policy.allow_scan : policy.guest_allow_scan);
+    return send(res, 200, { allowed: ok, scanners: ok ? [{ agent_id: "local", agent_name: "Máy chủ (USB)", online: true, id: "brother4:bus1;dev1", name: "Brother DCP-L2550DW",
+      sources: ["Flatbed", "ADF"], resolutions: [150, 300, 600], modes: ["Color", "Gray", "Lineart"] }] : [] });
+  }
+  const scanView = ({ owner: _o, born, ...x }) => {
+    const age = now() - born;
+    if (x.fail && age > 3) { x.state = "failed"; x.error = x.fail; } else if (age > 4) { x.state = "done"; x.ready = true; x.size = 183000; } else if (age > 1) x.state = "scanning"; else x.state = "pending";
+    return x;
+  };
+  if (p === "/api/scans" && req.method === "POST") {
+    const d = JSON.parse((await body(req)).toString() || "{}");
+    if (scans.some((x) => x.owner === owner && scanView({ ...x }).state !== "done" && scanView({ ...x }).state !== "failed")) return send(res, 409, { detail: "Máy quét đang bận" });
+    const o = { resolution: 300, mode: "Color", source: "Flatbed", format: "pdf", ...(d.options ?? {}) };
+    const sc = { id: "sc" + seq++, agent_id: d.agent_id, scanner: d.scanner, scanner_name: "Brother DCP-L2550DW", state: "pending", error: "", options: o, format: o.format,
+      mime: o.format === "pdf" ? "application/pdf" : "image/jpeg", size: 0, created_at: now(), updated_at: now(), ready: false, owner, born: now(),
+      fail: o.source === "ADF" ? "Khay giấy tự động (ADF) đang trống" : "" };
+    scans.unshift(sc);
+    return send(res, 200, { scan: scanView({ ...sc }) });
+  }
+  if (p === "/api/scans" && req.method === "GET") return send(res, 200, scans.filter((x) => x.owner === owner).map((x) => scanView({ ...x })));
+  m = p.match(/^\/api\/scans\/([^/]+)(\/(file|preview|print))?$/);
+  if (m) {
+    const sc = scans.find((x) => x.id === m[1] && x.owner === owner);
+    if (!sc) return send(res, 404, { detail: "Không tìm thấy bản quét (có thể đã hết hạn)" });
+    const v = scanView({ ...sc });
+    if (!m[2] && req.method === "GET") return send(res, 200, { scan: v });
+    if (!m[2] && req.method === "DELETE") { scans.splice(scans.indexOf(sc), 1); return send(res, 200, { ok: true }); }
+    if (!v.ready) return send(res, 404, { detail: "Bản quét chưa sẵn sàng" });
+    if (m[3] === "print" && req.method === "POST") return send(res, 200, { upload: mkUpload("Quet-" + sc.id + (sc.format === "pdf" ? ".pdf" : ".jpg"), 183000) });
+    if (m[3] === "preview") { res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" }); return res.end(png(300, 424, 7)); }
+    if (m[3] === "file") { res.writeHead(200, { "content-type": sc.mime, "content-disposition": `attachment; filename="Quet.${sc.format === "pdf" ? "pdf" : "jpg"}"`, "cache-control": "no-store" }); return res.end(png(300, 424, 7)); }
   }
   if (p === "/api/printers" && req.method === "GET") return send(res, 200, role === "admin" ? flat() : flat().map(userView));
   const pub = ({ owner: o, ...j }) => ({ ...j, mine: o === owner });

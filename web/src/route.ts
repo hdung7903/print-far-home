@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 
-export type View = "dashboard" | "print" | "jobs" | "people" | "devices" | "settings" | "iphone";
+export type View = "dashboard" | "print" | "jobs" | "people" | "devices" | "settings" | "iphone" | "scan";
 const ALIAS: Record<string, View> = {
-  history: "jobs", jobs: "jobs", print: "print", devices: "devices", settings: "settings", iphone: "iphone",
+  history: "jobs", jobs: "jobs", print: "print", devices: "devices", settings: "settings", iphone: "iphone", scan: "scan",
   dashboard: "dashboard", people: "people",
 };
 

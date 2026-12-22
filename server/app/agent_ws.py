@@ -4,7 +4,7 @@ import time
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from . import agentupdate, auth, db, hub, monitor, printerstatus
+from . import agentupdate, auth, db, hub, monitor, printerstatus, scans
 
 log = logging.getLogger("pfh.ws")
 router = APIRouter()
@@ -55,13 +55,24 @@ async def agent_ws(ws: WebSocket):
                 db.x("UPDATE agents SET hostname=?, os=?, version=?, last_seen=? WHERE id=?",
                      (str(msg.get("hostname", ""))[:120], str(msg.get("os", ""))[:30],
                       str(msg.get("version", ""))[:30], now, aid))
+                if "scanners" in msg:
+                    scans.set_scanners(aid, msg.get("scanners"))
                 await hub.register(aid, ws)
                 registered = True
                 await hub.deliver_pending(aid)
                 await agentupdate.on_hello(aid, ws, str(msg.get("version", ""))[:30])
             elif not registered:
                 continue
+            elif t == "scanners":
+                scans.set_scanners(aid, msg.get("scanners"))
+            elif t == "scan_status":
+                try:
+                    scans.on_status(aid, msg)
+                except Exception:
+                    log.exception("scan status failed")
             elif t == "printers":
+                if "scanners" in msg:
+                    scans.set_scanners(aid, msg.get("scanners"))
                 plist = msg.get("printers")
                 if isinstance(plist, list):
                     plist = [{**{k: (v if isinstance(v, (bool, int, float)) else str(v)[:300])

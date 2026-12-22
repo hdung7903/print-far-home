@@ -1,5 +1,8 @@
 # Changelog
 
+## v2.4.0
+- **Quét tài liệu**: quét từ máy in đa năng Brother (USB) ngay trên iPhone, nhận PDF/JPEG. Agent Linux/macOS dùng SANE (`scanimage`, gói `sane-utils`), Windows chưa hỗ trợ. Trang "Quét" (nguồn giấy, màu, độ phân giải, định dạng), tải về / chia sẻ / in bản này; giữ 24 giờ; chính sách `allow_scan` (người có tên, mặc định bật) và `guest_allow_scan` (khách, mặc định tắt). Xem `docs/CONTRACT-v8.md`.
+
 ## v2.3.0
 - **Trạng thái máy in**: agent đọc mức mực/drum và trạng thái (hết giấy, kẹt giấy, nắp mở, ngoại tuyến) qua IPP của CUPS hoặc cờ win32print; trang Thiết bị hiện thanh mức, trang In cảnh báo khi máy có sự cố; thông báo Telegram khi chuyển sang trạng thái lỗi.
 - **Thông báo đẩy (Web Push)**: in xong/lỗi/được duyệt/bị từ chối báo về iPhone (PWA trên Màn hình chính, iOS 16.4+) và Android; admin nhận lệnh chờ duyệt và cảnh báo máy in. VAPID tự sinh, chỉ gửi tới dịch vụ push đã biết (chống SSRF).
