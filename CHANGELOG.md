@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.5.0
+- **Test đầu-cuối với hub thật** (`scripts/e2e-real.sh`, workflow `E2E real hub` chạy tay hoặc khi gắn nhãn `e2e-real`): image hub production, agent cài bằng `install.sh` thật và ghép nối bằng mã thật, máy in Brother giả (CUPS + brlaser, ghi ra file) và `scanimage` giả kiểu brother4; Playwright 18 kịch bản trên iPhone (WebKit), Android (Chromium) và admin.
+- **Sửa quét Brother (agent 1.2.0)**: chế độ quét có mặc định lồng ngoặc như `[24bit Color[Fast]]` (driver brother4) từng bị bỏ qua nên chỉ còn chế độ màu; nay đọc đúng xám / đen trắng.
+
 ## v2.4.0
 - **In Excel/Word/PowerPoint tốt hơn**: chọn sheet và co giãn (vừa chiều ngang, một trang mỗi sheet, 100%, hoặc giữ nguyên file gốc — mặc định khi file có biểu đồ/hình), CSV sang bảng, nhiều slide mỗi trang; báo lỗi file có mật khẩu, chặn zip bomb, LibreOffice tắt macro, có thời gian chờ và giới hạn song song.
 - **Quản lý hàng chờ (admin)**: tạm dừng/tiếp tục từng máy in ở hub (job vẫn xếp hàng, người dùng thấy "Tạm dừng"), sắp xếp lên/xuống, hủy cả hàng chờ, chuyển job sang máy in khác tương thích, thử lại job lỗi (giữ file tối đa 7 ngày). Người dùng thấy "Đang chờ: thứ N" cho job của mình.
