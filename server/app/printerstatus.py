@@ -34,6 +34,7 @@ NOTIFY = {"media-empty": ("hết giấy", "Hết giấy"), "media-jam": ("kẹt 
           "toner-empty": ("hết mực", "Hết mực")}
 
 _lock = threading.Lock()   # serialises read-modify-write of one agent's status map
+_last_status: dict[tuple[str, str], float] = {}
 
 
 def _text(v, n: int) -> str:
@@ -103,6 +104,11 @@ def on_status(aid: str, agent_name: str, msg: dict, now: float | None = None) ->
         return False   # only printers the agent has announced; keeps the table bounded
     st["checked_at"] = now or time.time()
     with _lock:
+        stamp = now or time.time()
+        key = (aid, pid)
+        if stamp - _last_status.get(key, 0) < 5:
+            return False
+        _last_status[key] = stamp
         cur = _load(db.agent_by_id(aid))
         prev = cur.get(pid)
         cur = {k: v for k, v in cur.items() if k in known}   # drop printers that vanished

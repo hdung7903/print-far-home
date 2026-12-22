@@ -99,11 +99,14 @@ def public_key() -> str:
 
 
 def subject() -> str:
-    return config.PUBLIC_URL if config.PUBLIC_URL.startswith("https://") else "mailto:admin@localhost"
+    return config.VAPID_SUBJECT or (config.PUBLIC_URL if config.PUBLIC_URL.startswith("https://") else "mailto:admin@localhost")
 
 
 def _jwt(aud: str) -> str:
     seg = lambda o: b64u(json.dumps(o, separators=(",", ":")).encode())
+    u = urlsplit(aud)
+    port = u.port
+    aud = f"{u.scheme}://{u.hostname.lower()}" + (f":{port}" if port and port != 443 else "")
     msg = f"{seg({'typ': 'JWT', 'alg': 'ES256'})}.{seg({'aud': aud, 'exp': int(time.time()) + 12 * 3600, 'sub': subject()})}"
     r, s = decode_dss_signature(private_key().sign(msg.encode(), ec.ECDSA(hashes.SHA256())))
     return f"{msg}.{b64u(r.to_bytes(32, 'big') + s.to_bytes(32, 'big'))}"
@@ -138,15 +141,22 @@ def parse_subscription(sub: object) -> tuple[str, str, str] | None:
         ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), unb64u(p))
     except Exception:
         return None
-    return sub["endpoint"], p.rstrip("="), a.rstrip("=")
+    u = urlsplit(sub["endpoint"])
+    endpoint = f"https://{u.hostname.lower()}{u.path}" + (f"?{u.query}" if u.query else "")
+    return endpoint, p.rstrip("="), a.rstrip("=")
 
 
 # ---- storage
 def subscribe(owner: str, role: str, endpoint: str, p256dh: str, auth: str) -> bool:
-    """False when the owner already has MAX_PER_OWNER other subscriptions. Re-subscribing an endpoint rebinds it."""
+    """False when owner/global cap reached or endpoint keys differ during rebinding."""
     from . import auth as authmod
     with db._lock:
         have = db.q1("SELECT owner FROM push_subs WHERE endpoint=?", (endpoint,))
+        existing = db.q1("SELECT owner,p256dh,auth FROM push_subs WHERE endpoint=?", (endpoint,))
+        if existing and existing["owner"] != owner and (existing["p256dh"] != p256dh or existing["auth"] != auth):
+            return False
+        if not have and db.q1("SELECT COUNT(*) AS n FROM push_subs")["n"] >= 500:
+            return False
         if not have or have["owner"] != owner:
             if db.q1("SELECT COUNT(*) AS n FROM push_subs WHERE owner=?", (owner,))["n"] >= MAX_PER_OWNER:
                 return False
@@ -198,6 +208,8 @@ def send_one(sub, payload: dict) -> None:
                "Authorization": f"vapid t={_jwt(f'{u.scheme}://{u.netloc}')},k={public_key()}"}
     status = _post(sub["endpoint"], headers, encrypt(json.dumps(payload, ensure_ascii=False).encode(),
                                                      sub["p256dh"], sub["auth"]))
+    if status not in (404, 410) and not 200 <= status < 300:
+        log.info("push service returned status %s from %s", status, urlsplit(sub["endpoint"]).hostname)
     if status in (404, 410):
         db.x("DELETE FROM push_subs WHERE endpoint=?", (sub["endpoint"],))
 

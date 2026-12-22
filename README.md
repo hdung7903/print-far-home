@@ -59,6 +59,7 @@ Sau khi cài, mở tab **Máy in & thiết bị** và bấm **Chẩn đoán**. B
 ```bash
 cp .env.example .env
 # Bắt buộc: APP_PASSWORD (>= 12 ký tự), nên đặt SECRET_KEY và PUBLIC_URL=https://print.example.com
+# iOS Web Push cần PUBLIC_URL=https://... hoặc VAPID_SUBJECT=https://... (mailto:... cũng hợp lệ cho VAPID).
 #   APP_PASSWORD=$(openssl rand -base64 18)   SECRET_KEY=$(openssl rand -hex 32)
 docker compose up -d --build
 ```

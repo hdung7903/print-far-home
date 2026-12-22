@@ -114,6 +114,8 @@ def purge_sessions() -> None:
     else:
         db.x("DELETE FROM sessions WHERE role='user' AND person_id IS NULL AND pw_fp != ?", (sfp,))
     db.x("DELETE FROM sessions WHERE person_id IS NOT NULL AND person_id NOT IN (SELECT id FROM people WHERE disabled=0)")
+    db.x("DELETE FROM push_subs WHERE owner NOT LIKE 'p:%' AND role!='admin' AND owner NOT IN "
+         "(SELECT owner FROM sessions WHERE role='user' AND expires>?)", (now,))
 
 
 def current(request: Request) -> dict | None:

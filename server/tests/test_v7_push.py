@@ -88,10 +88,44 @@ def test_payload_decrypts_and_vapid_header(monkeypatch):
     assert kk == "k=" + webpush.public_key()
     head, claims, sig = t[2:].split(".")
     assert json.loads(webpush.unb64u(claims))["aud"] == "https://web.push.apple.com"
+
     raw = webpush.unb64u(sig)
     pub = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), webpush.unb64u(webpush.public_key()))
     pub.verify(encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big")),
                f"{head}.{claims}".encode(), ec.ECDSA(hashes.SHA256()))
+
+
+def test_endpoint_normalizes_host_and_port():
+    from app import webpush
+    parsed = webpush.parse_subscription(sub("https://WEB.PUSH.APPLE.COM:443/x")["subscription"])
+    assert parsed[0] == "https://web.push.apple.com/x"
+
+
+def test_push_non_success_403_is_kept(pushes):
+    from app import webpush
+    pushes.status["code"] = 403
+    webpush.send_one({"endpoint": APPLE, "p256dh": ua_keys()[1], "auth": ua_keys()[2]}, {"title":"T"})
+    assert pushes.status["code"] == 403
+
+
+def test_subscribe_caps_rebinding_and_guest_purge(clean):
+    from app import auth, db, webpush
+    db.x("DELETE FROM push_subs")
+    k1, p1, a1 = ua_keys(); k2, p2, a2 = ua_keys()
+    ep = "https://fcm.googleapis.com/fcm/send/rebind"
+    assert webpush.subscribe("guest:1", "user", ep, p1, a1)
+    assert not webpush.subscribe("guest:2", "user", ep, p2, a2)
+    assert webpush.subscribe("guest:2", "user", ep, p1, a1)
+    db.x("DELETE FROM push_subs")
+    for i in range(500):
+        db.x("INSERT INTO push_subs(endpoint,p256dh,auth,owner,role,pw_fp,created_at) VALUES(?,?,?,?,?,?,0)",
+             (f"https://fcm.googleapis.com/fcm/send/{i}", p1, a1, f"guest:{i}", "user", ""))
+    assert not webpush.subscribe("guest:new", "user", "https://fcm.googleapis.com/fcm/send/new", p1, a1)
+    db.x("DELETE FROM push_subs")
+    db.x("INSERT INTO push_subs(endpoint,p256dh,auth,owner,role,pw_fp,created_at) VALUES(?,?,?,?,?,?,0)",
+         (ep, p1, a1, "guest:orphan", "user", ""))
+    auth.purge_sessions()
+    assert db.q1("SELECT 1 FROM push_subs WHERE endpoint=?", (ep,)) is None
 
 
 @pytest.mark.parametrize("ep", [
