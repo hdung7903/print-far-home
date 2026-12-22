@@ -1,15 +1,27 @@
 import { defineConfig, devices } from '@playwright/test';
 
+// Ports are fixed and deliberately away from 8000/8001 (the real hub / mock defaults).
+const adminPort = 18900; // mock admin channel
+const printPort = 18901; // mock print channel
+const userWeb = 18902; // vite dev server proxied to the print channel
+const adminWeb = 18903; // vite dev server proxied to the admin channel
+
+const iphone = { ...devices['iPhone 14'], browserName: 'webkit' as const };
+const pixel = { ...devices['Pixel 7'], browserName: 'chromium' as const };
+
 export default defineConfig({
   testDir: './e2e',
+  workers: 1,
   reporter: [['list'], ['html', { outputFolder: 'playwright-report', open: 'never' }]],
-  use: { baseURL: 'http://127.0.0.1:5173' },
   projects: [
-    { name: 'iphone-14', use: { ...devices['iPhone 14'], browserName: 'webkit' } },
-    { name: 'pixel-7', use: { ...devices['Pixel 7'], browserName: 'chromium' } },
+    { name: 'user-iphone-14', testMatch: 'user.spec.ts', use: { ...iphone, baseURL: `http://127.0.0.1:${userWeb}` } },
+    { name: 'user-pixel-7', testMatch: 'user.spec.ts', use: { ...pixel, baseURL: `http://127.0.0.1:${userWeb}` } },
+    { name: 'admin-iphone-14', testMatch: 'admin.spec.ts', use: { ...iphone, baseURL: `http://127.0.0.1:${adminWeb}` } },
+    { name: 'admin-pixel-7', testMatch: 'admin.spec.ts', use: { ...pixel, baseURL: `http://127.0.0.1:${adminWeb}` } },
   ],
   webServer: [
-    { command: 'node mock/server.mjs', url: 'http://127.0.0.1:8001/healthz', reuseExistingServer: !process.env.CI },
-    { command: 'PFH_HUB=http://127.0.0.1:8001 npm run dev -- --host 127.0.0.1', url: 'http://127.0.0.1:5173', reuseExistingServer: !process.env.CI },
+    { command: `SETUP_DONE=1 MOCK_GUEST_LIMIT=500 MOCK_ADMIN_PORT=${adminPort} MOCK_PORT=${printPort} node mock/server.mjs`, url: `http://127.0.0.1:${printPort}/healthz`, reuseExistingServer: !process.env.CI },
+    { command: `PFH_HUB=http://127.0.0.1:${printPort} npx vite --host 127.0.0.1 --port ${userWeb} --strictPort`, url: `http://127.0.0.1:${userWeb}`, reuseExistingServer: !process.env.CI },
+    { command: `PFH_HUB=http://127.0.0.1:${adminPort} npx vite --host 127.0.0.1 --port ${adminWeb} --strictPort`, url: `http://127.0.0.1:${adminWeb}`, reuseExistingServer: !process.env.CI },
   ],
 });
