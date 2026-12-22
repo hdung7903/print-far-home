@@ -17,6 +17,7 @@ cups_up || { echo "CUPS failed to start"; exit 1; }
 cd /srv/server
 setpriv --reuid=pfh --regid=pfh --init-groups --inh-caps=-all \
     env HOME=/home/pfh HOST=0.0.0.0 PORT=8000 LOCAL_AGENT_MODE=spawn \
+        ADMIN_HOST=0.0.0.0 ADMIN_PORT=8001 TAILNET_BIND=off \
         FORWARDED_ALLOW_IPS="${FORWARDED_ALLOW_IPS:-127.0.0.1}" \
     python -m app &
 APP_PID=$!

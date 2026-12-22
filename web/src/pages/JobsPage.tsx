@@ -5,8 +5,9 @@ import { api } from "../api";
 import { JobBadge, NO_CANCEL } from "../components/Badges";
 import { formatSize, relTime } from "../util";
 import { optionChips } from "../printopts";
+import type { Role } from "../types";
 
-export default function JobsPage() {
+export default function JobsPage({ role }: { role: Role }) {
   const qc = useQueryClient();
   const jobs = useQuery({ queryKey: ["jobs"], queryFn: () => api.jobs(50), refetchInterval: 3000 });
   const cancel = useMutation({
@@ -17,7 +18,7 @@ export default function JobsPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-2xl font-semibold">Hàng đợi</h1>
+      <h1 className="text-2xl font-semibold">{role === "admin" ? "Lịch sử in" : "Lịch sử của tôi"}</h1>
       {jobs.isLoading && <Loader2 className="h-5 w-5 animate-spin" aria-label="Đang tải" />}
       {jobs.isError && <p role="alert" className="text-sm text-red-600">{(jobs.error as Error).message}</p>}
       {jobs.data?.length === 0 && (
@@ -34,6 +35,7 @@ export default function JobsPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="truncate font-medium">{j.kind === "test" ? "Trang in thử" : j.filename}</span>
                 <JobBadge status={j.status} />
+                {role === "admin" && j.mine && <span className="badge bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">của tôi</span>}
               </div>
               <div className="text-xs text-slate-500 dark:text-slate-400">
                 {j.agent_name} · {j.printer_id} · {j.kind === "file" && `${formatSize(j.size)} · ${j.pages ? `${j.pages} trang × ` : ""}${j.options.copies ?? 1} bản · `}

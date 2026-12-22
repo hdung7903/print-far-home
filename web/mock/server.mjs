@@ -1,9 +1,17 @@
-// Tiny mock hub implementing docs/CONTRACT.md for UI development. No deps.
-// Usage: node mock/server.mjs  (default port 8000, set PORT=…, password "demo")
+// Tiny mock hub implementing docs/CONTRACT.md + CONTRACT-v3.md for UI development. No deps.
+// Usage: node mock/server.mjs
+// Two listeners share one state (like the real hub's two channels):
+//   ADMIN channel  http://127.0.0.1:8000  (PORT)        admin password "demo"
+//   PRINT channel  http://127.0.0.1:8001  (PRINT_PORT)  share password in-memory, starts as "share1234" (SHARE_PASSWORD=- disables)
+// Vite dev proxy targets :8000 by default; for the print channel run `PFH_HUB=http://127.0.0.1:8001 npm run dev`.
 import http from "node:http";
 import zlib from "node:zlib";
 
 const PORT = +(process.env.PORT ?? 8000);
+const PRINT_PORT = +(process.env.PRINT_PORT ?? 8001);
+let sharePw = process.env.SHARE_PASSWORD === "-" ? "" : (process.env.SHARE_PASSWORD ?? "share1234");
+let userGen = 1; // bump to revoke every user session
+const cookieOf = (req, n) => (req.headers.cookie ?? "").split(/;\s*/).map((c) => c.split("=")).find((c) => c[0] === n)?.[1];
 const now = () => Math.floor(Date.now() / 1000);
 const printer = (agent, over) => ({
   agent_id: agent.id, agent_name: agent.name, online: agent.online, id: "Brother_HL", name: "Brother HL-L2321D",
@@ -65,10 +73,15 @@ const sample = () => ({
 });
 const upOf = (id) => uploads.get(id);
 const jobs = [];
+let userSessions = 2;
 let seq = 1;
+for (const [o, f, st] of [["user", "bai-tap.pdf", "completed"], ["admin", "hoa-don.docx", "completed"], ["other", "cua-nguoi-khac.pdf", "failed"]])
+  jobs.push({ id: "s" + seq++, kind: "file", filename: f, size: 120000, agent_id: "local", agent_name: "Máy chủ (USB)", printer_id: "Brother_HL", options: { copies: 1 }, pages: 3, status: st, message: st === "failed" ? "Hết giấy" : "", created_at: now() - 600, updated_at: now() - 500, owner: o });
 const send = (res, code, body) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
 const body = (req) => new Promise((r) => { const c = []; req.on("data", (d) => c.push(d)); req.on("end", () => r(Buffer.concat(c))); });
-const authed = (req) => /pfh_session=ok/.test(req.headers.cookie ?? "");
+const roleOf = (req, channel) => channel === "admin"
+  ? (cookieOf(req, "pfh_admin") === "ok" ? "admin" : null)
+  : (sharePw && cookieOf(req, "pfh_session") === "u" + userGen ? "user" : null);
 const flat = () => agents.flatMap((a) => a.printers.map((p) => ({ ...p, online: a.online })));
 
 setInterval(() => {
@@ -79,27 +92,57 @@ setInterval(() => {
   }
 }, 3000);
 
-http.createServer(async (req, res) => {
+const handler = (channel) => async (req, res) => {
   const url = new URL(req.url, "http://x");
   const p = url.pathname;
   if (p === "/healthz") return send(res, 200, { ok: true });
+  if (p === "/api/whoami") {
+    const role = roleOf(req, channel);
+    return send(res, 200, { channel, authenticated: !!role, role, share_enabled: !!sharePw });
+  }
   if (p === "/api/login" && req.method === "POST") {
     const d = JSON.parse((await body(req)).toString() || "{}");
     await new Promise((r) => setTimeout(r, 500));
-    if (d.password !== "demo") return send(res, 401, { detail: "Sai mật khẩu" });
-    res.setHeader("set-cookie", "pfh_session=ok; HttpOnly; SameSite=Strict; Path=/");
+    if (channel === "print" && !sharePw) return send(res, 403, { detail: "Chủ máy chưa bật chia sẻ in" });
+    if (d.password !== (channel === "admin" ? "demo" : sharePw)) return send(res, 401, { detail: "Sai mật khẩu" });
+    const cookie = channel === "admin" ? "pfh_admin=ok" : `pfh_session=u${userGen}`;
+    res.setHeader("set-cookie", `${cookie}; HttpOnly; SameSite=Strict; Path=/`);
+    return send(res, 200, { ok: true, role: channel === "admin" ? "admin" : "user" });
+  }
+  if (p === "/api/logout") {
+    res.setHeader("set-cookie", `${channel === "admin" ? "pfh_admin" : "pfh_session"}=; Max-Age=0; Path=/`);
     return send(res, 200, { ok: true });
   }
-  if (p === "/api/logout") { res.setHeader("set-cookie", "pfh_session=; Max-Age=0; Path=/"); return send(res, 200, { ok: true }); }
   if (!p.startsWith("/api/")) return send(res, 404, { detail: "Không tìm thấy" });
-  if (!authed(req)) return send(res, 401, { detail: "Chưa đăng nhập" });
-  if (p === "/api/me") return send(res, 200, { ok: true, max_upload_mb: 50, office_supported: true, extensions: [".pdf", ".png", ".jpg", ".jpeg", ".txt", ".docx"] });
+  const role = roleOf(req, channel);
+  const owner = role === "admin" ? "admin" : "user";
+  const adminOnly = /^\/api\/(agents|settings)(\/|$)/.test(p) || p === "/api/printers/test";
+  if (adminOnly && channel === "print") return send(res, 404, { detail: "Không tìm thấy" });
+  if (!role) return send(res, 401, { detail: "Chưa đăng nhập" });
+  if (p === "/api/settings" && req.method === "GET") return send(res, 200, {
+    share_enabled: !!sharePw, public_url: "https://print.example.com", admin_port: 8081, admin_networks: ["100.64.0.0/10", "fd7a:115c:a1e0::/48"],
+    tailscale: { detected: true, ips: ["100.101.102.103", "fd7a:115c:a1e0::1"], dns_name: "pfh-host.tail1234.ts.net" },
+    admin_urls: ["http://127.0.0.1:8081", "http://100.101.102.103:8080", "http://pfh-host.tail1234.ts.net:8080"],
+    user_sessions: sharePw ? userSessions : 0 });
+  if (p === "/api/settings/share-password" && req.method === "PUT") {
+    const d = JSON.parse((await body(req)).toString() || "{}");
+    if (typeof d.password !== "string" || d.password.length < 8 || d.password.length > 200) return send(res, 400, { detail: "Mật khẩu phải từ 8 đến 200 ký tự" });
+    sharePw = d.password; userGen++; userSessions = 0;
+    return send(res, 200, { ok: true });
+  }
+  if (p === "/api/settings/share-password" && req.method === "DELETE") { sharePw = ""; userGen++; userSessions = 0; return send(res, 200, { ok: true }); }
+  if (p === "/api/settings/revoke-users" && req.method === "POST") { const n = userSessions; userGen++; userSessions = 0; return send(res, 200, { ok: true, revoked: n }); }
+  if (p === "/api/me") return send(res, 200, { ok: true, role, max_upload_mb: 50, office_supported: true, extensions: [".pdf", ".png", ".jpg", ".jpeg", ".txt", ".docx"] });
   if (p === "/api/agents" && req.method === "GET") return send(res, 200, agents);
+  if (p === "/api/agents/install-targets") return send(res, 200, {
+    tailscale: { available: true, url: "http://100.101.1.1:8080", reason: "" },
+    public: { available: false, url: "", reason: "Chưa đặt PUBLIC_URL (vd: https://print.example.com) trong .env" } });
   if (p === "/api/agents" && req.method === "POST") {
     const d = JSON.parse((await body(req)).toString());
     const a = { id: "a" + seq++, name: d.name, hostname: "", os: "", version: "", online: false, last_seen: null, created_at: now(), printers: [] };
     agents.push(a);
-    return send(res, 200, { agent: a, token: "tok_" + Math.random().toString(36).slice(2), install: {
+    const via = d.via === "public" ? "public" : "tailscale";
+    return send(res, 200, { agent: a, via, server_url: "http://100.101.1.1:8080", token: "tok_" + Math.random().toString(36).slice(2), install: {
       linux: "curl -fsSL http://localhost:8000/install.sh | sudo bash -s -- --token TOKEN", docker: "docker run -d --net host -e PFH_TOKEN=TOKEN pfh-agent", windows: "iwr http://localhost:8000/install.ps1 | iex" } });
   }
   let m = p.match(/^\/api\/agents\/(.+)$/);
@@ -110,14 +153,15 @@ http.createServer(async (req, res) => {
     return send(res, 200, { ok: true });
   }
   if (p === "/api/printers" && req.method === "GET") return send(res, 200, flat());
+  const pub = ({ owner: o, ...j }) => ({ ...j, mine: o === owner });
   const mkjob = (kind, filename, size, agent_id, printer_id, options) => {
     const a = agents.find((x) => x.id === agent_id);
-    const j = { id: "j" + seq++, kind, filename, size, agent_id, agent_name: a?.name ?? "", printer_id, options, status: "queued", message: "", created_at: now(), updated_at: now() };
+    const j = { id: "j" + seq++, kind, filename, size, agent_id, agent_name: a?.name ?? "", printer_id, options, status: "queued", message: "", created_at: now(), updated_at: now(), owner };
     jobs.unshift(j); return j;
   };
   if (p === "/api/printers/test") {
     const d = JSON.parse((await body(req)).toString());
-    return send(res, 200, { job: mkjob("test", "test", 0, d.agent_id, d.printer_id, {}) });
+    return send(res, 200, { job: pub(mkjob("test", "test", 0, d.agent_id, d.printer_id, {})) });
   }
   if (p === "/api/uploads" && req.method === "POST") {
     const buf = await body(req);
@@ -168,10 +212,12 @@ http.createServer(async (req, res) => {
       return send(res, 400, { detail: "Máy in này không hỗ trợ in 2 mặt" });
     const j = mkjob("file", up.filename, up.size, d.agent_id, d.printer_id, o);
     j.pages = up.pages;
-    return send(res, 200, { job: j });
+    return send(res, 200, { job: pub(j) });
   }
-  if (p === "/api/jobs" && req.method === "GET") return send(res, 200, jobs.slice(0, +(url.searchParams.get("limit") ?? 50)));
+  if (p === "/api/jobs" && req.method === "GET") return send(res, 200, jobs.filter((j) => role === "admin" || j.owner === "user").slice(0, +(url.searchParams.get("limit") ?? 50)).map(({ owner: o, ...j }) => ({ ...j, mine: o === owner })));
   m = p.match(/^\/api\/jobs\/(.+)$/);
-  if (m && req.method === "DELETE") { const j = jobs.find((x) => x.id === m[1]); if (j) { j.status = "canceled"; j.updated_at = now(); } return send(res, 200, { ok: true }); }
+  if (m && req.method === "DELETE") { const j = jobs.find((x) => x.id === m[1] && (role === "admin" || x.owner === "user")); if (!j) return send(res, 404, { detail: "Không tìm thấy" }); if (j) { j.status = "canceled"; j.updated_at = now(); } return send(res, 200, { ok: true }); }
   send(res, 404, { detail: "Không tìm thấy" });
-}).listen(PORT, "127.0.0.1", () => console.log(`mock hub on http://127.0.0.1:${PORT} (password: demo)`));
+};
+http.createServer(handler("admin")).listen(PORT, "127.0.0.1", () => console.log(`mock ADMIN channel on http://127.0.0.1:${PORT} (password: demo)`));
+http.createServer(handler("print")).listen(PRINT_PORT, "127.0.0.1", () => console.log(`mock PRINT channel on http://127.0.0.1:${PRINT_PORT} (share password: ${sharePw || "disabled"})`));

@@ -103,14 +103,39 @@ export type Job = {
   message: string;
   created_at: number;
   updated_at: number;
+  mine: boolean;
+};
+
+export type Role = "admin" | "user";
+export type Channel = "admin" | "print";
+
+export type WhoAmI = {
+  channel: Channel;
+  authenticated: boolean;
+  role: Role | null;
+  share_enabled: boolean;
+};
+
+export type Settings = {
+  share_enabled: boolean;
+  public_url: string;
+  admin_port: number;
+  admin_networks: string[];
+  tailscale: { detected: boolean; ips: string[]; dns_name: string | null };
+  admin_urls: string[];
+  user_sessions: number;
 };
 
 export type Me = {
   ok: boolean;
+  role: Role;
   max_upload_mb: number;
   office_supported: boolean;
   extensions: string[];
 };
 
 export type InstallCommands = { linux: string; docker: string; windows: string };
-export type CreateAgentResult = { agent: Agent; token: string; install: InstallCommands };
+export type Via = "public" | "tailscale";
+export type CreateAgentResult = { agent: Agent; token: string; install: InstallCommands; via: Via; server_url: string };
+export type InstallTarget = { available: boolean; url: string; reason: string };
+export type InstallTargets = Record<Via, InstallTarget>;

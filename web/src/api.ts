@@ -1,4 +1,4 @@
-import type { Agent, CreateAgentResult, Job, Me, Printer, PrintOptions, Report, Upload } from "./types";
+import type { Agent, CreateAgentResult, InstallTargets, Job, Me, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI } from "./types";
 
 type UnauthHandler = () => void;
 let onUnauth: UnauthHandler = () => {};
@@ -34,11 +34,18 @@ async function request<T>(path: string, init: RequestInit = {}, opts: { noUnauth
 const json = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body) });
 
 export const api = {
-  login: (password: string) => request<{ ok: boolean }>("/api/login", json({ password }), { noUnauth: true }),
+  login: (password: string) => request<{ ok: boolean; role: Role }>("/api/login", json({ password }), { noUnauth: true }),
   logout: () => request<{ ok: boolean }>("/api/logout", { method: "POST" }, { noUnauth: true }),
+  whoami: () => request<WhoAmI>("/api/whoami", {}, { noUnauth: true }),
+  settings: () => request<Settings>("/api/settings"),
+  setSharePassword: (password: string) =>
+    request<{ ok: boolean }>("/api/settings/share-password", { method: "PUT", body: JSON.stringify({ password }) }),
+  disableShare: () => request<{ ok: boolean }>("/api/settings/share-password", { method: "DELETE" }),
+  revokeUsers: () => request<{ ok: boolean; revoked: number }>("/api/settings/revoke-users", { method: "POST" }),
   me: () => request<Me>("/api/me"),
   agents: () => request<Agent[]>("/api/agents"),
-  createAgent: (name: string) => request<CreateAgentResult>("/api/agents", json({ name })),
+  createAgent: (name: string, via?: Via) => request<CreateAgentResult>("/api/agents", json({ name, via })),
+  installTargets: () => request<InstallTargets>("/api/agents/install-targets"),
   deleteAgent: (id: string) => request<{ ok: boolean }>(`/api/agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
   printers: () => request<Printer[]>("/api/printers"),
   testPrint: (agent_id: string, printer_id: string) =>

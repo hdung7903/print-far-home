@@ -23,11 +23,12 @@ if len(APP_PASSWORD) < MIN_PASSWORD_LEN or APP_PASSWORD.lower() in EXAMPLE_PASSW
         "Hãy đặt mật khẩu mạnh trong .env (vd: openssl rand -base64 18).")
 
 SECRET_KEY = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
+SHARE_PASSWORD = os.environ.get("SHARE_PASSWORD", "")  # optional seed for the share password (see db settings)
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "50"))
 MAX_UPLOAD_STORAGE_MB = int(os.environ.get("MAX_UPLOAD_STORAGE_MB", "2048"))  # total stored uploads + previews
 SESSION_HOURS = int(os.environ.get("SESSION_HOURS", "168"))
 # Secrets live only in this module's variables; child processes must never inherit them.
-for _k in ("APP_PASSWORD", "SECRET_KEY"):
+for _k in ("APP_PASSWORD", "SECRET_KEY", "SHARE_PASSWORD"):
     os.environ.pop(_k, None)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -83,6 +84,13 @@ WEB_DIST = Path(os.environ["WEB_DIST"]) if os.environ.get("WEB_DIST") else (
 AGENT_DIST = Path(os.environ["AGENT_DIST"]) if os.environ.get("AGENT_DIST") else (
     REPO_ROOT / "dist" / "agent" if (REPO_ROOT / "dist" / "agent").is_dir() else Path("/srv/agent"))
 PORT = int(os.environ.get("PORT", "8080") or 8080)
+# Admin channel (CONTRACT-v3): dedicated listener + networks (default: Tailscale) that may administer.
+ADMIN_PORT = int(os.environ.get("ADMIN_PORT", "").strip() or 8081)  # 0 = off
+ADMIN_HOST = os.environ.get("ADMIN_HOST", "").strip() or "127.0.0.1"
+ADMIN_NETWORKS = os.environ.get("ADMIN_NETWORKS", "").strip() or "tailscale"
+TAILNET_BIND = os.environ.get("TAILNET_BIND", "").strip() or "auto"
+# Explicit hub URL for agents inside the tailnet (e.g. Docker port-mapped on the Tailscale IP).
+TAILNET_URL = os.environ.get("TAILNET_URL", "").strip().rstrip("/")
 ENABLE_LOCAL_AGENT = os.environ.get("ENABLE_LOCAL_AGENT", "true").lower() in ("1", "true", "yes")
 LOCAL_AGENT_MODE = os.environ.get("LOCAL_AGENT_MODE", "spawn").lower()
 LOCAL_AGENT_TOKEN = os.environ.pop("LOCAL_AGENT_TOKEN", "")

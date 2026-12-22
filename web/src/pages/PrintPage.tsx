@@ -45,6 +45,7 @@ function kindOf(ext: string, st?: Upload["source_type"]): { label: string; Icon:
 
 export default function PrintPage({ me, goDevices, goJobs }: { me: Me; goDevices: () => void; goJobs: () => void }) {
   const qc = useQueryClient();
+  const isAdmin = me.role === "admin";
   const printers = useQuery({ queryKey: ["printers"], queryFn: api.printers, refetchInterval: 5000 });
   const [items, setItems] = useState<Item[]>([]);
   const [selUid, setSelUid] = useState<number | null>(null);
@@ -274,8 +275,14 @@ export default function PrintPage({ me, goDevices, goJobs }: { me: Me; goDevices
           <div className="card p-6 text-center">
             <PrinterIcon className="mx-auto h-10 w-10 text-slate-400" aria-hidden />
             <p className="mt-2 font-medium">Chưa có máy in nào</p>
-            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Thêm một máy tính có cắm máy Brother (USB) để bắt đầu in.</p>
-            <button className="btn-primary mt-4" onClick={goDevices}>Đi tới Máy in &amp; thiết bị</button>
+            {isAdmin ? (
+              <>
+                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Thêm một máy tính có cắm máy Brother (USB) để bắt đầu in.</p>
+                <button className="btn-primary mt-4" onClick={goDevices}>Đi tới Thiết bị</button>
+              </>
+            ) : (
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Liên hệ chủ máy để được hỗ trợ.</p>
+            )}
           </div>
         )}
         <div className="grid gap-3 sm:grid-cols-2" role="radiogroup" aria-labelledby="h-printers">
@@ -302,7 +309,10 @@ export default function PrintPage({ me, goDevices, goJobs }: { me: Me; goDevices
                   {p.agent_name}
                 </div>
                 <CapsSummary caps={p.capabilities} />
-                {noDriver && <div className="text-xs text-amber-700 dark:text-amber-300">Chưa có driver nên không thể in{p.message ? `: ${p.message}` : ""}</div>}
+                {noDriver && <div className="text-xs text-amber-700 dark:text-amber-300">Chưa có driver nên không thể in{p.message ? `: ${p.message}` : ""}{!isAdmin && ". Liên hệ chủ máy"}</div>}
+                {p.online && p.state === "stopped" && (
+                  <div className="text-xs text-red-700 dark:text-red-400">Máy in đang dừng{p.message ? `: ${p.message}` : ""}{!isAdmin && ". Liên hệ chủ máy"}</div>
+                )}
               </button>
             );
           })}
@@ -310,7 +320,7 @@ export default function PrintPage({ me, goDevices, goJobs }: { me: Me; goDevices
         {selected && !selected.online && (
           <p role="status" className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-300">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-            Máy tính đang offline, lệnh in sẽ chờ đến khi máy bật lại
+            Máy tính đang offline, lệnh in sẽ chờ đến khi máy bật lại{!isAdmin && ". Liên hệ chủ máy nếu cần gấp"}
           </p>
         )}
       </section>
@@ -322,7 +332,7 @@ export default function PrintPage({ me, goDevices, goJobs }: { me: Me; goDevices
           {busy ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : <PrinterIcon className="h-5 w-5" aria-hidden />}
           {busy ? "Đang gửi..." : ready.length ? `In ${ready.length} tệp · ${totalSheets} tờ` : "In"}
         </button>
-        <button className="btn-ghost !min-h-[48px] shadow-lg" onClick={goJobs}>Hàng đợi</button>
+        <button className="btn-ghost !min-h-[48px] shadow-lg" onClick={goJobs}>{isAdmin ? "Lịch sử in" : "Lịch sử của tôi"}</button>
       </div>
     </div>
   );

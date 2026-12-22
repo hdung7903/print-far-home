@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS uploads (
   file_path TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
   token_sha256 TEXT PRIMARY KEY, pw_fp TEXT NOT NULL, expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 TERMINAL = ("completed", "failed", "canceled")
@@ -49,9 +50,13 @@ def init() -> None:
         _conn.row_factory = sqlite3.Row
         _conn.execute("PRAGMA journal_mode=WAL")
         _conn.executescript(SCHEMA)
-        cols = {r["name"] for r in _conn.execute("PRAGMA table_info(jobs)")}
-        if "pages" not in cols:
-            _conn.execute("ALTER TABLE jobs ADD COLUMN pages INTEGER NOT NULL DEFAULT 1")
+        for table, col, ddl in (("jobs", "pages", "INTEGER NOT NULL DEFAULT 1"),
+                                ("jobs", "owner", "TEXT NOT NULL DEFAULT ''"),
+                                ("uploads", "owner", "TEXT NOT NULL DEFAULT ''"),
+                                ("sessions", "role", "TEXT NOT NULL DEFAULT 'admin'"),
+                                ("sessions", "owner", "TEXT NOT NULL DEFAULT ''")):
+            if col not in {r["name"] for r in _conn.execute(f"PRAGMA table_info({table})")}:
+                _conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
 
 def q(sql: str, args: tuple = ()) -> list[sqlite3.Row]:
@@ -67,6 +72,20 @@ def q1(sql: str, args: tuple = ()):
 def x(sql: str, args: tuple = ()) -> int:
     with _lock:
         return _conn.execute(sql, args).rowcount
+
+
+# settings
+def get_setting(key: str) -> str | None:
+    r = q1("SELECT value FROM settings WHERE key=?", (key,))
+    return r["value"] if r else None
+
+
+def set_setting(key: str, value: str) -> None:
+    x("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+
+def del_setting(key: str) -> None:
+    x("DELETE FROM settings WHERE key=?", (key,))
 
 
 # agents

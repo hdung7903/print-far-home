@@ -1,0 +1,160 @@
+# CONTRACT v3 — Kênh quản trị (Tailscale / localhost) và kênh in (public)
+
+Bổ sung cho CONTRACT.md và CONTRACT-v2.md. Mục tiêu: máy trong tailnet (hoặc ngồi trên chính máy chủ)
+thấy giao diện quản trị + thiết lập; mọi người khác chỉ thấy trang tải file / in / lịch sử của chính họ.
+
+## 1. Kênh (channel) — quyết định bởi socket, KHÔNG bởi header
+
+Mỗi request HTTP/WebSocket được gắn `scope["pfh_channel"] = "admin" | "print"` bởi một ASGI wrapper
+nằm NGOÀI CÙNG (trước khi xử lý proxy headers), dựa trên địa chỉ socket thô:
+
+1. Kết nối tới **listener quản trị** (`ADMIN_HOST:ADMIN_PORT`, mặc định `127.0.0.1:8081`) → `admin`.
+2. Trên các listener khác: nếu **IP peer thô** VÀ **IP local của socket** (`scope["server"][0]`, là địa chỉ
+   thật mà client đã kết nối tới, kể cả khi bind 0.0.0.0) đều thuộc `ADMIN_NETWORKS` → `admin`.
+   Phải kiểm tra cả hai: kiểm tra IP local chặn trường hợp reverse proxy cùng máy (proxy nối từ
+   127.0.0.1 tới 127.0.0.1 → `print`), kiểm tra IP peer chặn máy LAN gửi gói tới địa chỉ 100.x qua eth0.
+   Chuẩn hoá IPv4-mapped IPv6 (`::ffff:100.x.y.z`) trước khi so.
+3. Còn lại → `print`. Nếu scope không có `pfh_channel` (vd app gọi trực tiếp không qua wrapper) → coi là `print`.
+
+Header `X-Forwarded-For` / `Forwarded` / `Host` KHÔNG BAO GIỜ ảnh hưởng tới channel.
+Uvicorn chạy với `proxy_headers=False`; wrapper của chúng ta tự áp
+`uvicorn.middleware.proxy_headers.ProxyHeadersMiddleware(trusted_hosts=FORWARDED_ALLOW_IPS)` BÊN TRONG,
+sau khi đã tính channel. (proxycheck/limiter tiếp tục dùng `scope["client"]` đã xử lý như hiện tại.)
+
+`tailscale serve` / `tailscale funnel` proxy từ 127.0.0.1 → luôn là `print` (đúng ý: funnel là Internet).
+Quản trị qua tailnet dùng truy cập trực tiếp `http://<tailscale-ip hoặc MagicDNS>:PORT`.
+
+### Biến môi trường mới
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `ADMIN_PORT` | `8081` | Listener quản trị. `0` = tắt. |
+| `ADMIN_HOST` | `127.0.0.1` | Docker đặt `0.0.0.0` (giới hạn bằng port mapping `127.0.0.1:8081:8001` ở host). |
+| `ADMIN_NETWORKS` | `tailscale` | Danh sách CIDR, phân tách dấu phẩy. Từ khoá `tailscale` = `100.64.0.0/10,fd7a:115c:a1e0::/48`. `none` = chỉ listener quản trị. |
+| `TAILNET_BIND` | `auto` | `auto`: nếu HOST không phải wildcard, tự phát hiện IP Tailscale và bind thêm `IP:PORT`. Danh sách IP tường minh cũng được. `off` = không bind thêm. |
+| `SHARE_PASSWORD` | (trống) | Tuỳ chọn: giá trị khởi tạo mật khẩu chia sẻ nếu DB chưa có. Bị pop khỏi os.environ như các secret khác. |
+
+### Listener (`python -m app`)
+
+Chạy nhiều `uvicorn.Server` trong CÙNG một event loop, CÙNG một FastAPI app:
+- Server chính `HOST:PORT` — `lifespan="on"`, app = `channel.wrap(app, forced=None)`.
+- Server quản trị `ADMIN_HOST:ADMIN_PORT` — `lifespan="off"`, app = `channel.wrap(app, forced="admin")`.
+- Tailnet: với `TAILNET_BIND=auto`, phát hiện IP bằng CLI `tailscale ip -4` và `tailscale ip -6`
+  (tìm binary qua PATH; macOS `/Applications/Tailscale.app/Contents/MacOS/Tailscale`;
+  Windows `%ProgramFiles%\Tailscale\tailscale.exe`; timeout 5 s, env sạch qua safe_env).
+  Bind mỗi IP mới trên PORT bằng một `uvicorn.Server` phụ (`lifespan="off"`, `forced=None`).
+  Kiểm tra lại mỗi 60 s (Tailscale có thể lên sau hub lúc khởi động, IP có thể đổi); lỗi bind chỉ log, không làm chết hub.
+  Bỏ qua khi HOST là `0.0.0.0`/`::` (đã nhận sẵn) hoặc khi `ADMIN_NETWORKS` không chứa dải tailscale.
+- Server chính chết → thoát cả tiến trình.
+
+## 2. Vai trò & đăng nhập
+
+- `admin`: đăng nhập bằng `APP_PASSWORD` (như cũ), CHỈ trên kênh admin. Cookie `pfh_admin`.
+- `user`: đăng nhập bằng **mật khẩu chia sẻ**, CHỈ trên kênh print. Cookie `pfh_session`.
+- Mỗi kênh chỉ đọc cookie của mình. Bảng `sessions` thêm cột `role TEXT NOT NULL DEFAULT 'admin'`
+  và `owner TEXT NOT NULL DEFAULT ''` (migration ALTER TABLE). Session hợp lệ chỉ khi role khớp kênh.
+  Fingerprint: admin gắn với APP_PASSWORD (như cũ), user gắn với hash mật khẩu chia sẻ hiện tại → đổi/tắt
+  mật khẩu chia sẻ thu hồi mọi session user.
+- Mật khẩu chia sẻ: lưu trong bảng mới `settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)`, key
+  `share_password` = `scrypt$<salt hex>$<hash hex>` (hashlib.scrypt n=2**14 r=8 p=1, so sánh hằng thời gian).
+  Tối thiểu 8 ký tự, tối đa 200. Chưa đặt → chia sẻ tắt.
+- Limiter đăng nhập dùng chung cho cả hai loại (giữ nguyên hành vi).
+- `owner` (cách ly dữ liệu giữa người dùng): cookie dài hạn `pfh_client` (random 128-bit, httponly,
+  samesite=strict, 1 năm) đặt khi đăng nhập kênh print nếu chưa có/không hợp lệ; `sessions.owner` = sha256 của nó.
+  Admin: owner = `"admin"`.
+- Cookie `Secure` = scheme của request (sau proxy headers) là https, HOẶC `COOKIE_SECURE=true` tường minh và
+  kênh là print. (Kênh admin qua tailnet thường là http; WireGuard đã mã hoá.)
+
+## 3. Quyền theo endpoint
+
+Không cần đăng nhập (mọi kênh): `POST /api/login`, `POST /api/logout`, `GET /healthz`, `GET /api/whoami`,
+`GET /agent/{filename}`, WS `/api/agent/ws`, `GET /api/agent/jobs/{id}/file` (token agent, như cũ).
+
+`user` hoặc `admin`:
+- `GET /api/me` (thêm `"role"`), `GET /api/printers`
+- `/api/uploads*`: user chỉ truy cập upload của owner mình (khác owner → 404). Bảng `uploads` thêm cột `owner`.
+- `POST /api/jobs`; `GET /api/jobs` (user: chỉ job của owner; admin: tất cả); `DELETE /api/jobs/{id}` (user: chỉ của mình, khác → 404).
+  Bảng `jobs` thêm cột `owner`. Mỗi job trả thêm `"mine": bool`.
+
+Chỉ `admin` — trên kênh print trả **404 "Không tìm thấy"** (không lộ sự tồn tại), trên kênh admin chưa đăng nhập 401:
+- `GET/POST /api/agents`, `DELETE /api/agents/{id}`, `POST /api/agents/{id}/diagnose`, `POST /api/printers/test`
+- `GET /api/settings`, `PUT /api/settings/share-password`, `DELETE /api/settings/share-password`,
+  `POST /api/settings/revoke-users`
+
+Body guard / 401 sớm trong UploadGuard phải biết cookie theo kênh.
+
+## 4. API mới / thay đổi
+
+```
+GET /api/whoami            (không cần đăng nhập)
+→ {"channel": "admin"|"print", "authenticated": bool, "role": "admin"|"user"|null, "share_enabled": bool}
+
+POST /api/login {"password": str}
+  kênh admin: so APP_PASSWORD → set pfh_admin, {"ok": true, "role": "admin"}
+  kênh print: chia sẻ tắt → 403 "Chủ máy chưa bật chia sẻ in"; so mật khẩu chia sẻ → set pfh_session (+pfh_client),
+              {"ok": true, "role": "user"}
+  sai → 401 "Sai mật khẩu"
+POST /api/logout           xoá cookie session của kênh hiện tại (giữ pfh_client)
+
+GET /api/me → thêm "role": "admin"|"user"
+
+GET /api/settings (admin)
+→ {"share_enabled": bool,
+   "public_url": str,                       // PUBLIC_URL hoặc ""
+   "admin_port": int,                       // 0 nếu tắt
+   "admin_networks": [str],                 // CIDR đã mở rộng
+   "tailscale": {"detected": bool, "ips": [str], "dns_name": str|null},   // dns_name từ `tailscale status --json` Self.DNSName (bỏ dấu chấm cuối), null nếu không có
+   "admin_urls": [str],                     // vd http://127.0.0.1:8081, http://100.x.y.z:8080, http://name.tailnet.ts.net:8080
+   "user_sessions": int}                    // số session user còn hạn
+
+PUT /api/settings/share-password {"password": str}   (8..200 ký tự, sai → 400)
+  → lưu hash, thu hồi mọi session user, {"ok": true}
+DELETE /api/settings/share-password  → tắt chia sẻ, thu hồi session user, {"ok": true}
+POST /api/settings/revoke-users      → thu hồi session user, {"ok": true, "revoked": int}
+```
+
+Hub check mới `admin_access` (trong hubchecks): `ok` nếu tailnet phát hiện được hoặc admin port bật, ghi rõ
+URL quản trị; `warn` nếu `ADMIN_NETWORKS=none` và `ADMIN_PORT=0` (không còn cách quản trị).
+
+## 5. Web
+
+Khởi động: `GET /api/whoami`.
+- Kênh `admin`: chưa đăng nhập → màn hình "Đăng nhập quản trị" (mật khẩu APP_PASSWORD). Sau đăng nhập, nav:
+  **In**, **Lịch sử in** (tất cả, cột/nhãn "của tôi"), **Thiết bị** (agent + chẩn đoán như hiện tại),
+  **Cài đặt** (bật/đổi/tắt mật khẩu chia sẻ có nút tạo ngẫu nhiên + sao chép, nút thu hồi mọi phiên người dùng,
+  danh sách URL quản trị, link công khai PUBLIC_URL để gửi người dùng, trạng thái Tailscale).
+  Badge "Quản trị" trên header.
+- Kênh `print`: `share_enabled=false` → màn "Chủ máy chưa bật chia sẻ in" (không có ô mật khẩu, không gợi ý URL quản trị).
+  Ngược lại → "Đăng nhập" bằng mật khẩu chia sẻ. Sau đăng nhập, nav: **In**, **Lịch sử của tôi**. Không có
+  Thiết bị/Cài đặt, không có nút "In thử" / "Chẩn đoán". Chọn máy in vẫn hiện trạng thái (online/lỗi) nhưng thông
+  báo lỗi kèm "Liên hệ chủ máy".
+- Bất kỳ 401 nào → quay lại màn đăng nhập của kênh; 404 từ endpoint admin trên kênh print không bao giờ xảy ra vì UI không gọi.
+
+## 6. Triển khai
+
+- Native installers (linux/macos/windows): ghi `ADMIN_PORT=8081`, `TAILNET_BIND=auto` vào file env; in ra URL quản trị
+  (localhost:8081 + gợi ý Tailscale) và hướng dẫn đặt mật khẩu chia sẻ trong trang Cài đặt.
+- Docker: entrypoint chạy hub với `ADMIN_HOST=0.0.0.0 ADMIN_PORT=8001 TAILNET_BIND=off`; compose map
+  `127.0.0.1:8081:8001`; chú thích: muốn quản trị qua Tailscale thì thêm mapping `<tailscale-ip>:8081:8001`.
+- `.env.example`, README: mục "Quản trị & chia sẻ" giải thích mô hình 2 kênh, SSH tunnel
+  `ssh -L 8081:127.0.0.1:8081 user@vps`, và cảnh báo không đưa cổng 8081 ra Internet/proxy.
+
+## 7. Ghi chú triển khai (server)
+
+- `app/channel.py`: `classify(scope)`, `wrap(app, forced)`, `channel_of(scope)`, `tailscale_info()` (cache 60 s, blocking, gọi qua thread).
+  `main.py` xuất `public_app` (forced=None) và `admin_app` (forced="admin"); `app` thô (không wrapper) luôn là kênh `print`.
+  `FORWARDED_ALLOW_IPS` được đọc lúc `wrap()` (import `app.main`), sau khi envfile đã nạp.
+- Cookie đọc theo kênh: admin `pfh_admin`, print `pfh_session`; token chỉ hợp lệ khi `sessions.role` khớp kênh (cookie admin
+  chép sang kênh print vô hiệu). `auth.COOKIE` cũ đã bỏ, thay bằng `ADMIN_COOKIE` / `USER_COOKIE` / `CLIENT_COOKIE`.
+- `UploadGuard` trả 404 sớm cho đường dẫn chỉ-admin trên kênh print (không đọc body) và 401 sớm theo cookie của kênh;
+  `GET /api/whoami` được miễn xác thực. Routes vẫn kiểm tra lại (`require_admin`).
+- Mật khẩu chia sẻ không được trùng `APP_PASSWORD` (400). `SHARE_PASSWORD` ngoài 8..200 ký tự bị bỏ qua kèm cảnh báo.
+  Kiểm tra scrypt chạy trong thread; đăng nhập kênh print khi chia sẻ tắt trả 403 trước limiter.
+- Admin: `admin` xem/huỷ mọi job, mở mọi upload; job tạo bởi "In thử" có owner `admin`; job/upload cũ trước nâng cấp có owner rỗng
+  (chỉ admin thấy). `mine` = `job.owner == owner của người gọi`.
+- `admin_urls`: `http://ADMIN_HOST:ADMIN_PORT` (host wildcard -> 127.0.0.1) cộng `http://<ip-tailscale>:PORT` / MagicDNS khi
+  `ADMIN_NETWORKS` chứa dải tailscale và phát hiện được Tailscale. Trong Docker, URL đầu tiên dùng cổng trong container (8001),
+  còn cổng thật ở host là 8081 theo mapping.
+- `admin_access` (hubchecks): `ok` nếu có ít nhất một URL quản trị; `warn` nếu không còn URL nào (ADMIN_PORT=0 và không có tailnet).
+- `ADMIN_PORT == PORT`: bỏ listener quản trị riêng (log cảnh báo). Bind lỗi ở listener phụ chỉ log; ở listener chính thì thoát.
+  Tín hiệu SIGINT/SIGTERM (Windows: SIGINT/SIGBREAK) do `__main__` xử lý chung cho mọi server; Ctrl+C lần hai ép thoát.

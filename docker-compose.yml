@@ -8,6 +8,10 @@ services:
       # On Coolify, remove this block and set the domain in Coolify instead.
       # For quick LAN-only testing change to "8080:8000".
       - "127.0.0.1:8080:8000"
+      # Admin channel (settings, devices). NEVER publish it to the Internet or put it behind a proxy.
+      # Localhost only: reach it with `ssh -L 8081:127.0.0.1:8081 user@server` and open http://127.0.0.1:8081.
+      # To administer over Tailscale instead, add: - "<tailscale-ip>:8081:8001"
+      - "127.0.0.1:8081:8001"
     env_file: .env
     volumes:
       # Brother printer plugged into THIS machine via USB (bind whole bus so re-plugging works)

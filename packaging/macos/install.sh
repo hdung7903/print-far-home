@@ -213,6 +213,8 @@ default_env HOST 127.0.0.1
 default_env PORT 8080
 default_env LOCAL_AGENT_MODE spawn
 default_env ENABLE_LOCAL_AGENT true
+default_env ADMIN_PORT 8081
+default_env TAILNET_BIND auto
 default_env DATA_DIR "$DATA"
 default_env PFH_AUTO_SETUP false
 [ -z "$LISTEN" ] || set_env HOST "$LISTEN"
@@ -292,6 +294,8 @@ if [ -n "$NEW_PASSWORD" ]; then
 else
   echo " Mật khẩu: giữ nguyên như lần cài trước (xem APP_PASSWORD trong $ENV_FILE)"
 fi
+echo " Quản trị: http://127.0.0.1:$(get_env ADMIN_PORT)  (chỉ trên máy này; hoặc qua Tailscale: http://<ip-tailscale>:$PORT_V)"
+echo " Mẹo: vào Cài đặt > Mật khẩu chia sẻ để đặt mật khẩu cho người khác vào trang tải file/in."
 echo " Cấu hình: $ENV_FILE   Log: $LOG"
 echo "================================================"
 exit 0

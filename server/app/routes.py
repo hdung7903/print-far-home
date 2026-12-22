@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 import secrets
 import time
@@ -12,11 +13,12 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import agent_ws, auth, config, convert, db, hub, hubchecks, pdfprep, pdfwork, uploads
+from . import agent_ws, auth, channel, config, convert, db, hub, hubchecks, pdfprep, pdfwork, uploads
 
 log = logging.getLogger("pfh.routes")
 router = APIRouter()
-protected = APIRouter(dependencies=[Depends(auth.require_auth)])
+protected = APIRouter(dependencies=[Depends(auth.require_user)])
+admin_only = APIRouter(dependencies=[Depends(auth.require_admin)])
 
 DUPLEX = ("one-sided", "two-sided-long-edge", "two-sided-short-edge")
 COLOR = ("auto", "monochrome", "color")
@@ -34,28 +36,54 @@ class LoginBody(BaseModel):
     password: str
 
 
+def _set_cookie(request: Request, response: Response, name: str, value: str, max_age: int) -> None:
+    # Secure when the request is https (after trusted proxy headers) or when forced on the print channel.
+    secure = request.url.scheme == "https" or (config.COOKIE_SECURE and channel.channel_of(request.scope) == "print")
+    response.set_cookie(name, value, max_age=max_age, httponly=True, samesite="strict", secure=secure)
+
+
+@router.get("/api/whoami")
+def whoami(request: Request):
+    ch = channel.channel_of(request.scope)
+    p = auth.current(request)
+    return {"channel": ch, "authenticated": p is not None, "role": p["role"] if p else None,
+            "share_enabled": auth.share_enabled()}
+
+
 @router.post("/api/login")
 async def login(body: LoginBody, request: Request, response: Response):
+    ch = channel.channel_of(request.scope)
+    role = auth.role_for(ch)
+    if role == "user" and not auth.share_enabled():
+        raise HTTPException(403, "Chủ máy chưa bật chia sẻ in")
     ip = request.client.host if request.client else ""
     if auth.login_locked(ip):  # public IPs only; the password is not even checked while locked
         raise HTTPException(429, auth.LOCK_MESSAGE.format(m=auth.lock_minutes(ip)))
     try:
-        ok = await asyncio.wait_for(auth.attempt_login(ip, body.password), 20)
+        ok = await asyncio.wait_for(auth.attempt_login(ip, body.password, role), 20)
     except auth.LoginBusy:
         raise HTTPException(429, auth.BUSY_MESSAGE)
     except asyncio.TimeoutError:
         raise HTTPException(429, "Máy chủ đang bận, thử lại sau")
     if not ok:
         raise HTTPException(401, "Sai mật khẩu")
-    response.set_cookie(auth.COOKIE, auth.make_token(), max_age=config.SESSION_HOURS * 3600,
-                        httponly=True, samesite="strict", secure=config.COOKIE_SECURE)
-    return {"ok": True}
+    if role == "admin":
+        owner = auth.ADMIN_OWNER
+    else:
+        cid = request.cookies.get(auth.CLIENT_COOKIE)
+        if not auth.valid_client_id(cid):
+            cid = auth.new_client_id()
+        owner = db.sha(cid)
+        _set_cookie(request, response, auth.CLIENT_COOKIE, cid, 365 * 24 * 3600)
+    _set_cookie(request, response, auth.cookie_name(ch), auth.make_token(role, owner), config.SESSION_HOURS * 3600)
+    return {"ok": True, "role": role}
 
 
 @router.post("/api/logout")
 def logout(request: Request, response: Response):
-    auth.revoke(request.cookies.get(auth.COOKIE))
-    response.delete_cookie(auth.COOKIE)
+    name = auth.cookie_name(channel.channel_of(request.scope))
+    auth.revoke(request.cookies.get(name))
+    response.delete_cookie(name)
     return {"ok": True}
 
 
@@ -65,9 +93,9 @@ def healthz():
 
 
 @protected.get("/api/me")
-def me():
-    return {"ok": True, "max_upload_mb": config.MAX_UPLOAD_MB, "office_supported": bool(config.SOFFICE),
-            "extensions": convert.allowed_extensions()}
+def me(p: dict = Depends(auth.require_user)):
+    return {"ok": True, "role": p["role"], "max_upload_mb": config.MAX_UPLOAD_MB,
+            "office_supported": bool(config.SOFFICE), "extensions": convert.allowed_extensions()}
 
 
 # ---------------------------------------------------------------- agents / printers
@@ -97,15 +125,52 @@ def agent_dict(row) -> dict:
             "created_at": row["created_at"], "printers": _printers(row)}
 
 
-def install_base_url() -> str:
-    """URL baked into agent install commands. Never derived from request headers (spoofable)."""
+def _public_target() -> dict:
     u = config.PUBLIC_URL
     if not u:
-        raise HTTPException(400, "Cần đặt PUBLIC_URL (vd: https://print.example.com) trong .env để tạo lệnh cài agent")
+        return {"available": False, "url": "", "reason": "Chưa đặt PUBLIC_URL (vd: https://print.example.com) trong .env"}
     if not u.startswith("https://") and not config.ALLOW_HTTP_INSTALL:
-        raise HTTPException(400, "Lệnh cài agent chạy với quyền root nên chỉ được phát qua HTTPS. "
-                                 "Hãy dùng PUBLIC_URL=https://..., hoặc đặt ALLOW_HTTP_INSTALL=true nếu chỉ dùng trong mạng LAN tin cậy")
-    return u
+        return {"available": False, "url": u,
+                "reason": "Lệnh cài agent chạy với quyền root nên chỉ được phát qua HTTPS. Hãy dùng PUBLIC_URL=https://..., "
+                          "hoặc đặt ALLOW_HTTP_INSTALL=true nếu chỉ dùng trong mạng LAN tin cậy"}
+    return {"available": True, "url": u, "reason": ""}
+
+
+def _tailnet_target() -> dict:
+    """Hub URL inside the tailnet. Plain http is acceptable there: WireGuard encrypts and authenticates
+    every peer, and the tarball is still pinned by PFH_SHA256. Never derived from request headers."""
+    if config.TAILNET_URL:
+        return {"available": True, "url": config.TAILNET_URL, "reason": ""}
+    if not channel.includes_tailscale():
+        return {"available": False, "url": "", "reason": "ADMIN_NETWORKS không gồm dải Tailscale"}
+    ips = [ip for ip in channel.tailscale_ips() if ":" not in ip]
+    if not ips:
+        return {"available": False, "url": "", "reason": "Không phát hiện Tailscale trên máy chủ (cài Tailscale và chạy `tailscale up`)"}
+    host = os.environ.get("HOST", "127.0.0.1")
+    if host not in ("0.0.0.0", "::") and _tailnet_bind_off():
+        return {"available": False, "url": "",
+                "reason": "Hub không nghe trên địa chỉ Tailscale (TAILNET_BIND=off). Đặt TAILNET_URL=http://<ip-tailscale>:<cổng> nếu đã map cổng"}
+    return {"available": True, "url": f"http://{ips[0]}:{config.PORT}", "reason": ""}
+
+
+def _tailnet_bind_off() -> bool:
+    return config.TAILNET_BIND.strip().lower() in ("off", "0", "false", "no", "none")
+
+
+def install_targets() -> dict:
+    return {"public": _public_target(), "tailscale": _tailnet_target()}
+
+
+def install_base_url(via: str | None) -> tuple[str, bool]:
+    """(url, is_tailnet) baked into agent install commands."""
+    t = install_targets()
+    if via is None:  # auto: public HTTPS first, then the tailnet
+        via = "public" if t["public"]["available"] or not t["tailscale"]["available"] else "tailscale"
+    if via not in t:
+        raise HTTPException(400, "Kiểu kết nối không hợp lệ")
+    if not t[via]["available"]:
+        raise HTTPException(400, t[via]["reason"])
+    return t[via]["url"], via == "tailscale"
 
 
 _tar_hash: tuple[float, str] | None = None
@@ -125,35 +190,43 @@ def agent_tarball_sha256() -> str:
 
 class AgentBody(BaseModel):
     name: str
+    via: str | None = None  # "public" | "tailscale" | None (auto)
 
 
-@protected.get("/api/agents")
+@admin_only.get("/api/agents/install-targets")
+async def get_install_targets():
+    return await asyncio.to_thread(install_targets)
+
+
+@admin_only.get("/api/agents")
 def list_agents():
     return [agent_dict(r) for r in db.q("SELECT * FROM agents ORDER BY created_at")]
 
 
-@protected.post("/api/agents")
-def create_agent(body: AgentBody):
+@admin_only.post("/api/agents")
+async def create_agent(body: AgentBody):
     name = body.name.strip()[:60]
     if not name:
         raise HTTPException(400, "Tên máy không được để trống")
-    u = install_base_url()
+    u, tailnet = await asyncio.to_thread(install_base_url, body.via)
+    allow = " PFH_ALLOW_HTTP=1" if tailnet and u.startswith("http://") else ""
     h = agent_tarball_sha256()
     token = secrets.token_urlsafe(32)
     agent_id = uuid.uuid4().hex[:12]
     db.x("INSERT INTO agents(id,name,token_sha256,created_at) VALUES(?,?,?,?)",
          (agent_id, name, db.sha(token), time.time()))
     install = {
-        "linux": f"curl -fsSL {u}/agent/install.sh | sudo PFH_SERVER={u} PFH_TOKEN={token} PFH_SHA256={h} sh",
+        "linux": f"curl -fsSL {u}/agent/install.sh | sudo{allow} PFH_SERVER={u} PFH_TOKEN={token} PFH_SHA256={h} sh",
         "docker": (f"docker run -d --name pfh-agent --restart unless-stopped -v /dev/bus/usb:/dev/bus/usb "
                    f"--device-cgroup-rule='c 189:* rmw' -e PFH_SERVER={u} -e PFH_TOKEN={token} pfh-agent"),
         "windows": (f"$env:PFH_SERVER='{u}'; $env:PFH_TOKEN='{token}'; $env:PFH_SHA256='{h}'; "
                     f"irm {u}/agent/install.ps1 | iex"),
     }
-    return {"agent": agent_dict(db.agent_by_id(agent_id)), "token": token, "install": install}
+    return {"agent": agent_dict(db.agent_by_id(agent_id)), "token": token, "install": install,
+            "via": "tailscale" if tailnet else "public", "server_url": u}
 
 
-@protected.delete("/api/agents/{agent_id}")
+@admin_only.delete("/api/agents/{agent_id}")
 async def delete_agent(agent_id: str):
     if agent_id == "local":
         raise HTTPException(400, "Không thể xóa máy chủ cục bộ")
@@ -167,7 +240,7 @@ async def delete_agent(agent_id: str):
     return {"ok": True}
 
 
-@protected.post("/api/agents/{agent_id}/diagnose")
+@admin_only.post("/api/agents/{agent_id}/diagnose")
 async def diagnose_agent(agent_id: str):
     if not db.agent_by_id(agent_id):
         raise HTTPException(404, "Không tìm thấy máy")
@@ -201,8 +274,10 @@ def _source_type(ext: str) -> str:
     return SOURCE_TYPES.get(ext, "office")
 
 
-def _upload_row(upload_id: str):
+def _upload_row(upload_id: str, p: dict):
     r = db.q1("SELECT * FROM uploads WHERE id=?", (upload_id,))
+    if r and p["role"] != "admin" and r["owner"] != p["owner"]:
+        r = None  # other users' uploads do not exist for you
     if not r or r["expires_at"] < time.time() or not Path(r["file_path"]).is_file():
         raise HTTPException(404, "Không tìm thấy file đã tải lên (có thể đã hết hạn), hãy tải lại")
     return r
@@ -210,7 +285,7 @@ def _upload_row(upload_id: str):
 
 @protected.post("/api/uploads")
 async def create_upload(file: UploadFile = File(...), single_page_sheets: str = Form("false"),
-                        paper_hint: str = Form("")):
+                        paper_hint: str = Form(""), p: dict = Depends(auth.require_user)):
     filename = convert.safe_name(file.filename)
     ext = Path(filename).suffix.lower()
     if ext not in convert.allowed_extensions():
@@ -233,28 +308,28 @@ async def create_upload(file: UploadFile = File(...), single_page_sheets: str = 
     finally:
         tmp.unlink(missing_ok=True)
     now = time.time()
-    db.x("INSERT INTO uploads(id,filename,size,source_type,pages,orientation,created_at,expires_at,file_path) "
-         "VALUES(?,?,?,?,?,?,?,?,?)",
+    db.x("INSERT INTO uploads(id,filename,size,source_type,pages,orientation,created_at,expires_at,file_path,owner) "
+         "VALUES(?,?,?,?,?,?,?,?,?,?)",
          (upload_id, filename, out.stat().st_size, _source_type(ext), pages, orient, now,
-          now + config.UPLOAD_TTL, str(out)))
+          now + config.UPLOAD_TTL, str(out), p["owner"]))
     return {"upload": db.upload_dict(db.q1("SELECT * FROM uploads WHERE id=?", (upload_id,)))}
 
 
 @protected.get("/api/uploads/{upload_id}")
-def get_upload(upload_id: str):
-    return {"upload": db.upload_dict(_upload_row(upload_id))}
+def get_upload(upload_id: str, p: dict = Depends(auth.require_user)):
+    return {"upload": db.upload_dict(_upload_row(upload_id, p))}
 
 
 @protected.get("/api/uploads/{upload_id}/pdf")
-def get_upload_pdf(upload_id: str):
-    r = _upload_row(upload_id)
+def get_upload_pdf(upload_id: str, p: dict = Depends(auth.require_user)):
+    r = _upload_row(upload_id, p)
     return FileResponse(r["file_path"], media_type="application/pdf", content_disposition_type="inline",
                         filename=Path(r["filename"]).stem + ".pdf")
 
 
 @protected.get("/api/uploads/{upload_id}/pages/{n}.png")
-async def get_upload_page(upload_id: str, n: int, w: int = 320):
-    r = _upload_row(upload_id)
+async def get_upload_page(upload_id: str, n: int, w: int = 320, p: dict = Depends(auth.require_user)):
+    r = _upload_row(upload_id, p)
     if not 1 <= n <= r["pages"]:
         raise HTTPException(404, "Không có trang này")
     if not 80 <= w <= 1200:
@@ -268,8 +343,9 @@ async def get_upload_page(upload_id: str, n: int, w: int = 320):
 
 
 @protected.delete("/api/uploads/{upload_id}")
-def delete_upload(upload_id: str):
-    if not db.q1("SELECT 1 FROM uploads WHERE id=?", (upload_id,)):
+def delete_upload(upload_id: str, p: dict = Depends(auth.require_user)):
+    r = db.q1("SELECT owner FROM uploads WHERE id=?", (upload_id,))
+    if not r or (p["role"] != "admin" and r["owner"] != p["owner"]):
         raise HTTPException(404, "Không tìm thấy file đã tải lên")
     uploads.remove_upload_files(upload_id)
     db.x("DELETE FROM uploads WHERE id=?", (upload_id,))
@@ -372,14 +448,19 @@ def check_capabilities(caps: dict | None, o: dict) -> None:
 
 
 def _create_job(kind: str, filename: str, size: int, agent, printer_id: str, opts: dict,
-                job_id: str | None = None, file_path: str | None = None, pages: int = 1) -> dict:
+                job_id: str | None = None, file_path: str | None = None, pages: int = 1,
+                owner: str = auth.ADMIN_OWNER) -> str:
     job_id = job_id or uuid.uuid4().hex[:16]
     now = time.time()
     db.x("INSERT INTO jobs(id,kind,filename,size,agent_id,agent_name,printer_id,options_json,status,message,"
-         "created_at,updated_at,file_path,pages) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+         "created_at,updated_at,file_path,pages,owner) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
          (job_id, kind, filename, size, agent["id"], agent["name"], printer_id, json.dumps(opts),
-          "queued", "", now, now, file_path, pages))
+          "queued", "", now, now, file_path, pages, owner))
     return job_id
+
+
+def _job(r, p: dict) -> dict:
+    return {**db.job_dict(r), "mine": r["owner"] == p["owner"]}
 
 
 class TestBody(BaseModel):
@@ -387,14 +468,14 @@ class TestBody(BaseModel):
     printer_id: str
 
 
-@protected.post("/api/printers/test")
+@admin_only.post("/api/printers/test")
 async def test_print(body: TestBody):
     agent = db.agent_by_id(body.agent_id)
     if not agent:
         raise HTTPException(404, "Không tìm thấy máy")
     jid = _create_job("test", "Trang in thử", 0, agent, body.printer_id, dict(DEFAULT_OPTS))
     await hub.dispatch(jid)
-    return {"job": db.job_dict(db.q1("SELECT * FROM jobs WHERE id=?", (jid,)))}
+    return {"job": _job(db.q1("SELECT * FROM jobs WHERE id=?", (jid,)), {"owner": auth.ADMIN_OWNER})}
 
 
 class JobBody(BaseModel):
@@ -405,13 +486,13 @@ class JobBody(BaseModel):
 
 
 @protected.post("/api/jobs")
-async def create_job(body: JobBody):
+async def create_job(body: JobBody, p: dict = Depends(auth.require_user)):
     agent = db.agent_by_id(body.agent_id)
     if not agent:
         raise HTTPException(404, "Không tìm thấy máy")
     if not body.printer_id.strip():
         raise HTTPException(400, "Chưa chọn máy in")
-    up = _upload_row(body.upload_id)
+    up = _upload_row(body.upload_id, p)
     opts = normalize_options(body.options)
     check_capabilities(_printer_caps(agent, body.printer_id), opts)
 
@@ -423,23 +504,67 @@ async def create_job(body: JobBody):
     except BaseException:
         out.unlink(missing_ok=True)
         raise
-    _create_job("file", up["filename"], out.stat().st_size, agent, body.printer_id, opts, job_id, str(out), pages)
+    _create_job("file", up["filename"], out.stat().st_size, agent, body.printer_id, opts, job_id, str(out), pages, p["owner"])
     await hub.dispatch(job_id)
-    return {"job": db.job_dict(db.q1("SELECT * FROM jobs WHERE id=?", (job_id,)))}
+    return {"job": _job(db.q1("SELECT * FROM jobs WHERE id=?", (job_id,)), p)}
 
 
 @protected.get("/api/jobs")
-def list_jobs(limit: int = 50):
+def list_jobs(limit: int = 50, p: dict = Depends(auth.require_user)):
     limit = max(1, min(limit, 500))
-    return [db.job_dict(r) for r in db.q("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,))]
+    if p["role"] == "admin":
+        rows = db.q("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,))
+    else:
+        rows = db.q("SELECT * FROM jobs WHERE owner=? ORDER BY created_at DESC LIMIT ?", (p["owner"], limit))
+    return [_job(r, p) for r in rows]
 
 
 @protected.delete("/api/jobs/{job_id}")
-async def cancel_job(job_id: str):
-    if not db.q1("SELECT 1 FROM jobs WHERE id=?", (job_id,)):
+async def cancel_job(job_id: str, p: dict = Depends(auth.require_user)):
+    r = db.q1("SELECT owner FROM jobs WHERE id=?", (job_id,))
+    if not r or (p["role"] != "admin" and r["owner"] != p["owner"]):
         raise HTTPException(404, "Không tìm thấy tác vụ")
     await hub.cancel_job(job_id)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- settings (admin only)
+
+class ShareBody(BaseModel):
+    password: str
+
+
+@admin_only.get("/api/settings")
+async def get_settings():
+    info = await asyncio.to_thread(channel.tailscale_info) if channel.includes_tailscale() else \
+        {"ips": [], "dns_name": None}
+    return {"share_enabled": auth.share_enabled(), "public_url": config.PUBLIC_URL,
+            "admin_port": config.ADMIN_PORT,
+            "admin_networks": [str(n) for n in channel.networks()],
+            "tailscale": {"detected": bool(info["ips"]), "ips": info["ips"], "dns_name": info["dns_name"]},
+            "admin_urls": channel.admin_urls(info), "user_sessions": auth.user_session_count()}
+
+
+@admin_only.put("/api/settings/share-password")
+async def put_share_password(body: ShareBody):
+    pw = body.password
+    if not auth.SHARE_MIN <= len(pw) <= auth.SHARE_MAX:
+        raise HTTPException(400, f"Mật khẩu chia sẻ phải dài từ {auth.SHARE_MIN} đến {auth.SHARE_MAX} ký tự")
+    if auth.check_password(pw):
+        raise HTTPException(400, "Mật khẩu chia sẻ phải khác mật khẩu quản trị")
+    await asyncio.to_thread(auth.set_share, pw)
+    return {"ok": True}
+
+
+@admin_only.delete("/api/settings/share-password")
+def delete_share_password():
+    auth.clear_share()
+    return {"ok": True}
+
+
+@admin_only.post("/api/settings/revoke-users")
+def revoke_users():
+    return {"ok": True, "revoked": auth.revoke_users()}
 
 
 # ---------------------------------------------------------------- agent HTTP
@@ -464,3 +589,4 @@ def agent_dist(filename: str):
 
 
 router.include_router(protected)
+router.include_router(admin_only)

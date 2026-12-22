@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 
-from . import config, proxycheck
+from . import channel, config, proxycheck
 from .safe_env import safe_env
 
 
@@ -15,6 +15,16 @@ def _chk(id_, title, status, detail, fix=None) -> dict:
     if fix:
         d["fix"] = fix
     return d
+
+
+def _admin_access() -> dict:
+    ts = channel.tailscale_info() if channel.includes_tailscale() else {"ips": [], "dns_name": None}
+    urls = channel.admin_urls(ts)
+    if urls:
+        return _chk("admin_access", "Truy cập quản trị", "ok", "Mở trang quản trị tại: " + ", ".join(urls))
+    return _chk("admin_access", "Truy cập quản trị", "warn",
+                "Không còn cách nào vào trang quản trị (ADMIN_PORT=0 và không phát hiện Tailscale)",
+                "Đặt ADMIN_PORT=8081, hoặc cài Tailscale và để ADMIN_NETWORKS=tailscale")
 
 
 def run() -> list[dict]:
@@ -66,6 +76,7 @@ def run() -> list[dict]:
                         "CHỈ khi một trong các địa chỉ trên đúng là reverse proxy của bạn (vd container Traefik/Caddy, "
                         "cloudflared), đặt FORWARDED_ALLOW_IPS=<địa chỉ đó> rồi khởi động lại. Nếu không dùng proxy, "
                         "bỏ qua cảnh báo này — đừng thêm địa chỉ lạ vào FORWARDED_ALLOW_IPS."))
+    out.append(_admin_access())
     out.append(_chk("hub_os", "Hệ điều hành của hub", "info",
                     f"{platform.system()} {platform.release()} ({platform.machine()}), Python {sys.version.split()[0]}"))
     return out

@@ -54,6 +54,6 @@ RUN useradd --system --create-home --home-dir /home/pfh --shell /usr/sbin/nologi
     && usermod -aG lpadmin pfh \
     && chmod +x /entrypoint.sh && mkdir -p /data && chown pfh:pfh /data
 
-EXPOSE 8000
+EXPOSE 8000 8001
 HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/healthz')" || exit 1
 ENTRYPOINT ["/entrypoint.sh"]

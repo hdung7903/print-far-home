@@ -22,6 +22,8 @@ The hub converts EVERY upload to PDF (LibreOffice for office/txt, Pillow for ima
 APP_PASSWORD, SECRET_KEY, COOKIE_SECURE, MAX_UPLOAD_MB (50), SESSION_HOURS (720), DATA_DIR (/data),
 WEB_DIST (/srv/web/dist), LOCAL_AGENT_TOKEN (if set, hub ensures an agent row id="local", name="Máy chủ (USB)" with this token),
 PUBLIC_URL (optional, used in install commands shown in UI; else derived from request).
+Admin channel / share password env vars (ADMIN_PORT, ADMIN_HOST, ADMIN_NETWORKS, TAILNET_BIND, SHARE_PASSWORD) and the
+two-channel auth model (admin cookie `pfh_admin`, print cookie `pfh_session`, per-endpoint permissions) are defined in CONTRACT-v3.md, which supersedes the single-cookie description below.
 
 ## Web API (cookie `pfh_session`, all JSON unless noted; errors -> `{"detail": "<Vietnamese message>"}`)
 - `POST /api/login {password}` -> `{ok}` (sets httponly samesite=strict cookie). Wrong -> 401 after ~1.5s delay. 10 failures / 10 min from one public client IP -> that IP gets 429 for a flat 5 min (no escalation). Private/loopback/link-local peers (usually a shared proxy) are never locked, only delayed +2 s per failure beyond 10. A global cap of 300 failures / 10 min only adds +3 s to failed attempts; a correct password always succeeds. Existing sessions are unaffected.

@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient  # noqa: E402
 from PIL import Image  # noqa: E402
 
-from app.main import app  # noqa: E402
+from app.main import admin_app, app, public_app  # noqa: E402,F401
 
 
 def make_pdf() -> bytes:
@@ -32,11 +32,11 @@ def upload(c, agent_id, name="a.pdf", data=None, printer_id="p1", **opts):
 
 
 def test_flow():
-    with TestClient(app, base_url="https://testserver") as c:
+    with TestClient(admin_app, base_url="https://testserver") as c:
         assert c.get("/healthz").json() == {"ok": True}
         assert c.get("/api/me").status_code == 401
         assert c.post("/api/login", json={"password": "bad"}).status_code == 401
-        assert c.post("/api/login", json={"password": "secret-pass-123"}).json() == {"ok": True}
+        assert c.post("/api/login", json={"password": "secret-pass-123"}).json() == {"ok": True, "role": "admin"}
         me = c.get("/api/me").json()
         assert ".pdf" in me["extensions"] and ".png" in me["extensions"]
 
@@ -122,21 +122,24 @@ def test_flow():
 
 def test_security_rules():
     from app import auth, config
-    with TestClient(app, base_url="https://testserver") as c:
+    with TestClient(admin_app, base_url="https://testserver") as c:
         # session revoked on logout (cookie replay fails)
         assert c.post("/api/login", json={"password": "secret-pass-123"}).status_code == 200
-        cookie = c.cookies.get(auth.COOKIE)
+        cookie = c.cookies.get(auth.ADMIN_COOKIE)
         c.post("/api/logout")
-        c.cookies.set(auth.COOKIE, cookie)
+        c.cookies.set(auth.ADMIN_COOKIE, cookie)
         assert c.get("/api/me").status_code == 401
 
         # forged / garbage cookie
-        c.cookies.set(auth.COOKIE, "9999999999.deadbeef")
+        c.cookies.set(auth.ADMIN_COOKIE, "9999999999.deadbeef")
         assert c.get("/api/me").status_code == 401
 
         # install commands refused over plain http
         assert c.post("/api/login", json={"password": "secret-pass-123"}).status_code == 200
         old = config.PUBLIC_URL
+        from app import channel
+        real_ips = channel.tailscale_ips
+        channel.tailscale_ips = lambda refresh=False: []  # no tailnet fallback on dev machines with Tailscale
         try:
             config.PUBLIC_URL = "http://print.example.com"
             assert c.post("/api/agents", json={"name": "x"}).status_code == 400
@@ -144,6 +147,7 @@ def test_security_rules():
             assert c.post("/api/agents", json={"name": "x"}).status_code == 400
         finally:
             config.PUBLIC_URL = old
+            channel.tailscale_ips = real_ips
 
         # (login lockout: see test_login_limiter_per_ip)
         auth.reset_limiter()
@@ -171,7 +175,7 @@ def _status(c, jid):
 def test_upload_guard():
     import time
     from app import config
-    with TestClient(app, base_url="https://testserver") as c:
+    with TestClient(admin_app, base_url="https://testserver") as c:
         big = b"x" * (3 * 1024 * 1024)
         old = config.MAX_UPLOAD_MB
         config.MAX_UPLOAD_MB = 1
@@ -194,7 +198,7 @@ def test_upload_guard():
 
 
 def test_powershell_command_and_bad_printers():
-    with TestClient(app, base_url="https://testserver") as c:
+    with TestClient(admin_app, base_url="https://testserver") as c:
         _login(c)
         aid, hdr, r = _mk_agent(c)
         w = r["install"]["windows"]
@@ -214,7 +218,7 @@ def test_powershell_command_and_bad_printers():
 def test_status_non_regression_and_dispatch_after_cancel():
     import asyncio
     from app import db, hub
-    with TestClient(app, base_url="https://testserver") as c:
+    with TestClient(admin_app, base_url="https://testserver") as c:
         _login(c)
         aid, hdr, _ = _mk_agent(c)
         jid = upload(c, aid).json()["job"]["id"]  # queued (offline)
@@ -251,7 +255,7 @@ def test_status_non_regression_and_dispatch_after_cancel():
 
 
 def test_canceling_flow_and_resend_on_reconnect():
-    with TestClient(app, base_url="https://testserver") as c:
+    with TestClient(admin_app, base_url="https://testserver") as c:
         _login(c)
         aid, hdr, _ = _mk_agent(c)
         with c.websocket_connect("/api/agent/ws", headers=hdr) as ws:
@@ -287,7 +291,7 @@ def test_timeout_sweep():
     import time
     from app import db, hub
     hub.STARTED_AT = time.time() - 3 * 3600  # past the post-restart grace period
-    with TestClient(app, base_url="https://testserver") as c:
+    with TestClient(admin_app, base_url="https://testserver") as c:
         _login(c)
         aid, _, _ = _mk_agent(c)
         ids = {s: upload(c, aid).json()["job"]["id"] for s in ("queued", "sent", "printing", "canceling", "fresh")}
@@ -315,7 +319,7 @@ def test_sweep_race_and_startup_grace():
     from app import db, hub
     old_start = hub.STARTED_AT
     try:
-        with TestClient(app, base_url="https://testserver") as c:
+        with TestClient(admin_app, base_url="https://testserver") as c:
             _login(c)
             aid, _, _ = _mk_agent(c)
             jid = upload(c, aid).json()["job"]["id"]
@@ -362,8 +366,8 @@ def test_login_limiter_per_ip():
         pass
     auth.fail_delay = nodelay
     try:
-        with TestClient(app, base_url="https://testserver", client=("1.1.1.1", 5000)) as a, \
-                TestClient(app, base_url="https://testserver", client=("2.2.2.2", 5000)) as b:
+        with TestClient(admin_app, base_url="https://testserver", client=("1.1.1.1", 5000)) as a, \
+                TestClient(admin_app, base_url="https://testserver", client=("2.2.2.2", 5000)) as b:
             _login(b)  # existing session on b
             for _ in range(config.LOGIN_MAX_FAILURES):
                 assert a.post("/api/login", json={"password": "bad"}).status_code == 401
@@ -397,19 +401,19 @@ def test_login_limiter_per_ip():
 
 def test_cookie_parsing_lenient():
     from app import auth
-    with TestClient(app, base_url="https://testserver") as c:
+    with TestClient(admin_app, base_url="https://testserver") as c:
         _login(c)
-        tok = c.cookies.get(auth.COOKIE)
+        tok = c.cookies.get(auth.ADMIN_COOKIE)
         c.cookies.clear()
-        for hdrs in ([("cookie", 'theme={"d":1}; pfh_session=' + tok)],
-                     [("cookie", "pref=a b c; pfh_session=" + tok)],
-                     [("cookie", "x=1"), ("cookie", "pfh_session=" + tok)]):
+        for hdrs in ([("cookie", 'theme={"d":1}; pfh_admin=' + tok)],
+                     [("cookie", "pref=a b c; pfh_admin=" + tok)],
+                     [("cookie", "x=1"), ("cookie", "pfh_admin=" + tok)]):
             assert c.get("/api/me", headers=hdrs).status_code == 200, hdrs
         assert c.get("/api/me", headers=[("cookie", 'theme={"d":1}')]).status_code == 401
 
 
 def test_body_guard_all_api():
-    with TestClient(app, base_url="https://testserver") as c:
+    with TestClient(admin_app, base_url="https://testserver") as c:
         big = b"x" * (200 * 1024)
         # unauthenticated: 401 before body, for any /api route; login/agent routes exempt from auth
         for path in ("/api/agents", "/api/printers/test", "/api/nothing"):
@@ -439,7 +443,7 @@ def test_real_server_chunked_unauth_upload():
     env = {**os.environ, "DATA_DIR": str(d), "WEB_DIST": str(d / "nodist"), "APP_PASSWORD": "secret-pass-123"}
     server_dir = Path(__file__).resolve().parents[1]
     try:
-        proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
+        proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:admin_app", "--host", "127.0.0.1", "--port", str(port)],
                                 cwd=server_dir, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         import pytest
@@ -488,8 +492,8 @@ def test_login_limiter_shared_peer_and_global_delay():
         delays.append(extra)
     auth.fail_delay = rec
     try:
-        with TestClient(app, base_url="https://testserver", client=("10.0.0.5", 5000)) as p, \
-                TestClient(app, base_url="https://testserver", client=("8.8.8.8", 5000)) as pub:
+        with TestClient(admin_app, base_url="https://testserver", client=("10.0.0.5", 5000)) as p, \
+                TestClient(admin_app, base_url="https://testserver", client=("8.8.8.8", 5000)) as pub:
             n = config.LOGIN_MAX_FAILURES
             for _ in range(n + 5):  # private/proxy peer: never 429, slowed instead
                 assert p.post("/api/login", json={"password": "bad"}).status_code == 401
@@ -530,7 +534,7 @@ def _real_server(env_extra):
     port = sock.getsockname()[1]
     sock.close()
     env = {**os.environ, "DATA_DIR": str(d), "WEB_DIST": str(d / "nodist"), "APP_PASSWORD": "secret-pass-123", **env_extra}
-    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:admin_app", "--host", "127.0.0.1", "--port", str(port)],
                             cwd=Path(__file__).resolve().parents[1], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(150):
         try:
@@ -581,7 +585,7 @@ def test_failed_logins_serialized_and_correct_password_wins(monkeypatch):
     monkeypatch.setattr(auth, "fail_delay", delay)
 
     async def go():
-        tr = httpx.ASGITransport(app=app, client=("203.0.113.9", 1))
+        tr = httpx.ASGITransport(app=admin_app, client=("203.0.113.9", 1))
         async with httpx.AsyncClient(transport=tr, base_url="https://testserver") as c:
             n = 8
             t = time.monotonic()
@@ -590,7 +594,7 @@ def test_failed_logins_serialized_and_correct_password_wins(monkeypatch):
             assert all(r.status_code in (401, 429) for r in rs)
             assert el >= (sum(r.status_code == 401 for r in rs) - 1) * 0.05
             auth.reset_limiter()
-            tr2 = httpx.ASGITransport(app=app, client=("203.0.113.10", 1))
+            tr2 = httpx.ASGITransport(app=admin_app, client=("203.0.113.10", 1))
             async with httpx.AsyncClient(transport=tr2, base_url="https://testserver") as c2:
                 rs = await asyncio.gather(*([c.post("/api/login", json={"password": "bad"}) for _ in range(5)]
                                             + [c2.post("/api/login", json={"password": "secret-pass-123"})]))
@@ -618,7 +622,7 @@ def test_private_key_failures_serialized(monkeypatch):
 
     async def go():
         n = 8
-        cs = [httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=(f"10.0.0.{7 + i}", 1)),
+        cs = [httpx.AsyncClient(transport=httpx.ASGITransport(app=admin_app, client=(f"10.0.0.{7 + i}", 1)),
                                 base_url="https://testserver") for i in range(n)]
         try:
             t = time.monotonic()
@@ -644,7 +648,7 @@ def test_flooding_key_does_not_starve_owner(monkeypatch):
     monkeypatch.setattr(auth, "fail_delay", delay)
 
     async def go():
-        mk = lambda ip: httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=(ip, 1)),
+        mk = lambda ip: httpx.AsyncClient(transport=httpx.ASGITransport(app=admin_app, client=(ip, 1)),
                                           base_url="https://testserver")
         async with mk("10.0.0.50") as atk, mk("10.0.0.51") as owner:
             flood = [asyncio.create_task(atk.post("/api/login", json={"password": "bad"})) for _ in range(40)]

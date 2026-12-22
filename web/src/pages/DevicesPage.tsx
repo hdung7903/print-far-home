@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Stethoscope, Plus, Trash2, Monitor, Server, Apple, Terminal, AlertTriangle, Loader2, Copy, Check, X, Info, Printer as PrinterIcon } from "lucide-react";
 import { api } from "../api";
-import type { Agent, CreateAgentResult, Report } from "../types";
+import type { Agent, CreateAgentResult, Report, Via } from "../types";
 import DiagnosticsView from "../components/DiagnosticsView";
 import { CapsSummary } from "../components/CapsSummary";
 import { ConnIcon, OnlineDot, PrinterBadge } from "../components/Badges";
@@ -175,8 +175,12 @@ function AddDialog({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState("");
   const [res, setRes] = useState<CreateAgentResult | null>(null);
   const [tab, setTab] = useState<Tab>("linux");
+  const [via, setVia] = useState<Via | null>(null);
+  const targets = useQuery({ queryKey: ["install-targets"], queryFn: api.installTargets, staleTime: 30_000 });
+  const t = targets.data;
+  const chosen: Via | null = via ?? (t ? (t.public.available ? "public" : t.tailscale.available ? "tailscale" : null) : null);
   const create = useMutation({
-    mutationFn: () => api.createAgent(name.trim()),
+    mutationFn: () => api.createAgent(name.trim(), chosen ?? undefined),
     onSuccess: setRes,
     onError: (e: Error) => toast.error(e.message),
   });
@@ -192,9 +196,35 @@ function AddDialog({ onClose }: { onClose: () => void }) {
             <label className="label" htmlFor="agent-name">Tên máy tính</label>
             <input id="agent-name" className="input" autoFocus placeholder="Ví dụ: PC phòng khách" value={name} onChange={(e) => setName(e.target.value)} />
           </div>
+          <fieldset>
+            <legend className="label">Máy này kết nối về máy chủ qua</legend>
+            {targets.isLoading && <p className="text-sm text-slate-500"><Loader2 className="inline h-4 w-4 animate-spin" aria-hidden /> Đang kiểm tra…</p>}
+            {t && (
+              <div className="space-y-2">
+                {([
+                  ["tailscale", "Tailscale", "Máy cắm máy in nằm cùng tailnet với máy chủ. Không cần tên miền hay HTTPS."],
+                  ["public", "Tên miền công khai", "Máy cắm máy in ở bất kỳ đâu có Internet, qua PUBLIC_URL (HTTPS)."],
+                ] as const).map(([id, label, desc]) => {
+                  const o = t[id];
+                  return (
+                    <label key={id} className={cn("flex gap-3 rounded-xl border p-3 text-sm dark:border-slate-700",
+                      o.available ? "cursor-pointer" : "opacity-60", chosen === id && "border-indigo-500 ring-1 ring-indigo-500")}>
+                      <input type="radio" name="via" className="mt-1" disabled={!o.available} checked={chosen === id} onChange={() => setVia(id)} />
+                      <span>
+                        <span className="font-medium">{label}</span>
+                        {o.url && <span className="ml-2 font-mono text-xs text-slate-500">{o.url}</span>}
+                        <span className="block text-slate-500 dark:text-slate-400">{o.available ? desc : o.reason}</span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+            {targets.isError && <p className="text-sm text-red-600">{(targets.error as Error).message}</p>}
+          </fieldset>
           <div className="flex justify-end gap-2">
             <button type="button" className="btn-ghost" onClick={onClose}>Hủy</button>
-            <button className="btn-primary" disabled={!name.trim() || create.isPending}>
+            <button className="btn-primary" disabled={!name.trim() || !chosen || create.isPending}>
               {create.isPending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />} Tạo
             </button>
           </div>
@@ -208,6 +238,10 @@ function AddDialog({ onClose }: { onClose: () => void }) {
             <div className="label">Token (chỉ hiển thị một lần, hãy lưu lại)</div>
             <CopyBlock text={res.token} />
           </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Kết nối qua {res.via === "tailscale" ? "Tailscale" : "tên miền công khai"}: <span className="font-mono">{res.server_url}</span>
+            {res.via === "tailscale" && " — máy cắm máy in phải đang bật Tailscale và cùng tailnet."}
+          </p>
           <div>
             <div role="tablist" className="mb-2 flex gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
               {TABS.map((t) => (

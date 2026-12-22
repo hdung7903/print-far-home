@@ -6,7 +6,7 @@ import pytest
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
 
-from .test_flow import TestClient, _hello, _login, _mk_agent, app, make_pdf  # noqa: F401  (sets env first)
+from .test_flow import TestClient, _hello, _login, _mk_agent, admin_app, app, make_pdf  # noqa: F401  (sets env first)
 
 
 def pdf_pages(n, w=200, h=300) -> bytes:
@@ -43,7 +43,7 @@ def job_pdf(c, job):
 
 @pytest.fixture()
 def client():
-    with TestClient(app, base_url="https://testserver") as c:
+    with TestClient(admin_app, base_url="https://testserver") as c:
         _login(c)
         yield c
 
@@ -302,17 +302,29 @@ def test_preprocessed_includes_orientation_when_hub_rotates(tmp_path):
     assert "orientation" not in pdfprep.preprocessed_for({**base, "scaling": "fit", "orientation": "auto"})
 
 
-def test_main_passes_forwarded_allow_ips(monkeypatch):
-    import sys
-    import types
-    seen = {}
-    fake = types.SimpleNamespace(run=lambda app, **kw: seen.update(kw))
-    monkeypatch.setitem(sys.modules, "uvicorn", fake)
+def test_main_builds_servers_without_uvicorn_proxy_headers(monkeypatch):
+    import uvicorn
+    built = []
+
+    class FakeServer:
+        def __init__(self, config):
+            self.config = config
+            self.started = True
+            self.should_exit = False
+            built.append(self)
+
+        async def serve(self):
+            pass
+    monkeypatch.setattr(uvicorn, "Server", FakeServer)
     monkeypatch.setenv("FORWARDED_ALLOW_IPS", "127.0.0.1,10.0.0.0/8,fd00::/8")
+    monkeypatch.setenv("TAILNET_BIND", "off")
     monkeypatch.delenv("PFH_ENV_FILE", raising=False)
     from app import __main__ as m
+    monkeypatch.setattr(m.sys, "exit", lambda code=0: None)
     m.main()
-    assert seen["forwarded_allow_ips"] == "127.0.0.1,10.0.0.0/8,fd00::/8" and seen["proxy_headers"] is True
+    assert built[0].config.lifespan == "on" and built[0].config.port == 8080
+    assert built[1].config.lifespan == "off" and built[1].config.port == 8081
+    assert all(s.config.proxy_headers is False for s in built)
 
 
 def _one_page_pdf(w, h) -> bytes:
@@ -451,7 +463,7 @@ def test_pool_killed_on_shutdown(monkeypatch):
     called = []
     orig = pdfwork.kill_pool
     monkeypatch.setattr(pdfwork, "kill_pool", lambda: (called.append(1), orig())[1])
-    with TestClient(app):
+    with TestClient(admin_app):
         pass
     assert called and pdfwork._pool is None
     assert not [p for p in multiprocessing.active_children() if "Spawn" in p.name or "Process" in p.name]

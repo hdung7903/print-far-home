@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
 
-from . import agent_ws, auth, config, db, hub, local_agent, pdfwork, routes, uploads as uploads_mod
+from . import agent_ws, auth, channel, config, db, hub, local_agent, pdfwork, routes, uploads as uploads_mod
 from .upload_guard import UploadGuard
 
 log = logging.getLogger("pfh")
@@ -52,6 +52,7 @@ async def _purge_loop() -> None:
 @contextlib.asynccontextmanager
 async def lifespan(_: FastAPI):
     db.init()
+    auth.seed_share()
     spawn = config.ENABLE_LOCAL_AGENT and config.LOCAL_AGENT_MODE == "spawn"
     if spawn and not config.LOCAL_AGENT_TOKEN:
         config.LOCAL_AGENT_TOKEN = secrets.token_urlsafe(32)
@@ -73,6 +74,10 @@ app = FastAPI(title="Print Far Home", docs_url=None, redoc_url=None, lifespan=li
 app.add_middleware(UploadGuard)
 app.include_router(agent_ws.router)
 app.include_router(routes.router)
+
+
+public_app = channel.wrap(app, None)    # channel from the socket (print unless tailnet peer+local)
+admin_app = channel.wrap(app, "admin")  # dedicated admin listener
 
 
 @app.get("/{path:path}", include_in_schema=False)

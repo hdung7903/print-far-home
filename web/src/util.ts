@@ -46,3 +46,14 @@ export async function copyText(text: string): Promise<boolean> {
     return ok;
   }
 }
+
+/** Readable random password (no look-alike characters), e.g. "kemo-t7vz-rupa-3nxd". */
+export function randomPassword(groups = 4, size = 4): string {
+  const alphabet = "abcdefghijkmnpqrstuvwxyz23456789";
+  const buf = new Uint32Array(groups * size);
+  crypto.getRandomValues(buf);
+  const chars = Array.from(buf, (n) => alphabet[n % alphabet.length]);
+  const out: string[] = [];
+  for (let g = 0; g < groups; g++) out.push(chars.slice(g * size, (g + 1) * size).join(""));
+  return out.join("-");
+}

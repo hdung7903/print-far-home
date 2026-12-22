@@ -115,6 +115,32 @@ cd agent && pip install -e . && python -m pfh_agent --server http://127.0.0.1:80
 cd server && pytest -q tests ; cd agent && pytest -q tests
 ```
 
+## Quản trị & chia sẻ
+
+Hub có **hai kênh** truy cập, phân biệt bằng địa chỉ kết nối thật (không bao giờ bằng header):
+
+- **Kênh quản trị**: trang Thiết bị (agent, chẩn đoán) và Cài đặt. Đăng nhập bằng `APP_PASSWORD`. Chỉ mở được từ
+  (a) cổng quản trị riêng `ADMIN_PORT` (mặc định `127.0.0.1:8081`), hoặc (b) máy trong **tailnet Tailscale** truy cập thẳng
+  `http://<ip-tailscale>:8080` (hoặc tên MagicDNS). Hub tự phát hiện IP Tailscale và nghe thêm trên đó (`TAILNET_BIND=auto`).
+- **Kênh in**: mọi đường vào còn lại (domain công khai, reverse proxy, LAN). Người dùng chỉ thấy trang tải file / in /
+  lịch sử **của chính họ**, đăng nhập bằng **mật khẩu chia sẻ**. Chưa đặt mật khẩu chia sẻ thì kênh này đóng.
+
+Cách làm:
+1. Vào trang quản trị (xem dưới), đăng nhập bằng `APP_PASSWORD`, mở **Cài đặt**, đặt mật khẩu chia sẻ rồi gửi link công khai
+   (`PUBLIC_URL`) cùng mật khẩu đó cho người cần in. Đổi hoặc tắt mật khẩu chia sẻ sẽ đăng xuất mọi người dùng.
+2. Từ VPS/máy khác: dùng SSH tunnel, rồi mở `http://127.0.0.1:8081`:
+   ```
+   ssh -L 8081:127.0.0.1:8081 user@vps
+   ```
+3. Hoặc cài Tailscale trên hub và trên máy của bạn, rồi mở `http://<ip-tailscale>:8080` (ADMIN_NETWORKS mặc định là `tailscale`).
+
+Lưu ý:
+- **Không bao giờ** đưa cổng 8081 ra Internet hay đặt sau reverse proxy/tunnel; trong `docker-compose.yml` nó chỉ map vào `127.0.0.1`.
+  Muốn quản trị qua Tailscale với Docker, thêm mapping `<ip-tailscale>:8081:8001`.
+- `tailscale serve` / `tailscale funnel` proxy từ 127.0.0.1 nên luôn là **kênh in** (funnel là Internet), không dùng để quản trị.
+- Biến môi trường: `ADMIN_PORT` (0 = tắt), `ADMIN_HOST`, `ADMIN_NETWORKS` (`tailscale`, danh sách CIDR, hoặc `none`),
+  `TAILNET_BIND` (`auto`/`off`/danh sách IP), `SHARE_PASSWORD` (giá trị khởi tạo, tuỳ chọn). Chi tiết: `docs/CONTRACT-v3.md`.
+
 ## Bảo mật
 - Hub **không khởi động** nếu `APP_PASSWORD` để trống, còn để giá trị mẫu, hoặc ngắn hơn 12 ký tự.
 - Đăng nhập sai bị trễ 1,5 giây. Sai quá 10 lần trong 1 phút (tính chung mọi IP) thì khoá đăng nhập 1 phút.

@@ -380,6 +380,8 @@ Default-Env "HOST" "127.0.0.1"
 Default-Env "PORT" "8080"
 Default-Env "LOCAL_AGENT_MODE" "spawn"
 Default-Env "ENABLE_LOCAL_AGENT" "true"
+Default-Env "ADMIN_PORT" "8081"
+Default-Env "TAILNET_BIND" "auto"
 Default-Env "DATA_DIR" $dataDir
 if ($Listen -ne "") { Set-Env "HOST" $Listen }
 if ($Port -ne 0) { Set-Env "PORT" "$Port" }
@@ -503,5 +505,7 @@ Write-Host "================================================"
 Write-Host " Print Far Home da san sang: $url"
 if ($newPassword) { Write-Host " Mat khau dang nhap (chi hien mot lan): $newPassword" }
 else { Write-Host " Mat khau: giu nguyen nhu lan cai truoc (APP_PASSWORD trong $envFile)" }
+Write-Host " Quan tri: http://127.0.0.1:$(Get-Env 'ADMIN_PORT') (chi tren may nay; hoac qua Tailscale: http://<ip-tailscale>:$portV)"
+Write-Host " Meo: vao Cai dat > Mat khau chia se de dat mat khau cho nguoi khac vao trang tai file/in."
 Write-Host " Cau hinh: $envFile   Log: $logDir\pfh.log"
 Write-Host "================================================"
