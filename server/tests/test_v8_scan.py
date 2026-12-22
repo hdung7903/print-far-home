@@ -26,8 +26,11 @@ def scan_clean(clean):
     from app import config, db, devicetokens
     devicetokens.reset_rate()
     db.x("DELETE FROM scans")
+    from app import policy
+    policy.put(policy.Policy(allow_scan=True))  # default is off; most tests here need people to be allowed
     db.x("UPDATE agents SET token_sha256=?, scanners_json=? WHERE id=?", (db.sha(TOK), json.dumps([SC]), AG))
     yield
+    policy.put(policy.Policy())
     db.x("DELETE FROM scans")
     for f in config.SCANS_DIR.glob("*"):
         f.unlink()
@@ -282,3 +285,16 @@ def test_scan_wire_messages_ignored_when_malformed(clean):
     assert not scans.on_status(AG, {"scan_id": 5, "state": "done"})
     assert not scans.on_status(AG, {"scan_id": "x", "state": "weird"})
     assert not scans.on_status("other", {"scan_id": "nope", "state": "scanning"})
+
+
+def test_scan_policy_defaults_off(clean):
+    from app import db, policy
+    db.x("DELETE FROM settings WHERE key=?", (policy.KEY,))
+    pol = policy.get()
+    assert pol["allow_scan"] is False and pol["guest_allow_scan"] is False
+    with admin() as a:
+        c, _ = person_client(a, "Hoa")
+        assert c.get("/api/scanners").json() == {"allowed": False, "scanners": []}
+        assert start(c).status_code == 403
+        a.put("/api/settings/policy", json={"allow_scan": True})
+        assert c.get("/api/scanners").json()["allowed"] is True

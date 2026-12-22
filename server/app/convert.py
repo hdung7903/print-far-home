@@ -108,14 +108,65 @@ MACRO_XCU = """<?xml version="1.0" encoding="UTF-8"?>
 <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="DisableMacrosExecution" oor:op="fuse"><value>true</value></prop></item>
 <item oor:path="/org.openoffice.Office.Calc/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>2</value></prop></item>
 <item oor:path="/org.openoffice.Office.Writer/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>2</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="BlockUntrustedRefererLinks" oor:op="fuse"><value>true</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="HyperlinksWithCtrlClick" oor:op="fuse"><value>true</value></prop></item>
+<item oor:path="/org.openoffice.Office.Calc/Formula/Load"><prop oor:name="OOXMLRecalcMode" oor:op="fuse"><value>1</value></prop></item>
+<item oor:path="/org.openoffice.Office.Calc/Formula/Load"><prop oor:name="ODFRecalcMode" oor:op="fuse"><value>1</value></prop></item>
+<item oor:path="/org.openoffice.Inet/Settings"><prop oor:name="ooInetProxyType" oor:op="fuse"><value>2</value></prop></item>
+<item oor:path="/org.openoffice.Inet/Settings"><prop oor:name="ooInetHTTPProxyName" oor:op="fuse"><value>127.0.0.1</value></prop></item>
+<item oor:path="/org.openoffice.Inet/Settings"><prop oor:name="ooInetHTTPProxyPort" oor:op="fuse"><value>9</value></prop></item>
+<item oor:path="/org.openoffice.Inet/Settings"><prop oor:name="ooInetHTTPSProxyName" oor:op="fuse"><value>127.0.0.1</value></prop></item>
+<item oor:path="/org.openoffice.Inet/Settings"><prop oor:name="ooInetHTTPSProxyPort" oor:op="fuse"><value>9</value></prop></item>
+<item oor:path="/org.openoffice.Inet/Settings"><prop oor:name="ooInetNoProxy" oor:op="fuse"><value></value></prop></item>
 </oor:items>
 """
 SOFFICE_TIMEOUT = float(os.environ.get("SOFFICE_TIMEOUT", "120"))
 _soffice_gate = threading.BoundedSemaphore(max(1, min(2, int(os.environ.get("SOFFICE_CONCURRENCY", "2")))))
 
 
+SOFFICE_MAX_MEM_MB = int(os.environ.get("SOFFICE_MAX_MEM_MB", "2048"))
+
+
 class SofficeTimeout(Exception):
     pass
+
+
+_net_prefix: list[str] | None = None
+
+
+def net_isolation() -> list[str]:
+    """Command prefix that runs soffice without any network (user+net namespace), detected once.
+    [] -> unavailable (typical in Docker's default seccomp profile): logged, XCU proxy/link settings and the OOXML
+    external-link stripping in officeprep are then the defences."""
+    global _net_prefix
+    if _net_prefix is not None:
+        return _net_prefix
+    _net_prefix = []
+    if os.name == "posix":
+        for cand in (["unshare", "-rn", "--"], ["bwrap", "--unshare-net", "--dev-bind", "/", "/", "--"]):
+            if not shutil.which(cand[0]):
+                continue
+            try:
+                if subprocess.run(cand + ["true"], capture_output=True, timeout=10).returncode == 0:
+                    _net_prefix = cand
+                    break
+            except Exception:
+                pass
+    if _net_prefix:
+        log.info("soffice runs without network via %s", _net_prefix[0])
+    else:
+        log.warning("no network namespace available (unshare/bwrap): soffice keeps network access; relying on config "
+                    "and external-link stripping. Run the container with a seccomp profile allowing user namespaces to harden.")
+    return _net_prefix
+
+
+def _limit_soffice() -> None:
+    try:
+        import resource
+        b = SOFFICE_MAX_MEM_MB << 20
+        resource.setrlimit(resource.RLIMIT_AS, (b, b))
+    except Exception:
+        pass
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
@@ -134,11 +185,12 @@ def _soffice(src: Path, work: Path, fmt: str) -> subprocess.CompletedProcess:
     prof = work / "profile"
     (prof / "user").mkdir(parents=True, exist_ok=True)
     (prof / "user" / "registrymodifications.xcu").write_text(MACRO_XCU, encoding="utf-8")
-    cmd = [config.SOFFICE, "--headless", "--norestore", "--nolockcheck", "--nodefault", "--nologo",
+    cmd = net_isolation() + [config.SOFFICE, "--headless", "--norestore", "--nolockcheck", "--nodefault", "--nologo",
            f"-env:UserInstallation={prof.as_uri()}", "--convert-to", fmt, "--outdir", str(work), str(src)]
     with _soffice_gate:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
-                                start_new_session=(os.name == "posix"))
+                                start_new_session=(os.name == "posix"),
+                                preexec_fn=(_limit_soffice if os.name == "posix" and SOFFICE_MAX_MEM_MB > 0 else None))
         try:
             out, err = proc.communicate(timeout=SOFFICE_TIMEOUT)
         except subprocess.TimeoutExpired:

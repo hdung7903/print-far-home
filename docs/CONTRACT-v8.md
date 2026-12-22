@@ -73,7 +73,7 @@ Quét từ máy in đa năng Brother (USB) trên máy tính nhà, nhận PDF/JPE
   Mọi endpoint theo **owner**, kể cả admin chỉ thấy bản quét của chính mình; owner khác -> 404.
 - `scan` object: `{id, agent_id, scanner, scanner_name, state: pending|scanning|done|failed, error, options, format, mime, size, created_at, updated_at, ready}`.
 - Hết hạn: yêu cầu `pending/scanning` quá 3 phút -> `failed "Quá thời gian quét (3 phút), hãy thử lại"` (kiểm tra khi gọi API và trong `purge_old`).
-- Chính sách (`/api/settings/policy`): `allow_scan` (người có tên, mặc định `true`), `guest_allow_scan` (khách, mặc định `false`); admin luôn được quét. Không được phép -> 403 và `allowed:false`.
+- Chính sách (`/api/settings/policy`): `allow_scan` (người có tên, mặc định `false`: admin phải cho phép rõ ràng), `guest_allow_scan` (khách, mặc định `false`); admin luôn được quét. Không được phép -> 403 và `allowed:false`.
 - Lưu trữ: `DATA_DIR/scans/<id>.pdf|.jpg` (+ `<id>-preview.png`), bảng `scans`; giữ 24 giờ (`config.SCAN_TTL`), `purge_old` xoá hàng + file + file mồ côi. Audit: `scan_start`, `scan_done`, `scan_delete`.
 
 ### Web
@@ -120,3 +120,9 @@ All files of an upload (`{id}.pdf`, `{id}.src.xlsx`, `{id}-d*.pdf`, page PNGs) c
 5. Word and PowerPoint are converted once at upload; the preview and the printed pages come from that same PDF. "Slide mỗi trang" is the existing `pages_per_sheet` (1/2/4/6) option applied by `pdfprep.build`.
 
 The legacy upload form field `single_page_sheets=true` still selects LibreOffice's SinglePageSheets export (no sheet options); the web no longer sends it.
+
+## Office hardening (v2.4.x)
+- CSV -> xlsx: mọi ô là văn bản (không bao giờ là công thức). xlsx được ghi lại với `data_only=True`: công thức không có giá trị lưu sẵn trở thành ô trống.
+- Quan hệ ngoài (`TargetMode="External"`, trừ hyperlink) bị xóa khỏi docx/xlsx/pptx trước khi chuyển đổi.
+- soffice: không mạng nếu `unshare -rn` hoặc `bwrap --unshare-net` chạy được (phát hiện một lần lúc khởi động, nếu không thì cảnh báo log), proxy chết trong profile, `RLIMIT_AS` = `SOFFICE_MAX_MEM_MB` (mặc định 2048).
+- openpyxl (CSV, kiểm tra sheet, chuẩn bị xlsx) chạy trong tiến trình riêng, `RLIMIT_AS` 1536 MB (`OFFICE_WORKER_MEM_MB`), timeout 120 giây. Sheet chọn > 1.000.000 ô (hoặc CSV > 1.000.000 ô): bỏ qua openpyxl, in nguyên bản.

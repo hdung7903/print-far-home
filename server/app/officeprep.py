@@ -6,7 +6,10 @@ import io
 import json
 import logging
 import os
+import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -14,6 +17,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from . import config, convert
+from .safe_env import safe_env
 
 log = logging.getLogger("pfh.office")
 
@@ -25,10 +29,9 @@ SCALINGS = ("original", "fit_width", "one_page", "actual")
 MAX_UNZIPPED = int(os.environ.get("OFFICE_MAX_UNZIPPED_MB", "100")) * 1024 * 1024
 MAX_ENTRIES = 20000
 MAX_RATIO = 1000  # per entry, applied only to entries over 1 MB
-MAX_CSV_CELLS = 2_000_000
-MAX_SHEETS = 64
+MAX_CELLS = 1_000_000  # rows x cols of selected sheets above which the openpyxl path is refused
+WORKER_MEM_MB = int(os.environ.get("OFFICE_WORKER_MEM_MB", "1536"))
 MAX_DERIVED = 6  # cached derived PDFs per upload
-WIDE_CHARS = 95  # sheet wider than this (default-width columns ~ 8.43 chars each) prints landscape
 TOO_BIG = "File quá lớn để chuyển đổi"
 KIND_NAME = {".xls": "Excel", ".xlsx": "Excel", ".ods": "Excel", ".csv": "Excel", ".doc": "Word", ".docx": "Word",
              ".odt": "Word", ".ppt": "PowerPoint", ".pptx": "PowerPoint", ".odp": "PowerPoint"}
@@ -73,42 +76,73 @@ def precheck(path: Path, ext: str) -> None:
             raise HTTPException(400, "File không hợp lệ hoặc bị hỏng")
 
 
+REL_RE = re.compile(rb"<(?:\w+:)?Relationship\b[^>]*?/?>", re.S)
+
+
+def strip_external_links(path: Path, ext: str) -> None:
+    """OOXML: drop every TargetMode="External" relationship except hyperlinks (linked images, OLE links, external
+    workbooks, attached templates...), so LibreOffice never fetches anything while importing. Rewrites in place."""
+    if ext not in (".docx", ".xlsx", ".pptx"):
+        return
+    def fix(m):
+        t = m.group(0)
+        if b"External" in t and b"/hyperlink" not in t and re.search(rb'TargetMode\s*=\s*["\']External["\']', t):
+            return b""
+        return t
+    tmp = path.with_suffix(path.suffix + ".strip")
+    changed = False
+    try:
+        with zipfile.ZipFile(path) as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+            for info in zin.infolist():
+                if info.filename.endswith(".rels"):
+                    data = zin.read(info)
+                    new = REL_RE.sub(fix, data)
+                    changed |= new != data
+                    zout.writestr(info.filename, new)
+                else:
+                    with zin.open(info) as fi, zout.open(zipfile.ZipInfo(info.filename, info.date_time), "w") as fo:
+                        shutil.copyfileobj(fi, fo, 1 << 20)
+        if changed:
+            tmp.replace(path)
+    except (zipfile.BadZipFile, OSError) as e:
+        log.warning("strip_external_links failed: %s", e)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 # ---------------------------------------------------------------- spreadsheets
 
-def csv_to_xlsx(src: Path, out: Path) -> None:
-    import openpyxl
-    raw = src.read_bytes()
-    for enc in ("utf-8-sig", "cp1258", "cp1252"):
-        try:
-            text = raw.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    else:
-        text = raw.decode("latin-1")
-    sample = text[:8192]
+def run_worker(op: str, *args, timeout: float = 120.0):
+    """Run an openpyxl job (officexlsx) in a separate process with RLIMIT_AS and a hard timeout. Returns its result."""
+    cmd = [sys.executable, "-m", "app.officexlsx", op, json.dumps([str(a) if isinstance(a, Path) else a for a in args])]
+    env = safe_env({"PYTHONPATH": str(Path(__file__).resolve().parent.parent), "OFFICE_WORKER_MEM_MB": str(WORKER_MEM_MB)})
     try:
-        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
-    except csv.Error:
-        dialect = csv.excel
-    wb = openpyxl.Workbook(write_only=False)
-    ws = wb.active
-    ws.title = Path(src.name).stem[:31] or "Sheet1"
-    widths: dict[int, int] = {}
-    cells = 0
-    for r, row in enumerate(csv.reader(io.StringIO(text, newline=""), dialect), start=1):
-        cells += len(row)
-        if cells > MAX_CSV_CELLS:
+        p = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=timeout, cwd=str(Path(__file__).resolve().parent.parent),
+                           start_new_session=(os.name == "posix"))
+    except subprocess.TimeoutExpired:
+        raise HTTPException(400, "File quá lớn hoặc quá phức tạp để chuyển đổi (quá thời gian chờ)")
+    try:
+        res = json.loads(p.stdout)
+    except ValueError:
+        log.warning("office worker %s died (rc=%s): %s", op, p.returncode, p.stderr[-500:])
+        raise HTTPException(400, TOO_BIG)  # killed by RLIMIT_AS / crashed
+    if "err" in res:
+        status, detail = res["err"]
+        if detail == "MEMORY":
             raise HTTPException(400, TOO_BIG)
-        for c, v in enumerate(row, start=1):
-            if v == "":
-                continue
-            ws.cell(row=r, column=c, value=v)
-            if r <= 500:
-                widths[c] = max(widths.get(c, 0), len(v))
-    for c, w in widths.items():
-        ws.column_dimensions[openpyxl.utils.get_column_letter(c)].width = max(6, min(w + 2, 60))
-    wb.save(out)
+        if detail == "CSV_TOO_BIG":
+            raise CsvTooBig()
+        raise HTTPException(status, detail)
+    return res["ok"]
+
+
+class CsvTooBig(Exception):
+    pass
+
+
+def csv_to_xlsx(src: Path, out: Path) -> None:
+    """CSV -> xlsx with every cell stored as plain text (never a formula), in the worker process."""
+    run_worker("csv", src, out)
 
 
 def to_xlsx_source(src: Path, ext: str, dst: Path) -> bool:
@@ -121,6 +155,9 @@ def to_xlsx_source(src: Path, ext: str, dst: Path) -> bool:
         else:
             convert.soffice_convert(src, "xlsx", dst)
         return True
+    except CsvTooBig:
+        log.warning("csv too large for the xlsx path, converting as is")
+        return False
     except HTTPException as e:
         if e.detail in (TOO_BIG,) or "mật khẩu" in str(e.detail):
             raise
@@ -128,34 +165,13 @@ def to_xlsx_source(src: Path, ext: str, dst: Path) -> bool:
         return False
 
 
+def inspect_raw(path: Path) -> list[dict]:
+    return run_worker("inspect", path)
+
+
 def inspect_workbook(path: Path) -> list[dict]:
-    """[{name, rows, cols, hidden, empty}] (read-only, lazy)."""
-    import openpyxl
-    try:
-        wb = openpyxl.load_workbook(path, read_only=True, data_only=False)
-    except Exception as e:
-        log.warning("openpyxl load failed: %s", e)
-        raise HTTPException(400, "Không đọc được file Excel (file hỏng hoặc không hợp lệ)")
-    try:
-        out = []
-        for ws in wb.worksheets[:MAX_SHEETS]:
-            rows = cols = 0
-            empty = True
-            try:
-                for i, row in enumerate(ws.iter_rows(values_only=True), start=1):
-                    if any(v not in (None, "") for v in row):
-                        empty = False
-                        rows = i
-                        cols = max(cols, max((j for j, v in enumerate(row, start=1) if v not in (None, "")), default=0))
-                    if i >= 20000:
-                        break
-            except Exception:
-                empty = False
-            out.append({"name": ws.title, "rows": rows, "cols": cols, "hidden": ws.sheet_state != "visible", "empty": empty})
-        # chartsheets are not in worksheets: nothing to list
-        return out
-    finally:
-        wb.close()
+    """[{name, rows, cols, hidden, empty}] (worker process, read-only, lazy)."""
+    return [{k: v for k, v in s.items() if k != "cells"} for s in inspect_raw(path)]
 
 
 def default_selection(sheets: list[dict]) -> list[str]:
@@ -169,43 +185,11 @@ def has_drawings(path: Path) -> bool:
 
 
 def prepare_xlsx(src: Path, dst: Path, selected: list[str], scaling: str) -> None:
-    """Write a copy of the workbook with only `selected` sheets visible and page setup per `scaling`."""
-    import openpyxl
-    from openpyxl.worksheet.properties import PageSetupProperties
+    """Copy of the workbook with only `selected` sheets visible, page setup per `scaling`, values only (no formulas;
+    a formula without a cached value becomes empty). Runs in the memory-limited worker process."""
     if scaling not in SCALINGS:
         raise HTTPException(400, "Kiểu co giãn không hợp lệ")
-    try:
-        wb = openpyxl.load_workbook(src, keep_vba=False)
-    except Exception as e:
-        log.warning("openpyxl load failed: %s", e)
-        raise HTTPException(400, "Không đọc được file Excel (file hỏng hoặc không hợp lệ)")
-    names = [ws.title for ws in wb.worksheets]
-    unknown = [n for n in selected if n not in names]
-    if scaling != "original" and (unknown or not selected):
-        raise HTTPException(400, "Chọn ít nhất một sheet hợp lệ để in")
-    first = None
-    for idx, ws in enumerate(wb.worksheets):
-        if ws.title not in selected:
-            ws.sheet_state = "hidden"
-            continue
-        ws.sheet_state = "visible"
-        if first is None:
-            first = idx
-        ps = ws.page_setup
-        if scaling == "actual":
-            ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=False)
-            ps.scale = 100
-        else:
-            ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
-            ps.fitToWidth = 1
-            ps.fitToHeight = 1 if scaling == "one_page" else 0
-        width = sum((ws.column_dimensions[k].width if k in ws.column_dimensions and ws.column_dimensions[k].width else 8.43)
-                    for k in (openpyxl.utils.get_column_letter(i) for i in range(1, min(ws.max_column, 200) + 1)))
-        ps.orientation = "landscape" if width > WIDE_CHARS else "portrait"
-    wb.active = first
-    for ws in wb.worksheets:
-        ws.sheet_view.tabSelected = (ws is wb.worksheets[first])
-    wb.save(dst)
+    run_worker("prepare", src, dst, selected, scaling)
 
 
 def options_hash(selected: list[str], scaling: str) -> str:
@@ -220,7 +204,16 @@ def derived_path(upload_id: str, h: str) -> Path:
     return config.UPLOADS_DIR / f"{upload_id}-d{h}.pdf"
 
 
-def _render_derived(upload_id: str, selected: list[str], scaling: str, dest: Path) -> None:
+BIG_MSG = "Sheet quá lớn để chỉnh co giãn, hãy chọn \"Giữ nguyên\""
+
+
+def _too_big(sheets: list[dict], selected: list[str]) -> bool:
+    return sum(s["cells"] for s in sheets if s["name"] in selected) > MAX_CELLS
+
+
+def _render_derived(upload_id: str, selected: list[str], scaling: str, dest: Path, checked: bool = False) -> None:
+    if scaling != "original" and not checked and _too_big(inspect_raw(src_path(upload_id)), selected):
+        raise HTTPException(400, BIG_MSG)
     if scaling == "original":
         convert.soffice_convert(src_path(upload_id), "pdf", dest)
         return
@@ -246,24 +239,27 @@ def _ingest_calc(src: Path, ext: str, out: Path, upload_id: str) -> dict | None:
         dst.unlink(missing_ok=True)
         return None
     try:
-        sheets = inspect_workbook(dst)
+        raw = inspect_raw(dst)
+        sheets = [{k: v for k, v in x.items() if k != "cells"} for x in raw]
         if not sheets:
             raise HTTPException(400, "File Excel không có sheet nào")
         selected = default_selection(sheets)
         drawings = has_drawings(dst)
-        scaling = "original" if drawings else "fit_width"
+        big = _too_big(raw, selected)
+        scaling = "original" if (drawings or big) else "fit_width"
         d = derived_path(upload_id, options_hash(selected, scaling))
-        _render_derived(upload_id, selected, scaling, d)
+        _render_derived(upload_id, selected, scaling, d, checked=True)
         shutil.copyfile(d, out)
     except BaseException:
         dst.unlink(missing_ok=True)
         raise
     return {"kind": "spreadsheet", "sheets": sheets, "selected": selected, "scaling": scaling, "has_drawings": drawings,
-            "note": ""}
+            "note": "Bảng rất lớn nên in nguyên bản, không chỉnh co giãn được" if big else ""}
 
 
 def _ingest_sync(src: Path, ext: str, out: Path, upload_id: str, spp: bool) -> dict | None:
     precheck(src, ext)
+    strip_external_links(src, ext)
     if ext in CALC_EXT and not spp:
         meta = _ingest_calc(src, ext, out, upload_id)
         if meta:

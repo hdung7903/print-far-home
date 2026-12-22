@@ -226,3 +226,92 @@ def test_original_scaling_bypasses_openpyxl(client, tmp_path, fake_soffice, monk
 def test_default_fit_width_without_drawings(client, tmp_path, fake_soffice):
     o = up(client, xlsx_bytes(tmp_path), "p.xlsx").json()["upload"]["office"]
     assert o["has_drawings"] is False and o["scaling"] == "fit_width"
+
+
+def test_csv_formulas_stored_as_text(tmp_path):
+    src = tmp_path / "f.csv"
+    src.write_text('a,b\n"=WEBSERVICE(""http://127.0.0.1:1/x"")",+1+1\n=1+1,@SUM(1)\n-2+3,"=cmd|\' /C calc\'!A0"\n', encoding="utf-8")
+    out = tmp_path / "f.xlsx"
+    officeprep.csv_to_xlsx(src, out)
+    ws = openpyxl.load_workbook(out).active
+    cells = [c for row in ws.iter_rows() for c in row if c.value is not None]
+    assert len(cells) >= 8
+    assert all(c.data_type != "f" for c in cells)
+    assert ws["A2"].value.startswith("=WEBSERVICE") and ws["A3"].value == "=1+1"
+    with zipfile.ZipFile(out) as z:
+        assert b"<f>" not in z.read("xl/worksheets/sheet1.xml")
+
+
+def test_prepare_drops_formulas_keeps_cached_values(tmp_path):
+    src = tmp_path / "c.xlsx"
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = "=1+1"
+    wb.active["A2"] = 5
+    wb.save(src)
+    out = tmp_path / "o.xlsx"
+    officeprep.prepare_xlsx(src, out, [wb.active.title], "fit_width")
+    ws = openpyxl.load_workbook(out).active
+    assert ws["A1"].value is None and ws["A2"].value == 5  # no cached value -> empty; never a formula
+    assert all(c.data_type != "f" for row in ws.iter_rows() for c in row)
+
+
+def test_worker_memory_limit_and_timeout(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    src = tmp_path / "ok.xlsx"
+    make_xlsx(src)
+    monkeypatch.setattr(officeprep, "WORKER_MEM_MB", 20)  # python+openpyxl cannot even import in 20 MB of address space
+    with pytest.raises(HTTPException) as e:
+        officeprep.inspect_workbook(src)
+    assert e.value.status_code == 400
+    monkeypatch.setattr(officeprep, "WORKER_MEM_MB", 1536)
+    assert officeprep.inspect_workbook(src)
+    with pytest.raises(HTTPException):
+        officeprep.run_worker("inspect", src, timeout=0.01)
+
+
+def test_huge_sheet_falls_back_to_original(client, tmp_path, fake_soffice, monkeypatch):
+    monkeypatch.setattr(officeprep, "MAX_CELLS", 10)
+    p = tmp_path / "big.xlsx"
+    wb = openpyxl.Workbook()
+    for r in range(1, 6):
+        for c in range(1, 6):
+            wb.active.cell(row=r, column=c, value=r * c)
+    wb.save(p)
+    out = tmp_path / "o.pdf"
+    meta = officeprep._ingest_sync(p, ".xlsx", out, "bigup", False)
+    assert meta["scaling"] == "original" and meta["note"]
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException):
+        officeprep._render_derived("bigup", meta["selected"], "fit_width", tmp_path / "x.pdf")
+
+
+def test_csv_over_cap_falls_back(tmp_path, monkeypatch):
+    import app.officexlsx as w
+    monkeypatch.setattr(w, "MAX_CSV_CELLS", 5)
+    src = tmp_path / "b.csv"
+    src.write_text("1,2,3\n4,5,6\n")
+    from app import officexlsx
+    with pytest.raises(officexlsx.CsvTooBig):
+        officexlsx.MAX_CSV_CELLS = 5
+        officexlsx.csv_to_xlsx(src, tmp_path / "c.xlsx")
+
+
+def test_strip_external_links(tmp_path):
+    p = tmp_path / "d.docx"
+    rels = ('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="a" Type="x/image" Target="http://127.0.0.1:1/i.png" TargetMode="External"/>'
+            '<Relationship Id="b" Type="x/hyperlink" Target="http://example.com" TargetMode="External"/>'
+            '<Relationship Id="c" Type="x/image" Target="media/i.png"/></Relationships>')
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("word/document.xml", "<d/>")
+        z.writestr("word/_rels/document.xml.rels", rels)
+    officeprep.strip_external_links(p, ".docx")
+    with zipfile.ZipFile(p) as z:
+        r = z.read("word/_rels/document.xml.rels").decode()
+        assert z.read("word/document.xml") == b"<d/>"
+    assert "127.0.0.1" not in r and "example.com" in r and "media/i.png" in r
+
+
+def test_net_isolation_detect_is_cached():
+    a = convert.net_isolation()
+    assert convert.net_isolation() is a and isinstance(a, list)

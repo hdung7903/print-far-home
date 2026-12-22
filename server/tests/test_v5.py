@@ -264,7 +264,7 @@ def test_policy_defaults_validation_and_roundtrip():
     with admin() as a:
         d = a.get("/api/settings/policy").json()
         assert d == {"force_monochrome": False, "default_duplex": None, "max_copies": 99, "max_pages_per_job": None,
-                     "approval_over_pages": None, "allowed_hours": None, "guest_daily_page_limit": None, "allow_scan": True, "guest_allow_scan": False}
+                     "approval_over_pages": None, "allowed_hours": None, "guest_daily_page_limit": None, "allow_scan": False, "guest_allow_scan": False}
         for bad in ({"max_copies": 0}, {"max_copies": 100}, {"default_duplex": "x"}, {"max_pages_per_job": 0},
                     {"allowed_hours": {"start": "7:00", "end": "22:00"}},
                     {"allowed_hours": {"start": "07:00", "end": "22:00", "tz": "Nowhere/Land"}}):

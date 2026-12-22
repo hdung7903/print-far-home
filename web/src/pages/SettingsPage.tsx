@@ -92,7 +92,7 @@ const toForm = (p: Policy): PForm => ({
   max_pages_per_job: p.max_pages_per_job != null ? String(p.max_pages_per_job) : "", approval_over_pages: p.approval_over_pages != null ? String(p.approval_over_pages) : "",
   hours_on: !!p.allowed_hours, start: p.allowed_hours?.start ?? "07:00", end: p.allowed_hours?.end ?? "22:00",
   guest_daily_page_limit: p.guest_daily_page_limit != null ? String(p.guest_daily_page_limit) : "",
-  allow_scan: p.allow_scan ?? true, guest_allow_scan: p.guest_allow_scan ?? false,
+  allow_scan: p.allow_scan ?? false, guest_allow_scan: p.guest_allow_scan ?? false,
 });
 const intOrNull = (v: string) => (v.trim() === "" ? null : Number(v));
 const badInt = (n: number | null, min: number, max: number) => n !== null && (!Number.isInteger(n) || n < min || n > max);
@@ -156,7 +156,7 @@ function PolicySection() {
         <p className="text-sm text-muted">Áp dụng cho người dùng và khách. Quản trị viên không bị giới hạn.</p>
       </div>
       <div className="flex items-center justify-between gap-3 px-5 py-3">
-        <div><div className="font-medium">Cho người dùng quét tài liệu</div><div className="text-xs text-muted">Người vào bằng link mời có thể quét từ máy in đa năng.</div></div>
+        <div><div className="font-medium">Cho người dùng quét tài liệu</div><div className="text-xs text-muted">Người vào bằng link mời có thể quét từ máy in đa năng. Người được cho phép có thể quét bất cứ thứ gì đang nằm trên mặt kính/khay của máy quét ở nhà.</div></div>
         <Switch checked={cur.allow_scan} onChange={(v) => set({ allow_scan: v })} label="Cho người dùng quét tài liệu" />
       </div>
       <div className="flex items-center justify-between gap-3 px-5 py-3">

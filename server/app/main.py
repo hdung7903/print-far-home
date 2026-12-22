@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 
-from . import agent_ws, audit, auth, channel, config, db, hub, local_agent, monitor, pairing, pdfwork, routes, routes_push, routes_queue, routes_scan, routes_v6, scans, telegram_bot, uploads as uploads_mod
+from . import agent_ws, audit, auth, channel, config, convert, db, hub, local_agent, monitor, pairing, pdfwork, routes, routes_push, routes_queue, routes_scan, routes_v6, scans, telegram_bot, uploads as uploads_mod
 from .upload_guard import UploadGuard
 
 log = logging.getLogger("pfh")
@@ -79,6 +79,8 @@ async def _monitor_loop() -> None:
 async def lifespan(_: FastAPI):
     db.init()
     auth.seed_share()
+    if config.SOFFICE:
+        await asyncio.to_thread(convert.net_isolation)  # detect once, log the result
     spawn = config.ENABLE_LOCAL_AGENT and config.LOCAL_AGENT_MODE == "spawn"
     if spawn and not config.LOCAL_AGENT_TOKEN:
         config.LOCAL_AGENT_TOKEN = secrets.token_urlsafe(32)

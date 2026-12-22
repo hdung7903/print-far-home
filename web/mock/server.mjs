@@ -155,7 +155,7 @@ const invites = [
   { id: "i1", name: "Cô Hạnh", person_id: null, max_uses: 1, uses: 0, expires_at: now() + 86400 * 2, created_at: now() - 3600, revoked: false },
   { id: "i2", name: "Minh", person_id: "p2", max_uses: 3, uses: 1, expires_at: now() + 3600 * 40, created_at: now() - 86400, revoked: false },
 ];
-let policy = { force_monochrome: false, default_duplex: null, max_copies: 5, max_pages_per_job: 100, approval_over_pages: 30, allowed_hours: null, guest_daily_page_limit: +(process.env.MOCK_GUEST_LIMIT ?? 10), allow_scan: true, guest_allow_scan: false };
+let policy = { force_monochrome: false, default_duplex: null, max_copies: 5, max_pages_per_job: 100, approval_over_pages: 30, allowed_hours: null, guest_daily_page_limit: +(process.env.MOCK_GUEST_LIMIT ?? 10), allow_scan: false, guest_allow_scan: false };
 let telegram = { token: "", chat_id: "" };
 // v6 (v2.2) demo hooks: Telegram link (people with tg:true; linking completes after ~4 s), audit log, backup/restore.
 //   - "Kết nối Telegram" shows only when a Telegram bot token is set in Cài đặt -> Thông báo Telegram
