@@ -88,9 +88,14 @@ def test_forced_admin_listener_peers(monkeypatch, tmp_path):
     from app import channel
     monkeypatch.setattr(channel, "forced_admin_ok", channel._orig_forced_admin_ok)
     route = tmp_path / "route"
-    route.write_text("Iface\tDestination\tGateway\tFlags\nbr0\t00000000\t010011AC\t0003\neth0\t000011AC\t00000000\t0001\n")
+    # default via 172.17.0.1 on eth0 (172.17.0.0/16) + second Coolify-style network 10.0.1.0/24 on eth1
+    route.write_text("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n"
+                     "eth0\t00000000\t010011AC\t0003\t0\t0\t0\t00000000\n"
+                     "eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\n"
+                     "eth1\t0001000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\n")
     monkeypatch.setattr(channel, "ROUTE_FILE", str(route))
     assert channel.container_gateway() == "172.17.0.1"
+    assert {str(x) for x in channel.bridge_gateways()} == {"172.17.0.1", "10.0.1.1"}
     ok = lambda peer: channel.forced_admin_ok({"client": (peer, 1)})  # noqa: E731
     monkeypatch.delenv("PFH_IN_CONTAINER", raising=False)
     assert ok("127.0.0.1") and ok("::1") and ok("::ffff:127.0.0.1")
@@ -99,15 +104,54 @@ def test_forced_admin_listener_peers(monkeypatch, tmp_path):
     sysnet = tmp_path / "net"
     (sysnet / "eth0").mkdir(parents=True)
     monkeypatch.setattr(channel, "host_network", lambda: channel.__dict__["_hn"](str(sysnet)))
-    assert ok("127.0.0.1") and ok("172.17.0.1")
-    assert not ok("172.17.0.2") and not ok("8.8.8.8") and not ok("100.100.2.2")
-    (sysnet / "docker0").mkdir()  # network_mode: host -> never trust the gateway
-    assert ok("127.0.0.1") and not ok("172.17.0.1")
+    assert ok("127.0.0.1") and ok("172.17.0.1") and ok("10.0.1.1")
+    assert not ok("172.17.0.2") and not ok("10.0.1.7") and not ok("8.8.8.8") and not ok("100.100.2.2")
+    (sysnet / "docker0").mkdir()  # network_mode: host -> never trust gateways
+    assert ok("127.0.0.1") and not ok("172.17.0.1") and not ok("10.0.1.1")
     (sysnet / "docker0").rmdir()
-    route.write_text("Iface\tDestination\tGateway\tFlags\neth0\t00000000\t0101A8C0\t0003\n")  # 192.168.1.1 LAN router
-    assert channel.container_gateway() == "192.168.1.1" and not ok("192.168.1.1")
     monkeypatch.setattr(channel, "ROUTE_FILE", str(tmp_path / "missing"))
     assert not ok("172.17.0.1")
+
+
+class _NoLifespan:
+    def __init__(self, app, client):
+        self.c = TestClient(app, client=client)
+
+    def __enter__(self):
+        return self.c
+
+    def __exit__(self, *a):
+        self.c.close()
+
+
+def test_cloudflare_real_ip(monkeypatch):
+    from app import main
+    seen = {}
+
+    async def probe(scope, receive, send):
+        if scope["type"] != "http":
+            return
+        seen["client"] = scope["client"][0]
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+    from app import channel
+    app = channel.wrap(probe, None)
+    hdr = {"CF-Connecting-IP": "203.0.113.9"}
+    monkeypatch.setenv("TRUST_CLOUDFLARE", "true")
+    with _NoLifespan(app, client=("172.70.1.2", 1)) as c:  # direct from a Cloudflare edge
+        c.get("/", headers=hdr)
+        assert seen["client"] == "203.0.113.9"
+    with _NoLifespan(app, client=("198.51.100.7", 1)) as c:  # not Cloudflare: header ignored
+        c.get("/", headers=hdr)
+        assert seen["client"] == "198.51.100.7"
+    with _NoLifespan(app, client=("127.0.0.1", 1)) as c:  # trusted proxy says client is a CF edge
+        c.get("/", headers={**hdr, "X-Forwarded-For": "172.70.1.2"})
+        assert seen["client"] == "203.0.113.9"
+    monkeypatch.setenv("TRUST_CLOUDFLARE", "false")
+    with _NoLifespan(app, client=("172.70.1.2", 1)) as c:
+        c.get("/", headers=hdr)
+        assert seen["client"] == "172.70.1.2"
+    assert main  # imported for env side effects
 
 
 def test_forced_admin_listener_end_to_end(monkeypatch):

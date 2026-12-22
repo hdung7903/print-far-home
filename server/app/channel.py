@@ -150,13 +150,28 @@ def forced_admin_ok(scope) -> bool:
     if a.is_loopback:
         return True
     if in_container() and not host_network():
-        gw = _addr(container_gateway() or "")
-        # Only a Docker bridge gateway (default pools live in 172.16/12); never a LAN router.
-        return gw is not None and a == gw and gw in DOCKER_BRIDGE_NET
+        # Docker bridge gateways: the first host of each private subnet this container is attached to
+        # (a host-side port forward arrives from there). Never in host network mode (LAN router).
+        return a in bridge_gateways()
     return False
 
 
-DOCKER_BRIDGE_NET = ipaddress.ip_network("172.16.0.0/12")
+def bridge_gateways(path: str | None = None) -> set:
+    out = set()
+    try:
+        with open(path or ROUTE_FILE) as f:
+            for line in f.read().splitlines()[1:]:
+                p = line.split()
+                if len(p) < 8 or p[1] == "00000000" or p[2] != "00000000":
+                    continue
+                dest = socket.inet_ntoa(struct.pack("<L", int(p[1], 16)))
+                mask = socket.inet_ntoa(struct.pack("<L", int(p[7], 16)))
+                net = ipaddress.ip_network(f"{dest}/{mask}", strict=False)
+                if net.is_private and net.prefixlen <= 30 and not net.is_loopback:
+                    out.add(net.network_address + 1)
+    except (OSError, ValueError, struct.error):
+        pass
+    return out
 
 
 def host_network(sys_net: str = "/sys/class/net") -> bool:
@@ -189,9 +204,37 @@ def ip_key(ip: str) -> str:
     return str(a)
 
 
+# Published Cloudflare edge ranges (https://www.cloudflare.com/ips/).
+CLOUDFLARE_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18",
+    "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+    "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22", "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32",
+    "2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32"))
+
+
+def trust_cloudflare() -> bool:
+    return os.environ.get("TRUST_CLOUDFLARE", "false").strip().lower() in ("1", "true", "yes")
+
+
+def cloudflare_real_ip(app):
+    """Runs AFTER proxy headers. When the resolved client is a Cloudflare edge, use CF-Connecting-IP.
+    The header is trusted only from Cloudflare ranges, so a direct client cannot spoof it."""
+    async def asgi(scope, receive, send):
+        if scope["type"] in ("http", "websocket") and trust_cloudflare():
+            client = scope.get("client")
+            a = _addr(client[0]) if client else None
+            if a is not None and any(a.version == n.version and a in n for n in CLOUDFLARE_NETS):
+                raw = next((v for k, v in scope.get("headers", []) if k == b"cf-connecting-ip"), None)
+                real = _addr(raw.decode("latin-1").strip()) if raw else None
+                if real is not None:
+                    scope["client"] = (str(real), client[1])
+        await app(scope, receive, send)
+    return asgi
+
+
 def wrap(app, forced: str | None):
     """ASGI wrapper: set scope["pfh_channel"], THEN apply proxy headers (so XFF cannot influence it)."""
-    inner = ProxyHeadersMiddleware(app, trusted_hosts=os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1"))
+    inner = ProxyHeadersMiddleware(cloudflare_real_ip(app), trusted_hosts=os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1"))
 
     async def asgi(scope, receive, send):
         if scope["type"] in ("http", "websocket"):
