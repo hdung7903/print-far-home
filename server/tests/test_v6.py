@@ -200,7 +200,7 @@ def test_document_ingest_offers_buttons(tg):
         tg.calls.clear()
         feed(msg(document={"file_id": "F1", "file_name": "bai.pdf", "file_size": 1000}))
         assert ("getFile", {"file_id": "F1"}) in tg.calls
-        assert "bai.pdf: 1 trang" in tg.last_text()
+        assert '"bai.pdf": 1 trang' in tg.last_text()
         b = buttons(tg)
         texts = [x["text"] for x in b]
         assert texts[:2] == ["In ngay", "Xem trước & tuỳ chọn"] and "Lấy link mới" in texts
@@ -230,7 +230,7 @@ def test_photo_picks_largest_and_names_jpg(tg, monkeypatch):
                         {"file_id": "big", "file_size": 5000, "width": 800, "height": 600},
                         {"file_id": "mid", "file_size": 900, "width": 200, "height": 100}]))
         assert ("getFile", {"file_id": "big"}) in tg.calls
-        assert "photo.jpg: 1 trang" in tg.last_text()
+        assert '"photo.jpg": 1 trang' in tg.last_text()
 
 
 def test_too_big_and_download_errors(tg):
@@ -275,7 +275,7 @@ def test_url_message_uses_link_import(tg, monkeypatch):
         feed(msg("xem cái này https://example.com/a.pdf, nhé"))
         pid = a.get("/api/people").json()[0]["id"]
         assert seen == [("https://example.com/a.pdf", f"p:{pid}")]
-        assert "web.pdf: 2 trang" in tg.last_text()
+        assert '"web.pdf": 2 trang' in tg.last_text()
         # SSRF guard is the real one: private hosts are refused with a clear message
         monkeypatch.undo()
         from app import telegram_bot
@@ -314,13 +314,13 @@ def test_print_now_creates_job_and_notifies_on_completion(tg):
         assert j["owner"] == f"p:{pid}" and j["agent_id"] == AG and j["printer_id"] == "p1" and j["status"] == "sent"
         assert "answerCallbackQuery" in [m for m, _ in tg.calls]
         assert tg.sent("editMessageReplyMarkup")[-1]["reply_markup"] == {"inline_keyboard": []}
-        assert "Đã gửi bai.pdf" in tg.last_text()
+        assert 'Đã gửi "bai.pdf"' in tg.last_text()
         assert tg.ws.sent and tg.ws.sent[-1]["type"] == "job"
         from app import telegram_bot
         assert run(telegram_bot.check_watches()) == 0  # still running
         hub.set_status(j["id"], "completed", "")
         assert run(telegram_bot.check_watches()) == 1
-        assert tg.last_text() == "Đã in xong bai.pdf (1 tờ)"
+        assert tg.last_text() == 'Đã in xong "bai.pdf" (1 tờ)'
         assert run(telegram_bot.check_watches()) == 0  # only once
 
 
@@ -332,7 +332,7 @@ def test_print_now_failure_message(tg):
         j = db.q1("SELECT id FROM jobs")
         hub.set_status(j["id"], "failed", "Hết giấy")
         run(telegram_bot.check_watches())
-        assert tg.last_text() == "In lỗi bai.pdf: Hết giấy"
+        assert tg.last_text() == 'In lỗi "bai.pdf": Hết giấy'
 
 
 def test_print_now_applies_policy(tg):
@@ -725,3 +725,66 @@ def test_route_parity_includes_v6_routes():
             assert guarded == auth.is_admin_path(path.replace("{", "x").replace("}", "")), path
             seen.add(path)
     assert {"/api/audit", "/api/backup", "/api/backup/restore", "/api/me/telegram-link"} <= seen
+
+
+# ---------------------------------------------------------------- v2.2 follow-ups
+def test_safe_name_sanitizes():
+    from app.notify import safe_name
+    assert safe_name("a.pdf") == '"a.pdf"'
+    assert safe_name("evil\nname\r\n\t\x00 x\u202e.pdf") == '"evil name x .pdf"'
+    assert safe_name('he said "hi"') == '"he said \'hi\'"'
+    out = safe_name("x" * 200)
+    assert len(out) == 62 and out.startswith('"x') and out.endswith('…"')
+    assert safe_name("") == '"file"' and safe_name(None) == '"file"'
+
+
+def test_notifications_use_sanitized_names(tg):
+    from app import db, telegram_bot
+    with admin() as a:
+        link(a, tg)
+        feed(msg(document={"file_id": "F", "file_name": "a.pdf"}))
+        uid = db.q1("SELECT id FROM uploads")["id"]
+        feed(cb(f"p:{uid}"))
+        jid = db.q1("SELECT id FROM jobs")["id"]
+        db.x("UPDATE jobs SET status='completed', filename=? WHERE id=?", ("a\nb\u202e" + "z" * 100 + ".pdf", jid))
+        run(telegram_bot.check_watches())
+        t = tg.last_text()
+        assert t.startswith('Đã in xong "a b') and "\n" not in t and "\u202e" not in t and len(t) < 110
+
+
+def test_unlinked_chat_never_ingests_or_prints(tg):
+    from app import db
+    feed(msg(document={"file_id": "F", "file_name": "a.pdf"}), msg("https://example.com/a.pdf"), msg(photo=[{"file_id": "P"}]))
+    assert db.q("SELECT * FROM uploads") == [] and db.q("SELECT * FROM jobs") == []
+    assert not any(m in ("getFile",) for m, _ in tg.calls)
+    assert all("chưa được kết nối" in b["text"] for b in tg.sent())
+
+
+def test_rate_limit_blocks_before_download(tg):
+    from app import db, devicetokens
+    devicetokens.reset_rate()
+    with admin() as a:
+        link(a, tg)
+        for _ in range(10):
+            feed(msg(document={"file_id": "F", "file_name": "a.pdf"}))
+        assert db.q1("SELECT COUNT(*) AS n FROM uploads")["n"] == 10
+        feed(msg(document={"file_id": "F", "file_name": "a.pdf"}))
+        assert "quá nhanh" in tg.last_text() and db.q1("SELECT COUNT(*) AS n FROM uploads")["n"] == 10
+    devicetokens.reset_rate()
+
+
+def test_policy_blocks_files(tg):
+    from app import db
+    with admin() as a:
+        link(a, tg)
+        put_policy(a, allowed_hours={"start": "00:00", "end": "00:01"})
+        from app import policy
+        if policy.in_allowed_hours(policy.get()["allowed_hours"]):
+            pytest.skip("test ran inside the one-minute window")
+        feed(msg(document={"file_id": "F", "file_name": "a.pdf"}))
+        assert "ngoài giờ" in tg.last_text() and db.q("SELECT * FROM uploads") == []
+        feed(msg("https://example.com/a.pdf"))
+        assert "ngoài giờ" in tg.last_text() and db.q("SELECT * FROM uploads") == []
+        put_policy(a, allowed_hours=None)
+        feed(msg(document={"file_id": "F", "file_name": "a.pdf"}))
+        assert "trang" in tg.last_text() and len(db.q("SELECT * FROM uploads")) == 1

@@ -945,7 +945,7 @@ async def create_job(body: JobBody, p: dict = Depends(auth.require_user)):
                 status, est)
     if status == db.PENDING:
         who = people.label_for(p["owner"])
-        notify.emit("pending_approval", job_id, f"Print Far Home: {who} muốn in \"{up['filename']}\" ({est} trang), "
+        notify.emit("pending_approval", job_id, f"Print Far Home: {who} muốn in {notify.safe_name(up['filename'])} ({est} trang), "
                                                   "cần bạn duyệt.", "/#/jobs")
     else:
         await hub.dispatch(job_id)

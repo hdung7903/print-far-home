@@ -160,6 +160,18 @@ def _principal(chat_id: int) -> dict | None:
     return {"role": "user", "owner": people.owner_of(r["person_id"]), "person": {"id": r["person_id"], "name": r["name"]}}
 
 
+def policy_block(p: dict) -> str | None:
+    """Why this person may not print right now (outside allowed hours / daily quota used up), else None."""
+    from . import policy
+    ah = policy.get()["allowed_hours"]
+    if not policy.in_allowed_hours(ah):
+        return f"Hiện ngoài giờ cho phép in ({ah['start']}–{ah['end']}), hãy gửi lại trong khung giờ này."
+    limit, used = policy.quota_for(p)
+    if limit is not None and used >= limit:
+        return "Bạn đã dùng hết hạn mức in hôm nay, hãy thử lại vào ngày mai."
+    return None
+
+
 def pick_printer() -> tuple[dict, dict] | None:
     """(agent row, printer) to print on right now, or None when there is no single obvious choice."""
     from . import routes
@@ -189,7 +201,7 @@ async def _offer(chat_id: int, p: dict, up: dict) -> None:
     else:
         row.append({"text": "Xem trước & tuỳ chọn", "callback_data": f"v:{uid}"})
     kb = {"inline_keyboard": [row, [{"text": "Lấy link mới", "callback_data": f"n:{uid}"}]]}
-    await send(chat_id, f"{up['filename']}: {up['pages']} trang.\nLink xem trước hết hạn sau 5 phút, "
+    await send(chat_id, f"{notify.safe_name(up['filename'])}: {up['pages']} trang.\nLink xem trước hết hạn sau 5 phút, "
                         "bấm \"Lấy link mới\" nếu cần.", kb)
 
 
@@ -289,12 +301,14 @@ async def _on_message(m: dict) -> None:
         return await send(cid, NOT_LINKED)
     people.touch(p["person"]["id"], None)
     doc, photo = m.get("document"), _largest_photo(m.get("photo"))
+    link = _URL.search(text)
+    if (doc or photo or link) and (why := policy_block(p)):
+        return await send(cid, why)
     if isinstance(doc, dict) and isinstance(doc.get("file_id"), str):
         name = doc.get("file_name") if isinstance(doc.get("file_name"), str) else "file"
         return await _ingest_file(cid, p, tok, doc["file_id"], name, doc.get("file_size"))
     if photo:
         return await _ingest_file(cid, p, tok, photo["file_id"], "photo.jpg", photo.get("file_size"))
-    link = _URL.search(text)
     if link:
         return await _ingest_url(cid, p, link.group(0).rstrip(".,;:!?)]}"))
     await send(cid, HELP)
@@ -325,7 +339,7 @@ async def _on_callback(cb: dict) -> None:
         url = _preview_url(p["owner"], uid)
         https = (config.PUBLIC_URL or "").startswith("https://")
         kb = {"inline_keyboard": [[{"text": "Mở xem trước & tuỳ chọn", "url": url}]]} if https else None
-        return await send(cid, f"Mở link này trong 5 phút để xem trước và chọn tuỳ chọn cho {up['filename']}:\n{url}", kb)
+        return await send(cid, f"Mở link này trong 5 phút để xem trước và chọn tuỳ chọn cho {notify.safe_name(up['filename'])}:\n{url}", kb)
     if kind != "p":
         return
     target = pick_printer()
@@ -348,8 +362,8 @@ async def _on_callback(cb: dict) -> None:
         except TgError:
             pass
     if job["status"] == db.PENDING:
-        return await send(cid, f"Đã gửi {job['filename']}, đang chờ chủ máy duyệt. Mình sẽ nhắn khi có kết quả.")
-    await send(cid, f"Đã gửi {job['filename']} tới {printer['name'] or 'máy in'}. Mình sẽ nhắn khi in xong.")
+        return await send(cid, f"Đã gửi {notify.safe_name(job['filename'])}, đang chờ chủ máy duyệt. Mình sẽ nhắn khi có kết quả.")
+    await send(cid, f"Đã gửi {notify.safe_name(job['filename'])} tới {printer['name'] or 'máy in'}. Mình sẽ nhắn khi in xong.")
 
 
 async def check_watches() -> int:
@@ -366,11 +380,11 @@ async def check_watches() -> int:
             continue
         db.x("DELETE FROM telegram_jobs WHERE job_id=?", (w["job_id"],))
         if st == "completed":
-            text = f"Đã in xong {w['filename']} ({w['pages_estimate']} tờ)"
+            text = f"Đã in xong {notify.safe_name(w['filename'])} ({w['pages_estimate']} tờ)"
         elif st == "failed":
-            text = f"In lỗi {w['filename']}: {w['message'] or 'không rõ lý do'}"
+            text = f"In lỗi {notify.safe_name(w['filename'])}: {w['message'] or 'không rõ lý do'}"
         else:
-            text = f"{w['filename']}: {w['message'] or 'đã bị hủy'}"
+            text = f"{notify.safe_name(w['filename'])}: {w['message'] or 'đã bị hủy'}"
         await send(w["chat_id"], text)
         n += 1
     return n
