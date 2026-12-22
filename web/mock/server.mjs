@@ -209,7 +209,7 @@ const handler = (channel) => async (req, res) => {
   }
   if (p === "/api/whoami") {
     const role = roleOf(req, channel);
-    return send(res, 200, { channel, authenticated: !!role, role, share_enabled: !!sharePw });
+    return send(res, 200, { channel, authenticated: !!role, role, share_enabled: !!sharePw, ...(channel === "print" ? { passkeys: false } : {}) });
   }
   if (p === "/api/login" && req.method === "POST") {
     const d = JSON.parse((await body(req)).toString() || "{}");

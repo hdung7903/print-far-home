@@ -27,7 +27,10 @@ async function request<T>(path: string, init: RequestInit = {}, opts: { noUnauth
     throw new Error("Không kết nối được tới máy chủ");
   }
   if (res.status === 401 && !opts.noUnauth) onUnauth();
-  if (!res.ok) throw new Error(await parseError(res));
+  if (!res.ok) {
+    const stale = await res.clone().json().then((d) => d?.stale === true, () => false);
+    throw Object.assign(new Error(await parseError(res)), { stale });
+  }
   return (await res.json()) as T;
 }
 

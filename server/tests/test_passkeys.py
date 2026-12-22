@@ -207,7 +207,7 @@ def test_wrong_origin_and_unknown_credential_same_message():
     bad = p.post("/api/passkeys/login/verify", json={"credential": a.get(o, origin="https://evil.example")})
     o = p.post("/api/passkeys/login/options").json()
     unknown = p.post("/api/passkeys/login/verify", json={"credential": Authenticator().get(o)})
-    assert bad.status_code == unknown.status_code == 401 and bad.json() == unknown.json()
+    assert bad.status_code == unknown.status_code == 401 and bad.json()["detail"] == unknown.json()["detail"]
 
 
 def test_sign_count_regression_rejected():
@@ -415,3 +415,100 @@ def test_missing_epoch_is_initialised_at_startup():
     assert passkey_login(a)[1].status_code == 200
     auth.set_share("x" * 12)
     assert passkey_login(a)[1].status_code == 401
+
+
+def test_credential_a_id_with_credential_b_signature_fails():
+    a, _ = register(guest())
+    b, _ = register(guest())
+    a.count = b.count = 3
+    c = pub()
+    o = c.post("/api/passkeys/login/options").json()
+    cred = b.get(o)
+    cred["id"] = cred["rawId"] = b64(a.cid)
+    assert c.post("/api/passkeys/login/verify", json={"credential": cred}).status_code == 401
+    assert passkey_login(a)[1].status_code == 200 and passkey_login(b)[1].status_code == 200
+
+
+def test_login_verify_cross_site_blocked():
+    a, _ = register(guest())
+    c = pub()
+    o = c.post("/api/passkeys/login/options").json()
+    cred = {"credential": a.get(o)}
+    assert c.post("/api/passkeys/login/verify", json=cred, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert c.post("/api/passkeys/login/verify", json=cred, headers={"Origin": "https://evil.example"}).status_code == 403
+    assert c.post("/api/passkeys/login/verify", json=cred).status_code == 200  # the challenge was not burnt by the blocked tries
+
+
+def test_cannot_touch_other_owners_passkeys():
+    ga, ra = register(guest())
+    g2 = guest()
+    gb, rb = register(g2)
+    pc, pid = person_client()
+    pa, rp = register(pc)
+    g1 = guest()
+    for kid in (ra.json()["passkey"]["id"], rb.json()["passkey"]["id"], rp.json()["passkey"]["id"]):
+        assert g1.patch(f"/api/passkeys/{kid}", json={"label": "pwned"}).status_code == 404
+        assert g1.delete(f"/api/passkeys/{kid}").status_code == 404
+    assert g2.patch(f"/api/passkeys/{ra.json()['passkey']['id']}", json={"label": "x"}).status_code == 404
+    assert pc.patch(f"/api/passkeys/{rb.json()['passkey']['id']}", json={"label": "x"}).status_code == 404
+    from app import db
+    assert {r["label"] for r in db.q("SELECT label FROM passkeys")} == {"iPhone · Safari"}
+
+
+def test_passkey_login_never_replaces_another_owners_session():
+    from app import auth, db
+    a, _ = register(guest())
+    other, pid = person_client()  # a person is signed in on this browser
+    tok = other.cookies.get(auth.cookie_name("print"))
+    o = other.post("/api/passkeys/login/options").json()
+    r = other.post("/api/passkeys/login/verify", json={"credential": a.get(o)})
+    assert r.status_code == 409 and other.get("/api/me").status_code == 200
+    assert db.q1("SELECT 1 FROM sessions WHERE token_sha256=?", (db.sha(tok),))
+    # same owner re-signing in: the old session token is revoked, not left alive
+    same = pub()
+    o = same.post("/api/passkeys/login/options").json()
+    assert same.post("/api/passkeys/login/verify", json={"credential": a.get(o)}).status_code == 200
+    old = same.cookies.get(auth.cookie_name("print"))
+    o = same.post("/api/passkeys/login/options").json()
+    assert same.post("/api/passkeys/login/verify", json={"credential": a.get(o)}).status_code == 200
+    assert not db.q1("SELECT 1 FROM sessions WHERE token_sha256=?", (db.sha(old),))
+    assert same.get("/api/me").status_code == 200
+
+
+def test_register_sends_admin_alert_without_secrets(monkeypatch):
+    from app import notify
+    sent = []
+    monkeypatch.setattr(notify, "emit", lambda kind, subject, text, link=None, dedupe=0: sent.append((kind, text)) or True)
+    register(person_client()[0])
+    assert len(sent) == 1 and sent[0][0] == "passkey_register"
+    t = sent[0][1]
+    assert "Lan" in t and "iPhone" in t and "8.8.4.4" in t and "credential" not in t.lower()
+
+
+def test_unknown_credential_marked_stale_only_when_unknown():
+    a, _ = register(guest())
+    r = passkey_login(Authenticator())[1]
+    assert r.status_code == 401 and r.json()["stale"] is True
+    c = pub()
+    o = c.post("/api/passkeys/login/options").json()
+    r = c.post("/api/passkeys/login/verify", json={"credential": a.get(o, origin="https://evil.example")})
+    assert r.status_code == 401 and "stale" not in r.json()
+
+
+def test_options_cap_skips_shared_ips():
+    from app import passkeys
+    for ip in ("127.0.0.1", "10.0.0.5", "192.168.1.9"):
+        for _ in range(passkeys.OPTIONS_PER_MIN + 5):
+            assert passkeys.options_allowed(ip)
+    for _ in range(passkeys.OPTIONS_PER_MIN):
+        assert passkeys.options_allowed("8.8.8.8")
+    assert not passkeys.options_allowed("8.8.8.8")
+
+
+def test_bad_public_url_port_disables_passkeys(monkeypatch):
+    from app import config, passkeys
+    for url in ("https://print.example.com:abc", "https://print.example.com:99999"):
+        monkeypatch.setattr(config, "PUBLIC_URL", url)
+        assert passkeys.available() is False and passkeys.rp_id() is None
+        r = pub().get("/api/whoami")
+        assert r.status_code == 200 and r.json()["passkeys"] is False

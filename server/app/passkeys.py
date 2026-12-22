@@ -44,6 +44,8 @@ _opts_hits: dict[str, list[float]] = {}
 
 
 def options_allowed(ip: str) -> bool:
+    if auth.is_shared_ip(ip):  # a proxy/gateway address stands for many people: only the table limit applies
+        return True
     now = time.monotonic()
     if len(_opts_hits) > 10_000:
         for k in [k for k, v in _opts_hits.items() if not v or now - v[-1] > 60]:
@@ -59,6 +61,13 @@ def options_allowed(ip: str) -> bool:
 
 # ---- relying party
 def _parts():
+    try:
+        return _parts_unsafe()
+    except ValueError:  # bad port ("https://host:abc", 99999): passkeys off, never a 500
+        return None
+
+
+def _parts_unsafe():
     u = urlsplit(config.PUBLIC_URL or "")
     host = (u.hostname or "").lower()
     if not host:

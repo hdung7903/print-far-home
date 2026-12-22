@@ -3,7 +3,7 @@ import { Fingerprint } from "lucide-react";
 import { api } from "../api";
 import Wordmark from "../components/Wordmark";
 import { Spinner } from "../components/ui";
-import { conditionalAvailable, loginWithPasskey, passkeyErrorText, passkeysUsable } from "../passkey";
+import { clearLocalPasskey, conditionalAvailable, loginWithPasskey, passkeyErrorText, passkeysUsable } from "../passkey";
 import type { WhoAmI } from "../types";
 
 function InviteInvalid() {
@@ -29,6 +29,17 @@ export function ShareDisabled({ inviteInvalid = false }: { inviteInvalid?: boole
   );
 }
 
+const STALE = "Passkey này không còn dùng được trên máy chủ. Hãy đăng nhập bằng mật khẩu, rồi lưu passkey mới.";
+
+/** Friendly message for a failed passkey sign-in; forgets the local "has a passkey" flag when the server no longer knows it. */
+function failText(e: unknown): string {
+  if ((e as { stale?: boolean })?.stale) {
+    clearLocalPasskey();
+    return STALE;
+  }
+  return passkeyErrorText(e);
+}
+
 export default function Login({ onDone, admin = false, inviteInvalid = false, who }: { onDone: () => void; admin?: boolean; inviteInvalid?: boolean; who?: WhoAmI }) {
   const [pw, setPw] = useState("");
   const [err, setErr] = useState("");
@@ -44,7 +55,11 @@ export default function Login({ onDone, admin = false, inviteInvalid = false, wh
     ctl.current = ac;
     conditionalAvailable().then((ok) => {
       if (!ok || ac.signal.aborted) return;
-      loginWithPasskey({ conditional: true, signal: ac.signal }).then(onDone).catch(() => { /* aborted or cancelled */ });
+      loginWithPasskey({ conditional: true, signal: ac.signal }).then(onDone).catch((e) => {
+        const n = (e as { name?: string })?.name;
+        if (n === "AbortError" || n === "NotAllowedError") return; // cancelled or superseded by the button
+        setErr(failText(e));
+      });
     });
     return () => ac.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -58,8 +73,7 @@ export default function Login({ onDone, admin = false, inviteInvalid = false, wh
       await loginWithPasskey();
       onDone();
     } catch (e2) {
-      const m = passkeyErrorText(e2);
-      setErr(m);
+      setErr(failText(e2));
     } finally {
       setPkBusy(false);
     }

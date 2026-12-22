@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import audit, auth, channel, config, db, passkeys
+from . import audit, auth, channel, config, db, notify, passkeys, people
 from .routes import _set_cookie
 
 router = APIRouter()
@@ -60,6 +60,11 @@ async def register_verify(body: CredBody, request: Request):
     except passkeys.PasskeyError as e:
         raise HTTPException(400, str(e))
     audit.log(audit.actor_of(p), "passkey_register", out["id"], out["label"])
+    who = p["person"]["name"] if p.get("person") else "Khách dùng mật khẩu chung"
+    ip = request.client.host if request.client else ""
+    notify.emit("passkey_register", out["id"], f"Print Far Home: passkey mới được lưu cho {notify.safe_name(who)} "
+                f"({notify.safe_name(out['label'])}, IP {notify.safe_name(ip, 45)}). Không phải bạn? Xóa ở trang Người dùng.",
+                "/#/people")
     return JSONResponse({"ok": True, "passkey": out}, headers=NO_STORE)
 
 
@@ -84,8 +89,16 @@ async def login_verify(body: CredBody, request: Request, response: Response):
             auth.record_failure(ip, "user")
         audit.log(f"ip:{ip}", "passkey_login_fail")
         await auth.fail_delay(auth.extra_delay(ip, "user"))
+        if isinstance(e, passkeys.UnknownCredential):  # lets the page forget a passkey the server no longer has
+            return JSONResponse({"detail": str(e), "stale": True}, status_code=401, headers=NO_STORE)
         raise HTTPException(401, str(e), headers=NO_STORE)
     owner = row["owner"]  # guests keep the owner bucket the passkey was registered in
+    cur = auth.current(request)
+    if cur is not None and cur["owner"] != owner:
+        # never replace someone else's session (same rule as invite redeem)
+        raise HTTPException(409, "Trình duyệt này đang đăng nhập bằng tài khoản khác. Hãy đăng xuất hoặc mở trang "
+                                 "trong tab riêng tư rồi thử lại.", headers=NO_STORE)
+    auth.revoke(request.cookies.get(auth.cookie_name("print")))
     audit.log(owner if owner.startswith("p:") else "guest", "passkey_login", row["id"], f"ip:{ip}")
     resp = JSONResponse({"ok": True, "role": "user"}, headers=NO_STORE)
     _set_cookie(request, resp, auth.cookie_name("print"), auth.make_token("user", owner), config.SESSION_HOURS * 3600)
