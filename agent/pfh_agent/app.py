@@ -152,9 +152,6 @@ def setup_logging() -> _Redact:
     return redact
 
 
-_worker_lock = None  # held for the life of the process
-
-
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "pair":
@@ -162,14 +159,6 @@ def main(argv=None) -> int:
         return run_pair(args[1:])
     redact = setup_logging()
     log = logging.getLogger("pfh_agent")
-    if sys.platform == "win32":
-        # A surviving orphan worker (its supervisor was killed) must not run next to the new one
-        global _worker_lock
-        _worker_lock = bootstrap.acquire_lock("worker.lock", 0.0)
-        if _worker_lock is None:
-            log.warning("Đã có một worker agent khác đang chạy (worker.lock, pid %s) — thoát",
-                        bootstrap._lock_holder(os.path.join(bootstrap.state_dir(), "worker.lock")))
-            return 0
     try:
         cfg = load_config(argv)
     except ConfigError as e:

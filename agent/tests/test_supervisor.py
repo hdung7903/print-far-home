@@ -47,6 +47,10 @@ def simulate(monkeypatch, worker_codes):
         finally:
             os.environ.clear()
             os.environ.update(old)
+            lk = bootstrap._worker_lock   # the child process exits: the OS drops its worker.lock
+            if lk:
+                lk.close()
+            bootstrap._worker_lock = None
     monkeypatch.setattr(bootstrap.subprocess, "call", fake_call)
     rc = bootstrap.main(["--config", "c.json"])
     return rc, rec
@@ -135,12 +139,18 @@ def test_lock_unavailable_still_supervises(monkeypatch):
     assert rc == 0 and rec["workers"] == 2
 
 
-def test_worker_lock_second_worker_exits_zero(monkeypatch, tmp_path):
+def test_worker_lock_held_returns_retry_code_before_startup_check(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(app, "setup_logging", lambda: app._Redact())
-    monkeypatch.setattr(app, "load_config", lambda argv: (_ for _ in ()).throw(AssertionError("must not start")))
+    monkeypatch.setenv("PFH_SUPERVISED", "1")
+    monkeypatch.setattr(bootstrap, "LOCK_WAIT", 0.2)
+    monkeypatch.setattr(bootstrap, "startup_check", lambda v: (_ for _ in ()).throw(AssertionError("must not run")))
     held = bootstrap.acquire_lock("worker.lock")
     try:
-        assert app.main([]) == 0
+        assert bootstrap.main([]) == bootstrap.WORKER_LOCK_EXIT
     finally:
         held.close()
+
+
+def test_supervisor_retries_on_worker_lock_exit(monkeypatch):
+    rc, rec = simulate(monkeypatch, [bootstrap.WORKER_LOCK_EXIT, bootstrap.WORKER_LOCK_EXIT, 0])
+    assert rc == 0 and rec["workers"] == 3

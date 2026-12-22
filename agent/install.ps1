@@ -190,7 +190,8 @@ function Stop-OldAgent {
     $pids = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
         $_.Name -match "^pythonw?\.exe$" -and $_.ProcessId -ne $PID -and (
             ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($venv, [StringComparison]::OrdinalIgnoreCase)) -or
-            ($_.CommandLine -and $_.CommandLine -like "*pfh_agent*" -and $_.CommandLine.IndexOf($dir, [StringComparison]::OrdinalIgnoreCase) -ge 0)) } |
+            ($_.CommandLine -and $_.CommandLine -like "*pfh_agent*" -and $_.CommandLine.IndexOf($dir, [StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+            ($_.CommandLine -and $_.CommandLine -match "\s-m\s+pfh_agent(\s|$)")) } |  # an orphan base interpreter
         ForEach-Object { $_.ProcessId })
     # the base interpreter started by a venv launcher lives outside the venv: take it by parent / command line too
     $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)

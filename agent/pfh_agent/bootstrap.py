@@ -300,6 +300,8 @@ def _rollback(m: dict, current: str) -> bool:
 
 
 LOCK_WAIT = 15.0
+WORKER_LOCK_EXIT = 3  # worker.lock still held after LOCK_WAIT: the supervisor retries later (never a clean stop)
+_worker_lock = None  # held for the life of the worker process
 LOCK_RETRY = 0.5
 LOCK_OFFSET = 1 << 20      # Windows: the locked byte lives far past the pid so other processes can still read it
 _USE_MSVCRT = os.name == "nt"
@@ -411,6 +413,12 @@ def _supervise(argv: list) -> int:
                 out.close()
         if rc == 0:
             return 0
+        if rc == WORKER_LOCK_EXIT:
+            # Another worker (an orphan, or a dead one whose lock Windows has not released yet) holds worker.lock:
+            # retry later and take over once it is gone. Not a crash, so no quick_fails / rollback counting.
+            quick_fails = 0
+            time.sleep(30)
+            continue
         if rc == RESTART_EXIT_CODE:
             # Self-update: this same supervisor starts the next worker (never a new supervisor under the old one),
             # so after any number of updates there is one supervisor and one worker.
@@ -437,6 +445,16 @@ def main(argv=None) -> int:
     elif _interactive_root():
         pass  # e.g. "sudo pfh-agent diagnose" on a root-owned tree: never run the rollback machinery as root here
     else:
+        if sys.platform == "win32":
+            # Supervised worker: never two workers. Taken before startup_check so a lock wait is not counted as a
+            # failed start of a new version (rollback).
+            global _worker_lock
+            _worker_lock = acquire_lock("worker.lock", LOCK_WAIT)
+            if _worker_lock is None:
+                sys.stderr.write("%s WARNING pfh-agent: worker.lock held by pid %s after %.0f s, retrying later\n"
+                                 % (time.strftime("%Y-%m-%d %H:%M:%S"),
+                                    _lock_holder(os.path.join(state_dir(), "worker.lock")), LOCK_WAIT))
+                return WORKER_LOCK_EXIT
         try:
             from . import __version__
             if startup_check(__version__):
