@@ -1,6 +1,9 @@
-$installScript = [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $PesterPreference.Path) "install.ps1"))
-
 Describe 'agent/install.ps1 static checks' {
+    BeforeAll {
+        # Static checks only: the installer is parsed, never executed.
+        $installScript = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..' 'install.ps1'))
+    }
+
     It 'parses without errors' {
         $tokens = $null
         $parseErrors = $null
