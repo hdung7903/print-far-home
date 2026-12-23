@@ -183,15 +183,39 @@ def pip_install(path: str) -> None:
         raise UpdateError("pip lỗi (mã %d): %s" % (p.returncode, " | ".join(tail)[:300]))
 
 
+SIGN_DOMAIN = b"pfh-agent-update-v1\n"  # prefixed to the manifest before signing: a key reused elsewhere cannot cross over
+LATCH_NAME = "signing_required"
+
+
+def _latch_path() -> str:
+    return os.path.join(bootstrap.state_dir(), LATCH_NAME)
+
+
+def signing_latch() -> bool:
+    """One-way latch. The first run with non-empty TRUSTED_KEYS records a `signing_required` marker in the state
+    dir; from then on unsigned updates are refused even if a later version ships an empty key list (a downgrade of
+    the policy by a hostile or mistaken release). True = signatures are required."""
+    path = _latch_path()
+    if update_keys.TRUSTED_KEYS:
+        if not os.path.lexists(path):
+            try:
+                bootstrap.ensure_private_dir(os.path.dirname(path))
+                _write_private(path, "1\n")
+            except OSError:
+                log.warning("Không ghi được dấu %s", path)
+        return True
+    return os.path.lexists(path)
+
+
 def trusted_keys() -> list:
-    """Embedded public keys as raw bytes; malformed entries are ignored (and logged)."""
+    """Embedded public keys as raw bytes; malformed or small-order entries are ignored (and logged)."""
     out = []
     for k in update_keys.TRUSTED_KEYS:
         try:
             raw = base64.b64decode(k.strip(), validate=True)
         except (binascii.Error, ValueError, AttributeError):
             raw = b""
-        if len(raw) == 32:
+        if len(raw) == 32 and not ed25519.is_small_order(raw):
             out.append(raw)
         else:
             log.warning("Bỏ qua khóa cập nhật không hợp lệ trong update_keys.py")
@@ -200,8 +224,10 @@ def trusted_keys() -> list:
 
 def signing_status() -> Tuple[str, str]:
     """(status, detail) for diagnostics: ok = signed updates enforced, info = transition (sha256 only)."""
-    n = len(update_keys.TRUSTED_KEYS)
-    if n == 0:
+    required = signing_latch()
+    if not update_keys.TRUSTED_KEYS:
+        if required:
+            return "fail", "Agent từng bắt buộc chữ ký nhưng bản này không có khóa: mọi cập nhật sẽ bị từ chối."
         return "info", "Agent chưa có khóa công khai: cập nhật chỉ kiểm SHA-256, chưa kiểm chữ ký (chế độ chuyển tiếp)."
     if not trusted_keys():
         return "fail", "update_keys.py có khóa nhưng không khóa nào hợp lệ: mọi cập nhật sẽ bị từ chối."
@@ -210,8 +236,8 @@ def signing_status() -> Tuple[str, str]:
 
 def verify_signature(version: str, sha: str, manifest: str, signature: str) -> None:
     """Raise UpdateError unless the update is acceptable under the embedded keys. `sha` is the sha256 of the
-    wheel we actually downloaded. No keys embedded = transition mode, nothing to check."""
-    if not update_keys.TRUSTED_KEYS:
+    wheel we actually downloaded. Transition mode (no keys now, never latched) = nothing to check."""
+    if not signing_latch():
         return
     keys = trusted_keys()
     if not keys:
@@ -221,10 +247,11 @@ def verify_signature(version: str, sha: str, manifest: str, signature: str) -> N
         raise UpdateError("Từ chối cập nhật: gói không có chữ ký")
     try:
         sig = base64.b64decode(signature.strip(), validate=True)
-    except (binascii.Error, ValueError):
-        sig = b""
-    mbytes = manifest.encode("utf-8")
-    if not any(ed25519.verify(k, mbytes, sig) for k in keys):
+        msg = SIGN_DOMAIN + manifest.encode("utf-8")
+    except (binascii.Error, ValueError, UnicodeEncodeError):  # UnicodeEncodeError: lone surrogates in the manifest
+        log.warning("Từ chối cập nhật %s: chữ ký/manifest sai định dạng", version)
+        raise UpdateError("Từ chối cập nhật: chữ ký không hợp lệ")
+    if not any(ed25519.verify(k, msg, sig) for k in keys):
         log.warning("Từ chối cập nhật %s: chữ ký không hợp lệ", version)
         raise UpdateError("Từ chối cập nhật: chữ ký không hợp lệ")
     try:
@@ -232,7 +259,7 @@ def verify_signature(version: str, sha: str, manifest: str, signature: str) -> N
     except ValueError:
         m = None
     if (not isinstance(m, dict) or m.get("name") != wheel_name(version) or m.get("version") != version
-            or str(m.get("sha256", "")).lower() != sha):
+            or m.get("sha256") != sha):  # exact: sha is our own lowercase hex digest
         log.warning("Từ chối cập nhật %s: manifest không khớp gói (tên/phiên bản/sha256)", version)
         raise UpdateError("Từ chối cập nhật: manifest không khớp gói")
 

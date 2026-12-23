@@ -239,3 +239,36 @@ def test_half_signed_is_unsigned():
     au._base[AG] = "https://x"
     m = au.update_message(AG)
     assert m["signed"] is False and "signature" not in m and "manifest" not in m
+
+
+def test_signature_files_no_store_and_missing_files():
+    from app import agentupdate as au, config
+    name, man, sig = _sign_wheel()
+    with tail(app=admin_app) as c:
+        for suffix in (".sig", ".manifest.json"):
+            r = c.get("/agent/" + name + suffix)
+            assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+        # a miss is no-store too (a CDN must not cache a 404 from before the upload)
+        (config.AGENT_DIST / (name + ".sig")).unlink()
+        r = c.get("/agent/" + name + ".sig")
+        assert r.status_code == 404 and r.headers["cache-control"] == "no-store"
+    au._base[AG] = "https://x"
+    assert au.signature(name) == ("", "")
+    m = au.update_message(AG)
+    assert m["signed"] is False and "manifest" not in m
+    (config.AGENT_DIST / (name + ".manifest.json")).unlink()
+    assert au.signature(name) == ("", "")
+
+
+def test_oversized_signature_files_not_advertised():
+    from app import agentupdate as au, config
+    name, man, sig = _sign_wheel()
+    au._base[AG] = "https://x"
+    (config.AGENT_DIST / (name + ".sig")).write_text("A" * (au.MAX_SIG_BYTES + 1))
+    assert au.signature(name) == ("", "")
+    assert au.update_message(AG)["signed"] is False
+    (config.AGENT_DIST / (name + ".sig")).write_text(sig)
+    (config.AGENT_DIST / (name + ".manifest.json")).write_text("{" + " " * au.MAX_SIG_BYTES + "}")
+    assert au.signature(name) == ("", "")
+    (config.AGENT_DIST / (name + ".manifest.json")).write_bytes(b"\xff\xfe not utf8")
+    assert au.signature(name) == ("", "")

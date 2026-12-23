@@ -69,6 +69,15 @@ def _decode(s: bytes):
     return (x, y, 1, x * y % _P)
 
 
+def is_small_order(public_key: bytes) -> bool:
+    """True for an undecodable key or one whose order divides 8 (such keys verify forged signatures)."""
+    A = _decode(public_key)
+    if A is None:
+        return True
+    X, Y, Z, _ = _mul(8, A)
+    return X % _P == 0 and (Y - Z) % _P == 0
+
+
 def verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
     """True only for a valid signature; never raises on malformed input."""
     try:
@@ -76,7 +85,7 @@ def verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
             return False
         A = _decode(public_key)
         R = _decode(signature[:32])
-        if A is None or R is None:
+        if A is None or R is None or is_small_order(public_key):
             return False
         s = int.from_bytes(signature[32:], "little")
         if s >= _L:
