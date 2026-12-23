@@ -1,5 +1,5 @@
 fastapi>=0.110
-uvicorn[standard]>=0.34
+uvicorn[standard]>=0.57.0
 python-multipart>=0.0.9
 pillow>=11.1,<13  # same range the agent allows (installed into the same env in Docker)
 pillow-heif>=1.0,<1.9  # 1.9 needs Pillow 13; wheels bundle libheif (no apt package needed)
