@@ -2,6 +2,7 @@
 
 ## Chưa phát hành
 - Bổ sung kiểm thử Pester 5 cho bộ cài Windows và kiểm tra SHA-256 SumatraPDF.
+- Pin GitHub Actions theo commit SHA đầy đủ và bật Dependabot cập nhật Actions hằng tuần.
 
 ## v2.6.1
 - **Thêm vào iPhone khi chủ máy chưa có link iCloud**: thay thông báo "Nhờ chủ máy..." bằng hướng dẫn tự tạo phím tắt ngay trên iPhone (5 bước), có nút chép sẵn địa chỉ `/api/share` và giá trị `Authorization: Bearer <mã>` của mã vừa tạo.
