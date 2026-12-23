@@ -50,6 +50,50 @@ function Tokens() {
   );
 }
 
+function CopyRow({ label, value }: { label: string; value: string }) {
+  const copy = async () => (await copyText(value)) ? toast.success(`Đã sao chép ${label.toLowerCase()}`) : toast.error("Không sao chép được. Hãy chọn và sao chép thủ công");
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <div className="min-w-0 flex-1">
+        <div className="text-xs text-muted">{label}</div>
+        <code className="block truncate text-sm">{value}</code>
+      </div>
+      <button type="button" className="btn-ghost btn-sm shrink-0" onClick={copy} aria-label={`Sao chép ${label}`}><Copy className="h-4 w-4" aria-hidden strokeWidth={1.75} /> Chép</button>
+    </div>
+  );
+}
+
+/** No iCloud link set by the owner yet: build a personal shortcut on this iPhone (token goes straight into the header). */
+function SelfBuild({ token }: { token: string | null }) {
+  const url = `${location.origin}/api/share`;
+  const b = (t: string) => <strong className="font-medium text-ink">{t}</strong>;
+  return (
+    <div className="space-y-3">
+      <p className="text-sm text-muted">Chưa có link phím tắt dựng sẵn, bạn tự tạo trên iPhone này mất khoảng 3 phút. Phím tắt này chứa mã của riêng bạn, đừng chia sẻ nó cho người khác.</p>
+      <div className="card space-y-2 p-3">
+        <CopyRow label="Địa chỉ" value={url} />
+        {token ? <CopyRow label="Giá trị Authorization" value={`Bearer ${token}`} />
+          : <p className="text-xs text-warn">Tạo mã ở bước 1 trước để có giá trị Authorization.</p>}
+      </div>
+      <ol className="list-decimal space-y-1.5 pl-5 text-sm text-muted">
+        <li>Mở app {b("Phím tắt")} → {b("+")} → đặt tên {b("In file")}.</li>
+        <li>Bấm {b("ⓘ")}: bật {b("Hiển thị trong Bảng chia sẻ")}, phần {b("Nhận")} chỉ chọn {b("Tệp, Hình ảnh, PDF")}.</li>
+        <li>Thêm hành động {b("Lấy nội dung của URL")}, dán {b("Địa chỉ")} ở trên. Bấm {b("Hiện thêm")}:
+          <ul className="mt-1 list-disc space-y-1 pl-5">
+            <li>Phương thức: {b("POST")}</li>
+            <li>Tiêu đề: thêm khoá {b("Authorization")}, giá trị dán {b("Giá trị Authorization")} ở trên</li>
+            <li>Nội dung yêu cầu: {b("Biểu mẫu")} → thêm trường loại {b("Tệp")}, khoá {b("file")}, giá trị {b("Đầu vào phím tắt")}</li>
+          </ul>
+        </li>
+        <li>Thêm {b("Lấy giá trị từ điển")}: khoá {b("open_url")}.</li>
+        <li>Thêm {b("Mở URL")}. Xong.</li>
+      </ol>
+      <p className="text-sm text-muted">Muốn in link: {b("Nhân đôi")} phím tắt, đổi tên {b("In link")}, phần {b("Nhận")} chọn {b("URL, Văn bản")}, và đổi trường biểu mẫu thành loại {b("Văn bản")}, khoá {b("text")}.</p>
+      <p className="text-xs text-muted">Chủ máy có thể dựng sẵn phím tắt rồi dán link iCloud ở Cài đặt, khi đó mọi người chỉ cần bấm cài.</p>
+    </div>
+  );
+}
+
 function IosGuide({ me }: { me: Me }) {
   const qc = useQueryClient();
   const [created, setCreated] = useState<CreatedToken | null>(null);
@@ -84,12 +128,12 @@ function IosGuide({ me }: { me: Me }) {
               <a className="btn-ghost" href={me.shortcut_url} target="_blank" rel="noreferrer">Cài phím tắt <ExternalLink className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} /></a>
             </>
           ) : (
-            <p className="rounded bg-warn-soft px-3 py-2 text-sm text-warn">Chủ máy chưa thiết lập phím tắt. Nhờ chủ máy thêm link ở Cài đặt, rồi quay lại bước này.</p>
+            <SelfBuild token={created?.token ?? null} />
           )}
         </Step>
-        <Step n={3} title="Dán mã và dùng thử">
+        <Step n={3} title={me.shortcut_url ? "Dán mã và dùng thử" : "Dùng thử"}>
           <p className="text-sm text-muted">
-            Khi phím tắt hỏi "Dán mã cá nhân", dán mã vừa sao chép. Sau đó mở file hoặc ảnh bất kỳ (Zalo, Messenger, Ảnh, Tệp),
+            {me.shortcut_url && <>Khi phím tắt hỏi "Dán mã cá nhân", dán mã vừa sao chép. </>}Mở file hoặc ảnh bất kỳ (Zalo, Messenger, Ảnh, Tệp),
             bấm <strong className="font-medium text-ink">Chia sẻ</strong> rồi chọn <strong className="font-medium text-ink">In file</strong> (hoặc <strong className="font-medium text-ink">In link</strong> cho link). Ảnh HEIC của iPhone in được luôn.
           </p>
         </Step>
