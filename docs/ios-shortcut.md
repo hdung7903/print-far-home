@@ -46,9 +46,11 @@ Thử: bấm ▶ hoặc chia sẻ một file/link thật. Safari mở Print Far 
 1. Trước khi chia sẻ, **ở CẢ HAI phím tắt** ("In file" và "In link", vì "In link" nhân bản từ "In file" nên mang theo mã của bạn): **xoá mã thật** khỏi hành động Văn bản (để `MA_CA_NHAN`) và kiểm tra **Câu hỏi khi nhập** vẫn còn. Nếu quên, mã cá nhân của bạn sẽ lộ cho mọi người nhận link.
 2. Trong danh sách phím tắt bấm **...** → **Chia sẻ (Share)** → **Sao chép liên kết iCloud (Copy iCloud Link)**.
    Link có dạng `https://www.icloud.com/shortcuts/xxxxxxxx`.
-3. Trang quản trị Print Far Home → **Cài đặt → Phím tắt iPhone** → dán link của phím tắt **In file** → Lưu.
-   (Chỉ nhận đúng dạng `https://www.icloud.com/shortcuts/<mã>`; hub hiện chỉ lưu một link.)
-4. Link của phím tắt **In link** gửi riêng cho mọi người (nhóm chat), để họ cài thêm bằng cùng cách.
+3. Trang quản trị Print Far Home → **Cài đặt → iPhone → Phím tắt iPhone** → dán link của phím tắt **In file** vào ô "In file" và
+   link của phím tắt **In link** vào ô "In link" → Lưu từng ô. (Chỉ nhận đúng dạng `https://www.icloud.com/shortcuts/<mã>`;
+   hub lưu hai link riêng: `shortcut_url` và `shortcut_link_url`, cả hai nằm trong sao lưu/khôi phục.)
+   **Lưu ý bảo mật**: chỉ dán link phím tắt có hỏi mã cá nhân khi cài (mã nhập lúc cài, không nằm sẵn trong phím tắt). Không chia sẻ phím tắt tự tạo theo hướng dẫn tự làm trên trang Thêm vào iPhone vì nó chứa mã của bạn.
+4. Trang **Thêm vào iPhone** của người dùng hiện hai nút "Cài phím tắt In file" và "Cài phím tắt In link"; ô nào để trống thì nút đó ẩn.
 
 ## Phần B. Người dùng (trên iPhone của mình)
 

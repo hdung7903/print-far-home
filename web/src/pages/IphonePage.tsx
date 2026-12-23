@@ -73,6 +73,7 @@ function SelfBuild({ token, me }: { token: string | null; me: Me }) {
   const tailnet = me.role === "admin" && /^http:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net(:|\/|$)/.test(base);
   const secure = tailnet || /^https:\/\//.test(base) || /^http:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(base);
   const b = (t: string) => <strong className="font-medium text-ink">{t}</strong>;
+  const ios = detectPlatform() === "ios";
   return (
     <div className="space-y-3">
       <p className="text-sm text-muted">Chưa có link phím tắt dựng sẵn, bạn tự tạo trên iPhone này mất khoảng 3 phút.</p>
@@ -86,6 +87,7 @@ function SelfBuild({ token, me }: { token: string | null; me: Me }) {
             : <p className="text-xs text-warn">Tạo mã ở bước 1 trước để có giá trị Authorization. Mỗi lần mở lại trang cần tạo mã mới; mã cũ không dùng thì thu hồi ở danh sách bên dưới.</p>}
         </div>
       )}
+      {ios && <a className="btn-ghost" href="shortcuts://create-shortcut">Mở app Phím tắt <ExternalLink className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} /></a>}
       <ol className="list-decimal space-y-1.5 pl-5 text-sm text-muted">
         <li>Mở app {b("Phím tắt")} → {b("+")} → đặt tên {b("In file")}.</li>
         <li>Bấm {b("ⓘ")}: bật {b("Hiển thị trong Bảng chia sẻ")}, phần {b("Nhận")} chỉ chọn {b("Tệp, Hình ảnh, PDF")}.</li>
@@ -136,11 +138,22 @@ function IosGuide({ me }: { me: Me }) {
         <Step n={2} title="Cài phím tắt">
           {me.shortcut_url ? (
             <>
-              <p className="text-sm text-muted">Mở bằng Safari trên iPhone, chọn "Thêm phím tắt". Đây là phím tắt <strong className="font-medium text-ink">In file</strong> (ảnh, PDF, tệp). Muốn in link từ trình duyệt hoặc tin nhắn, nhờ chủ máy gửi thêm phím tắt <strong className="font-medium text-ink">In link</strong>.</p>
-              <a className="btn-ghost" href={me.shortcut_url} target="_blank" rel="noreferrer">Cài phím tắt <ExternalLink className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} /></a>
+              <p className="text-sm text-muted">Mở bằng Safari trên iPhone, chọn "Thêm phím tắt". Đây là phím tắt <strong className="font-medium text-ink">In file</strong> (ảnh, PDF, tệp). {me.shortcut_link_url ? <>Cài thêm phím tắt <strong className="font-medium text-ink">In link</strong> để in link từ trình duyệt hoặc tin nhắn.</> : <>Muốn in link từ trình duyệt hoặc tin nhắn, nhờ chủ máy gửi thêm phím tắt <strong className="font-medium text-ink">In link</strong>.</>}</p>
+              <div className="flex flex-wrap gap-2">
+                <a className="btn-ghost" href={me.shortcut_url} target="_blank" rel="noreferrer">Cài phím tắt In file <ExternalLink className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} /></a>
+                {me.shortcut_link_url && <a className="btn-ghost" href={me.shortcut_link_url} target="_blank" rel="noreferrer">Cài phím tắt In link <ExternalLink className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} /></a>}
+              </div>
             </>
           ) : (
-            <SelfBuild token={created?.token ?? null} me={me} />
+            <>
+              <SelfBuild token={created?.token ?? null} me={me} />
+              {me.shortcut_link_url && (
+                <div className="space-y-2">
+                  <p className="text-sm text-muted">Chủ máy đã dựng sẵn phím tắt <strong className="font-medium text-ink">In link</strong> (in link từ trình duyệt hoặc tin nhắn), cài được luôn:</p>
+                  <a className="btn-ghost" href={me.shortcut_link_url} target="_blank" rel="noreferrer">Cài phím tắt In link <ExternalLink className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} /></a>
+                </div>
+              )}
+            </>
           )}
         </Step>
         <Step n={3} title={me.shortcut_url ? "Dán mã và dùng thử" : "Dùng thử"}>

@@ -13,7 +13,7 @@ MAX_BYTES = 2 * 1024 * 1024
 SETTINGS_SECRET_KEYS = (notify.TOKEN_KEY, "share_password")  # scrypt hash: offline-guessable, treat as secret
 # Only settings the app really reads/writes may come back from a file. Each value is checked by a validator below.
 SHORTCUT_RE = re.compile(r"^https://www\.icloud\.com/shortcuts/[A-Za-z0-9]{8,64}$")
-SETTINGS_ALLOWED = ("telegram_bot_token", "telegram_chat_id", "shortcut_url", "setup_done", "share_password",
+SETTINGS_ALLOWED = ("telegram_bot_token", "telegram_chat_id", "shortcut_url", "shortcut_link_url", "setup_done", "share_password",
                     "policy", "agent_auto_update")
 KEEP_ON_RESTORE = ("telegram_offset", "share_epoch")  # runtime state: neither exported nor wiped by a restore
 MAX_INT = 10000
@@ -126,7 +126,7 @@ def _setting_ok(key: str, val: str) -> bool:
         return bool(notify.TOKEN_RE.match(val))
     if key == "telegram_chat_id":
         return bool(notify.CHAT_RE.match(val))
-    if key == "shortcut_url":
+    if key in ("shortcut_url", "shortcut_link_url"):
         return bool(SHORTCUT_RE.match(val))
     if key == "setup_done":
         return val == "1"
