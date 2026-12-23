@@ -1,5 +1,6 @@
 """Chat link import: Telegram public photos, Zalo/Messenger CDNs and app links. All HTTP is mocked (no network)."""
 import asyncio
+import socket
 from pathlib import Path
 
 import httpx
@@ -99,7 +100,7 @@ def test_telegram_embed_redirect_and_cap(net, tmp_path):
     net.routes["https://t.me/durov/400?embed"] = httpx.Response(302, headers={"location": "http://127.0.0.1/"})
     assert err("https://t.me/durov/400", tmp_path) == li.MSG_TG_NO_MEDIA
     assert net.log == ["https://t.me/durov/400?embed=1&mode=tme"]  # not followed
-    big = b"x" * (li.TG_EMBED_CAP + 5000) + fx("tg_photo.html")  # photo beyond the 2 MB cap is not seen
+    big = b"x" * (li.TG_EMBED_CAP + 5000) + fx("tg_photo.html")  # photo beyond the cap is not seen
     net.routes["https://t.me/durov/400?embed"] = httpx.Response(200, content=big)
     assert err("https://t.me/durov/400", tmp_path) == li.MSG_TG_NO_MEDIA
 
@@ -154,3 +155,62 @@ def test_messenger_expired_message(net, tmp_path):
 def test_drive_forms_resolve(url):
     assert li.resolve(url) == ("https://drive.usercontent.google.com/download?id=AbC_-123&export=download&confirm=t",
                                "gdrive")
+
+
+def test_telegram_photo_redirect_not_followed(net, tmp_path):
+    net.routes["https://t.me/durov/400?embed"] = httpx.Response(200, content=fx("tg_photo.html"))
+    net.routes["https://cdn4.telesco.pe/"] = httpx.Response(302, headers={"location": "https://example.com/x.jpg"})
+    assert err("https://t.me/durov/400", tmp_path) == li.MSG_TG_NO_MEDIA
+    assert not any("example.com" in u for u in net.log)
+
+
+def test_telegram_quot_entity_and_unclosed_tags_linear():
+    page = ('<a class="tgme_widget_message_photo_wrap" href="https://t.me/durov/400" '
+            'style="background-image:url(&quot;https://cdn4.telesco.pe/file/a.jpg&quot;)"></a>')
+    assert li.telegram_media_url(page, 400) == "https://cdn4.telesco.pe/file/a.jpg"
+    import time
+    t = time.monotonic()
+    assert li.telegram_media_url("<a " * 80_000, 400) is None  # 240 KB of unclosed tags
+    assert time.monotonic() - t < 2
+
+
+def test_telegram_spoofed_text_link_and_no_id_rejected():
+    spoof = ('<div class="tgme_widget_message_text"><a href="https://x/?tgme_widget_message_photo_wrap&amp;'
+             's=background-image:url(https://cdn4.telesco.pe/file/OTHER.jpg)">x</a></div>')
+    assert li.telegram_media_url(spoof, 400) is None
+    noid = ('<a class="tgme_widget_message_photo_wrap" href="https://t.me/durov" '
+            "style=\"background-image:url('https://cdn4.telesco.pe/file/a.jpg')\"></a>")
+    assert li.telegram_media_url(noid, 400) is None
+    for bad in ("data:image/png;base64,AA", "//cdn4.telesco.pe/a.jpg", "https://cdn4.telesco.pe:8443/a.jpg",
+                "https://cdn٤.telesco.pe/a.jpg"):
+        page = (f'<a class="tgme_widget_message_photo_wrap" href="https://t.me/durov/400" '
+                f"style=\"background-image:url('{bad}')\"></a>")
+        assert li.telegram_media_url(page, 400) is None, bad
+    assert li.telegram_message("https://t.me/durov/٤٠٠") is None
+    assert li.telegram_media_url("<a class='tgme_widget_message_photo_wrap' href=", 400) is None
+
+
+def test_telegram_non_image_rejected(net, tmp_path):
+    net.routes["https://t.me/durov/400?embed"] = httpx.Response(200, content=fx("tg_photo.html"))
+    net.routes["https://cdn4.telesco.pe/"] = httpx.Response(200, content=b"%PDF-1.4 fake")
+    assert err("https://t.me/durov/400", tmp_path) == li.MSG_TG_NO_MEDIA
+
+
+def test_trailing_dot_and_narrow_page_hosts():
+    assert li.resolve("https://t.me./durov/400")[1] == "telegram"
+    assert li.resolve("https://zadn.vn./x")[1] == "zalo"
+    assert li.resolve("https://zalo.me./0912")[1] == "zalo-page"
+    assert li.resolve("https://files.zalo.me/x.pdf")[1] == "direct"
+    assert li.resolve("https://l.messenger.com/l.php?u=x")[1] == "direct"
+
+
+def test_telegram_real_transport_blocks_internal(monkeypatch, tmp_path):
+    real = socket.getaddrinfo
+    def fake(host, *a, **k):
+        if host in ("t.me", "cdn4.telesco.pe"):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 443))]
+        return real(host, *a, **k)
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+    with pytest.raises(HTTPException) as e:
+        run("https://t.me/durov/400", tmp_path)
+    assert e.value.detail == li.MSG_INTERNAL

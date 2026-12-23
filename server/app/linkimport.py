@@ -1,7 +1,7 @@
 """Import a file from a share link (docs/CONTRACT-v4.md s.1): link rewriting, SSRF-safe download, name/type detection."""
 import asyncio
 import base64
-import html
+from html.parser import HTMLParser
 import ipaddress
 import re
 import socket
@@ -41,7 +41,7 @@ MSG_TG_NO_MEDIA = ("Link Telegram này không tải được từ web (chỉ ả
 MSG_TG_LOGIN = ("Link Telegram này cần đăng nhập Telegram (nhóm/chat riêng, link mời hoặc không trỏ tới một tin nhắn "
                 "công khai) nên không tải được từ web. Hãy tải file về máy rồi bấm Chọn file, "
                 "hoặc chuyển tiếp file cho bot Telegram của Print Far Home.")
-TG_EMBED_CAP = 2 * 1024 * 1024
+TG_EMBED_CAP = 512 * 1024  # real embed pages are ~20-60 KB
 TG_EMBED_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 MSG_HTML = "Link này là trang web, không phải file. Hãy dùng link tải trực tiếp."
 MSG_INTERNAL = "Link trỏ tới địa chỉ nội bộ, không được phép"
@@ -68,7 +68,7 @@ def resolve(url: str) -> tuple[str, str]:
     url = (url or "").strip()
     try:
         u = urlparse(url)
-        host = (u.hostname or "").lower()
+        host = (u.hostname or "").lower().rstrip(".")
     except ValueError:
         return url, "direct"
     if u.scheme not in ("http", "https") or u.username or u.password:
@@ -96,11 +96,11 @@ def resolve(url: str) -> tuple[str, str]:
         return url, "telegram"
     if _under(host, "zdn.vn", "zadn.vn"):
         return url, "zalo"
-    if _under(host, "zalo.me"):
+    if host in ("zalo.me", "www.zalo.me", "chat.zalo.me"):
         return url, "zalo-page"
     if _under(host, "fbcdn.net", "fbsbx.com"):
         return url, "messenger"
-    if _under(host, "m.me", "messenger.com"):
+    if host in ("m.me", "www.m.me", "messenger.com", "www.messenger.com"):
         return url, "messenger-page"
     return url, "direct"
 
@@ -110,11 +110,23 @@ def _under(host: str, *domains: str) -> bool:
 
 
 _TG_USER = r"[A-Za-z][A-Za-z0-9_]{3,31}"
-_TG_MSG = re.compile(rf"^/(?:s/)?({_TG_USER})/(?:\d+/)?(\d+)/?$")
-_TG_HOST = re.compile(r"^cdn\d*\.(?:telesco\.pe|cdn-telegram\.org)$")
-_TG_TAG = re.compile(r"<[a-zA-Z]+\b[^>]*tgme_widget_message_photo_wrap[^>]*>")
-_TG_BG = re.compile(r"background-image\s*:\s*url\(\s*(?:&quot;|['\"])?([^'\")\s]+)")
-_TG_HREF = re.compile(r"""href\s*=\s*["']([^"']*)["']""")
+_TG_MSG = re.compile(rf"^/(?:s/)?({_TG_USER})/(?:[0-9]+/)?([0-9]+)/?$")
+_TG_HOST = re.compile(r"^cdn[0-9]*\.(?:telesco\.pe|cdn-telegram\.org)$")
+_TG_BG = re.compile(r"background-image\s*:\s*url\(\s*['\"]?([^'\")\s]+)")
+_TG_MID = re.compile(r"/([0-9]+)/?$")
+
+
+class _PhotoWraps(HTMLParser):
+    """(href, style) of every element whose class list contains tgme_widget_message_photo_wrap."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.found: list[tuple[str, str]] = []
+
+    def handle_starttag(self, tag, attrs):
+        a = {k: v or "" for k, v in attrs}
+        if "tgme_widget_message_photo_wrap" in a.get("class", "").split():
+            self.found.append((a.get("href", ""), a.get("style", "")))
 
 
 def telegram_message(url: str) -> tuple[str, int] | None:
@@ -127,29 +139,33 @@ def telegram_message(url: str) -> tuple[str, int] | None:
 
 
 def telegram_media_url(page: str, msg_id: int) -> str | None:
-    """The photo of message `msg_id` from the embed HTML; only https cdnN.telesco.pe / cdnN.cdn-telegram.org."""
-    cands: list[tuple[int | None, str]] = []
-    for tag in _TG_TAG.findall(page):
-        bg = _TG_BG.search(tag)
+    """The photo of message `msg_id` from the embed HTML; only https cdnN.telesco.pe / cdnN.cdn-telegram.org,
+    and only from a photo-wrap element whose href names that exact message."""
+    p = _PhotoWraps()
+    try:
+        p.feed(page)
+        p.close()
+    except Exception:  # noqa: BLE001 - garbage HTML means no photo
+        return None
+    for href, style in p.found:
+        try:
+            hm = _TG_MID.search(urlparse(href).path)
+        except ValueError:
+            continue
+        if not hm or int(hm.group(1)) != msg_id:
+            continue
+        bg = _TG_BG.search(style)
         if not bg:
             continue
-        link = html.unescape(bg.group(1))
+        link = bg.group(1)
         try:
             pu = urlparse(link)
             ok = (pu.scheme == "https" and _TG_HOST.fullmatch((pu.hostname or "").lower()) is not None
                   and pu.port in (None, 443) and not pu.username and not pu.password)
         except ValueError:
             ok = False
-        if not ok:
-            continue
-        h = _TG_HREF.search(tag)
-        hm = re.search(r"/(\d+)(?:[/?#]|$)", urlparse(html.unescape(h.group(1))).path + "/") if h else None
-        cands.append((int(hm.group(1)) if hm else None, link))
-    for mid, link in cands:
-        if mid == msg_id:
+        if ok:
             return link
-    if len(cands) == 1 and cands[0][0] is None:
-        return cands[0][1]
     return None
 
 
@@ -415,7 +431,7 @@ async def _telegram_media(url: str) -> str:
                 buf += chunk
                 if len(buf) >= TG_EMBED_CAP:
                     break
-    media = telegram_media_url(bytes(buf[:TG_EMBED_CAP]).decode("utf-8", "replace"), mid)
+    media = await asyncio.to_thread(telegram_media_url, bytes(buf[:TG_EMBED_CAP]).decode("utf-8", "replace"), mid)
     if not media:
         raise HTTPException(400, MSG_TG_NO_MEDIA)
     return media
@@ -436,6 +452,8 @@ async def _download(url: str, dest: Path) -> Fetched:
             check_url(cur)
             async with client.stream("GET", cur) as r:
                 if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
+                    if hint == "telegram":  # the CDN allowlist only holds without redirects
+                        raise HTTPException(400, MSG_TG_NO_MEDIA)
                     cur = urljoin(cur, r.headers["location"])
                     continue
                 if r.status_code >= 400:
@@ -460,6 +478,8 @@ async def _download(url: str, dest: Path) -> Fetched:
         raise HTTPException(400, "File rỗng")
     if looks_like_html(dest, ctype):
         raise HTTPException(400, MSG_GOOGLE if hint in ("gdrive", "gdocs") else MSG_HTML)
+    if hint == "telegram" and sniff_ext(dest) not in (".jpg", ".png", ".webp"):
+        raise HTTPException(400, MSG_TG_NO_MEDIA)
     cd = parse_content_disposition(r.headers.get("content-disposition"))
     return Fetched(choose_filename(cd, path_name(cur) if cur else None, ctype, dest), size, hint)
 
