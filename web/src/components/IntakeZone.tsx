@@ -98,7 +98,7 @@ export default function IntakeZone({ onFiles, onLink, maxMb, exts, officeSupport
   const noOffice = !officeSupported && " Máy chủ chưa chuyển đổi được file Office.";
 
   return (
-    <section aria-label="Thêm file để in" className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start lg:gap-6">
+    <section aria-label="Thêm file để in" className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start lg:gap-6 [&>*]:min-w-0">
       {coarse ? (
         <div
           onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
@@ -133,7 +133,7 @@ export default function IntakeZone({ onFiles, onLink, maxMb, exts, officeSupport
         </div>
       )}
 
-      <div className="space-y-3">
+      <div className="min-w-0 space-y-3">
         {aside}
         <div className="rounded-lg border border-line bg-surface p-4">{linkForm}</div>
         {platform !== "other" && (

@@ -344,7 +344,7 @@ export default function PrintPage({ me }: { me: Me }) {
       )}
 
       {hasItems && (
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-start lg:gap-6">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-start lg:gap-6 [&>*]:min-w-0">
          <div className="min-w-0 space-y-4">
           <div className="card">
           <ul className="divide-y divide-line" aria-label="Danh sách file">
