@@ -69,3 +69,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sh -n agent/install.sh
+
+  powershell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pwsh -NoProfile -c "Install-Module Pester -MinimumVersion 5.5 -Force -Scope CurrentUser; Invoke-Pester -Path agent/tests/install.Tests.ps1 -CI"

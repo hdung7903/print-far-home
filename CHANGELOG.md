@@ -1,5 +1,8 @@
 # Changelog
 
+## Chưa phát hành
+- Bổ sung kiểm thử Pester 5 cho bộ cài Windows và kiểm tra SHA-256 SumatraPDF.
+
 ## v2.6.1
 - **Thêm vào iPhone khi chủ máy chưa có link iCloud**: thay thông báo "Nhờ chủ máy..." bằng hướng dẫn tự tạo phím tắt ngay trên iPhone (5 bước), có nút chép sẵn địa chỉ `/api/share` và giá trị `Authorization: Bearer <mã>` của mã vừa tạo.
 - **Web, iPhone**: lưới trang in dùng cột `minmax(0,1fr)` và phần tử con `min-width: 0`, nên không phần tử nào đẩy khung rộng hơn màn hình (khung bị cắt mép phải, thanh điều hướng dưới bị đẩy xuống). Thêm `?debug=layout`: lớp phủ đo bố cục ngay trên máy (kích thước viewport, vùng an toàn, phần tử rộng hơn màn hình), chỉ hiển thị, không gửi đi đâu.
