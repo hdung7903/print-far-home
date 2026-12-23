@@ -132,16 +132,52 @@ def test_image_worker_oom_message(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="RLIMIT_AS is POSIX only")
-def test_image_worker_memory_cap_is_applied(tmp_path, monkeypatch):
-    """A 1 MB address-space cap makes the real worker die/fail cleanly instead of converting."""
+def test_image_worker_memory_cap_reaches_memory_path(tmp_path, monkeypatch):
+    """A ~49 MP flat PNG (tiny file, ~150 MB decoded) under a 300 MB address-space cap -> the 'too big' message."""
     from fastapi import HTTPException
     from app import convert
-    monkeypatch.setattr(convert, "IMAGE_MAX_MEM_MB", 1)
-    src = tmp_path / "a.png"
-    src.write_bytes(_img("PNG"))
+    monkeypatch.setattr(convert, "IMAGE_MAX_MEM_MB", 300)
+    src = tmp_path / "big.png"
+    Image.new("RGB", (7000, 7000), "white").save(src, "PNG")
+    assert src.stat().st_size < 5_000_000
     with pytest.raises(HTTPException) as e:
         convert._image_to_pdf(src, tmp_path / "o.pdf")
-    assert e.value.status_code == 400
+    assert e.value.status_code == 400 and e.value.detail == convert.TOO_BIG
+    assert not (tmp_path / "o.pdf").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX only")
+def test_timeout_kills_grandchildren_too(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from app import convert
+    marker = "pfh_grand_marker_%d" % time.time_ns()
+    code = (f"import subprocess, sys, time; x = '{marker}'; "
+            f"subprocess.Popen([sys.executable, '-c', \"import time; y = '{marker}_child'; time.sleep(60)\"]); time.sleep(60)")
+    monkeypatch.setattr(convert, "IMAGE_TIMEOUT", 1.5)
+    monkeypatch.setattr(convert, "_image_worker_cmd", lambda s, o: [sys.executable, "-c", code])
+    with pytest.raises(HTTPException):
+        convert._image_to_pdf(tmp_path / "a.png", tmp_path / "o.pdf")
+    time.sleep(0.3)
+    assert _pgrep(marker) == []  # matches both the worker and its grandchild: killpg took the whole group
+
+
+def test_output_removed_when_interrupted(tmp_path, monkeypatch):
+    from app import convert
+    out = tmp_path / "o.pdf"
+    out.write_bytes(b"partial")
+    monkeypatch.setattr(convert, "_image_worker_cmd", lambda s, o: [sys.executable, "-c", "import time; time.sleep(30)"])
+    real = subprocess.Popen.communicate
+    calls = []
+
+    def boom(self, *a, **k):
+        if not calls:
+            calls.append(1)
+            raise KeyboardInterrupt
+        return real(self, *a, **k)
+    monkeypatch.setattr(subprocess.Popen, "communicate", boom)
+    with pytest.raises(KeyboardInterrupt):
+        convert._image_to_pdf(tmp_path / "a.png", out)
+    assert not out.exists()
 
 
 def _fake_worker(monkeypatch, convert, code):

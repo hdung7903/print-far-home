@@ -20,7 +20,7 @@ from .safe_env import safe_env
 
 log = logging.getLogger("pfh.convert")
 
-IMAGE_FORMATS, PIXEL_CAP, MAX_FRAMES = imagework.IMAGE_FORMATS, imagework.PIXEL_CAP, imagework.MAX_FRAMES
+IMAGE_FORMATS, PIXEL_CAP = imagework.IMAGE_FORMATS, imagework.PIXEL_CAP
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".heic", ".heif"}
 OFFICE_EXT = {".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf", ".txt", ".csv"}
@@ -70,6 +70,7 @@ async def save_upload(file: UploadFile, dest: Path) -> int:
 
 
 IMAGE_TIMEOUT = float(os.environ.get("IMAGE_TIMEOUT", "60"))
+IMAGE_MAX_FSIZE_MB = int(os.environ.get("IMAGE_MAX_FSIZE_MB", "256"))  # RLIMIT_FSIZE: the output PDF can never exceed this
 IMAGE_MAX_MEM_MB = int(os.environ.get("IMAGE_MAX_MEM_MB", "3072"))  # RLIMIT_AS of the worker (HEIC decoding maps a lot)
 IMAGE_TIMEOUT_MSG = "Chuyển ảnh sang PDF quá lâu (ảnh quá lớn hoặc quá phức tạp)"
 _APP_ROOT = Path(__file__).resolve().parent.parent
@@ -78,45 +79,50 @@ _APP_ROOT = Path(__file__).resolve().parent.parent
 def _image_worker_cmd(src: Path, out: Path) -> list[str]:
     """Command for the image worker process (a separate function so tests can substitute a slow/crashing one)."""
     max_px = Image.MAX_IMAGE_PIXELS  # None = Pillow's own check disabled
-    return net_isolation() + limit_prefix(IMAGE_MAX_MEM_MB) + [sys.executable, "-m", "app.imagework", json.dumps([str(src), str(out), PIXEL_CAP, max_px])]
+    return net_isolation() + limit_prefix(IMAGE_MAX_MEM_MB, IMAGE_MAX_FSIZE_MB) + [sys.executable, "-m", "app.imagework", json.dumps([str(src), str(out), PIXEL_CAP, max_px])]
 
 
 def _image_to_pdf(src: Path, out: Path) -> None:
     """Image -> A4 PDF in a separate process (app.imagework) with RLIMIT_AS and a hard timeout; the whole process
     group is killed and reaped on timeout, so a pathological image can neither hang nor bloat the hub."""
-    env = safe_env({"PYTHONPATH": str(_APP_ROOT), "IMAGE_WORKER_MEM_MB": str(IMAGE_MAX_MEM_MB)})
+    env = safe_env({"PYTHONPATH": str(_APP_ROOT), "IMAGE_WORKER_MEM_MB": str(IMAGE_MAX_MEM_MB),
+                     "IMAGE_WORKER_FSIZE_MB": str(IMAGE_MAX_FSIZE_MB)})
     proc = subprocess.Popen(_image_worker_cmd(src, out), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
                             cwd=str(_APP_ROOT), start_new_session=(os.name == "posix"))
+    ok = False
     try:
-        stdout, stderr = proc.communicate(timeout=IMAGE_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        _kill_tree(proc)
-        proc.communicate()  # reap: no zombie/orphan left behind
-        out.unlink(missing_ok=True)
-        log.warning("image worker timed out after %ss", IMAGE_TIMEOUT)
-        raise HTTPException(400, IMAGE_TIMEOUT_MSG)
-    except BaseException:
-        _kill_tree(proc)
-        proc.communicate()
-        raise
-    res = _parse_worker_result(stdout)
-    if res and res.get("ok") and out.exists() and out.stat().st_size > 0:
-        return
-    out.unlink(missing_ok=True)
-    if res is None or "err" not in res:
-        log.warning("image worker bad result (rc=%s): stdout=%s stderr=%s", proc.returncode,
-                    (stdout or "")[-500:], (stderr or "")[-500:])
-        if res is None and proc.returncode != 0:
-            raise HTTPException(400, TOO_BIG)  # killed by RLIMIT_AS / crashed
-        raise HTTPException(400, imagework.UNREADABLE)
-    try:
-        status, detail = res["err"]
-        if not isinstance(detail, str):
-            raise ValueError
-    except (TypeError, ValueError):
-        log.warning("image worker bad err: %s", str(res)[:500])
-        raise HTTPException(400, imagework.UNREADABLE)
-    raise HTTPException(400, TOO_BIG if detail == "MEMORY" else detail)
+        try:
+            stdout, stderr = proc.communicate(timeout=IMAGE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            _kill_tree(proc)
+            proc.communicate()  # reap: no zombie/orphan left behind
+            log.warning("image worker timed out after %ss", IMAGE_TIMEOUT)
+            raise HTTPException(400, IMAGE_TIMEOUT_MSG)
+        except BaseException:
+            _kill_tree(proc)
+            proc.communicate()
+            raise
+        res = _parse_worker_result(stdout)
+        if res and res.get("ok") and out.exists() and out.stat().st_size > 0:
+            ok = True
+            return
+        if res is None or "err" not in res:
+            log.warning("image worker bad result (rc=%s): stdout=%s stderr=%s", proc.returncode,
+                        (stdout or "")[-500:], (stderr or "")[-500:])
+            if res is None and proc.returncode != 0:
+                raise HTTPException(400, TOO_BIG)  # killed by RLIMIT_AS / crashed
+            raise HTTPException(400, imagework.UNREADABLE)
+        try:
+            status, detail = res["err"]
+            if not isinstance(detail, str):
+                raise ValueError
+        except (TypeError, ValueError):
+            log.warning("image worker bad err: %s", str(res)[:500])
+            raise HTTPException(400, imagework.UNREADABLE)
+        raise HTTPException(400, TOO_BIG if detail == "MEMORY" else detail)
+    finally:
+        if not ok:
+            out.unlink(missing_ok=True)  # never leave a partial PDF behind on any non-ok path
 
 
 def _parse_worker_result(stdout: str | None) -> dict | None:
@@ -170,7 +176,7 @@ _net_prefix: list[str] | None = None
 
 
 def net_isolation() -> list[str]:
-    """Command prefix that runs soffice without any network (user+net namespace), detected once.
+    """Command prefix that runs a converter (soffice, the image worker) without any network (user+net namespace), detected once.
     [] -> unavailable (typical in Docker's default seccomp profile): logged, XCU proxy/link settings and the OOXML
     external-link stripping in officeprep are then the defences."""
     global _net_prefix
@@ -188,9 +194,9 @@ def net_isolation() -> list[str]:
             except Exception:
                 pass
     if _net_prefix:
-        log.info("soffice runs without network via %s", _net_prefix[0])
+        log.info("converters run without network via %s", _net_prefix[0])
     else:
-        log.warning("no network namespace available (unshare/bwrap): soffice keeps network access; relying on config "
+        log.warning("no network namespace available (unshare/bwrap): converters keep network access; relying on config "
                     "and external-link stripping. Run the container with a seccomp profile allowing user namespaces to harden.")
     return _net_prefix
 
@@ -206,7 +212,7 @@ _LIMIT_PY = ("import os,sys\n"
              "os.execvp(sys.argv[3],sys.argv[3:])\n")
 
 
-def limit_prefix(mem_mb: int | None = None) -> list[str]:
+def limit_prefix(mem_mb: int | None = None, fsize_mb: int | None = None) -> list[str]:
     """Command prefix that applies RLIMIT_AS / RLIMIT_FSIZE inside the child just before exec (no preexec_fn: that is
     unsafe in a threaded server). prlimit(1) when present, else a tiny python wrapper. [] off POSIX or when disabled
     (macOS ignores RLIMIT_AS in practice; Windows has no rlimits: only the timeout applies there)."""
@@ -214,7 +220,7 @@ def limit_prefix(mem_mb: int | None = None) -> list[str]:
     if os.name != "posix" or mem_mb <= 0:
         return []
     b = mem_mb << 20
-    f = int(os.environ.get("SOFFICE_MAX_FSIZE_MB", "512")) << 20
+    f = (int(os.environ.get("SOFFICE_MAX_FSIZE_MB", "512")) if fsize_mb is None else fsize_mb) << 20
     if shutil.which("prlimit"):
         return ["prlimit", f"--as={b}", f"--fsize={f}", "--"]
     return [sys.executable, "-c", _LIMIT_PY, str(b), str(f)]

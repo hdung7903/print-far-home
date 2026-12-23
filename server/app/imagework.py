@@ -77,23 +77,28 @@ def convert(src: Path, out: Path, pixel_cap: int = PIXEL_CAP) -> None:
     pages[0].save(out, "PDF", resolution=200.0, save_all=True, append_images=pages[1:])
 
 
-def _limit_memory() -> None:
-    mb = int(os.environ.get("IMAGE_WORKER_MEM_MB", "0") or 0)
-    if mb > 0 and os.name == "posix":
-        try:
-            import resource
+def _limit_resources() -> None:
+    """RLIMIT_AS / RLIMIT_FSIZE from the environment (POSIX only; macOS ignores RLIMIT_AS, Windows has none)."""
+    if os.name != "posix":
+        return
+    try:
+        import resource
+        mb = int(os.environ.get("IMAGE_WORKER_MEM_MB", "0") or 0)
+        fs = int(os.environ.get("IMAGE_WORKER_FSIZE_MB", "0") or 0)
+        if mb > 0:
             resource.setrlimit(resource.RLIMIT_AS, (mb << 20, mb << 20))
-        except Exception:
-            pass
+        if fs > 0:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (fs << 20, fs << 20))
+    except Exception as e:
+        sys.stderr.write(f"imagework: could not apply resource limits: {type(e).__name__}: {e}\n")
 
 
 def main(argv: list[str]) -> int:
-    _limit_memory()
+    _limit_resources()
     try:
         src, out, pixel_cap, max_px = json.loads(argv[1])
-        if max_px != "default":
-            from PIL import Image
-            Image.MAX_IMAGE_PIXELS = max_px  # None disables Pillow's own check
+        from PIL import Image
+        Image.MAX_IMAGE_PIXELS = max_px  # the parent's value; None disables Pillow's own check
         convert(Path(src), Path(out), int(pixel_cap))
         res = {"ok": 1}
     except ImageError as e:
