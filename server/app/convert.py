@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import re
@@ -12,31 +13,17 @@ import tempfile
 from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
-from PIL import Image, ImageOps
-import pillow_heif
-from pillow_heif import register_heif_opener
+from PIL import Image
 
-from . import config, pdfwork
+from . import config, imagework, pdfwork
 from .safe_env import safe_env
 
 log = logging.getLogger("pfh.convert")
 
-# iPhone photos (.heic/.heif) open through the same Pillow pipeline, same pixel limits. Thumbnails, depth and
-# auxiliary images are never used: do not parse them.
-pillow_heif.options.THUMBNAILS = False
-pillow_heif.options.DEPTH_IMAGES = False
-pillow_heif.options.AUX_IMAGES = False
-register_heif_opener()
-Image.init()  # register every plugin id now: Image.open(formats=...) raises KeyError for ids not loaded yet
-# (MPO has no id of its own: iPhone multi-picture JPEGs open through "JPEG")
-# Only these decoders ever run on uploads (never EPS -> Ghostscript, or any other plugin, whatever the extension).
-IMAGE_FORMATS = ["PNG", "JPEG", "GIF", "BMP", "TIFF", "WEBP", "HEIF"]
-# Per-frame and per-file pixel cap (a 48 MP iPhone photo is ~48M px; RGB at 60 MP is ~180 MB).
-PIXEL_CAP = 60_000_000
+IMAGE_FORMATS, PIXEL_CAP = imagework.IMAGE_FORMATS, imagework.PIXEL_CAP
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".heic", ".heif"}
 OFFICE_EXT = {".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf", ".txt", ".csv"}
-MAX_FRAMES = 20  # each frame -> A4@200dpi RGB page (~11.6 MB in memory)
 _SLOTS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
 
 
@@ -82,45 +69,72 @@ async def save_upload(file: UploadFile, dest: Path) -> int:
     return size
 
 
+IMAGE_TIMEOUT = float(os.environ.get("IMAGE_TIMEOUT", "60"))
+IMAGE_MAX_FSIZE_MB = int(os.environ.get("IMAGE_MAX_FSIZE_MB", "256"))  # RLIMIT_FSIZE: the output PDF can never exceed this
+IMAGE_MAX_MEM_MB = int(os.environ.get("IMAGE_MAX_MEM_MB", "3072"))  # RLIMIT_AS of the worker (HEIC decoding maps a lot)
+IMAGE_TIMEOUT_MSG = "Chuyển ảnh sang PDF quá lâu (ảnh quá lớn hoặc quá phức tạp)"
+_APP_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _image_worker_cmd(src: Path, out: Path) -> list[str]:
+    """Command for the image worker process (a separate function so tests can substitute a slow/crashing one)."""
+    max_px = Image.MAX_IMAGE_PIXELS  # None = Pillow's own check disabled
+    return net_isolation() + limit_prefix(IMAGE_MAX_MEM_MB, IMAGE_MAX_FSIZE_MB) + [sys.executable, "-m", "app.imagework", json.dumps([str(src), str(out), PIXEL_CAP, max_px])]
+
+
 def _image_to_pdf(src: Path, out: Path) -> None:
-    # A4 at 200 dpi
-    W, H = 1654, 2339
-    pages = []
+    """Image -> A4 PDF in a separate process (app.imagework) with RLIMIT_AS and a hard timeout; the whole process
+    group is killed and reaped on timeout, so a pathological image can neither hang nor bloat the hub."""
+    env = safe_env({"PYTHONPATH": str(_APP_ROOT), "IMAGE_WORKER_MEM_MB": str(IMAGE_MAX_MEM_MB),
+                     "IMAGE_WORKER_FSIZE_MB": str(IMAGE_MAX_FSIZE_MB)})
+    proc = subprocess.Popen(_image_worker_cmd(src, out), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+                            cwd=str(_APP_ROOT), start_new_session=(os.name == "posix"))
+    ok = False
     try:
-        with Image.open(src, formats=IMAGE_FORMATS) as im:
-            n = min(getattr(im, "n_frames", 1), MAX_FRAMES)
-            # Pillow's decompression-bomb check runs once in Image.open (primary image only). Multi-image
-            # HEIC / multi-page TIFF can hide a huge later frame behind a tiny first one: check every frame's
-            # header size before decoding it, plus a total budget across frames.
-            limit = min(PIXEL_CAP, (Image.MAX_IMAGE_PIXELS or PIXEL_CAP) * 2)  # Pillow's hard-error threshold or ours
-            total = 0
-            for i in range(n):
-                im.seek(i)
-                px = im.size[0] * im.size[1]
-                total += px
-                if limit and (px > limit or total > limit * 2):
-                    raise HTTPException(400, "Ảnh quá lớn")
-                fr = ImageOps.exif_transpose(im.copy())
-                if fr.mode in ("RGBA", "LA", "P"):
-                    fr = fr.convert("RGBA")
-                    bg = Image.new("RGB", fr.size, "white")
-                    bg.paste(fr, mask=fr.getchannel("A"))
-                    fr = bg
-                else:
-                    fr = fr.convert("RGB")
-                pw, ph = (W, H) if fr.height >= fr.width else (H, W)
-                scale = min(pw / fr.width, ph / fr.height)
-                nw, nh = max(1, int(fr.width * scale)), max(1, int(fr.height * scale))
-                fr = fr.resize((nw, nh), Image.LANCZOS)
-                page = Image.new("RGB", (pw, ph), "white")
-                page.paste(fr, ((pw - nw) // 2, (ph - nh) // 2))
-                pages.append(page)
-    except HTTPException:
-        raise
-    except Exception as e:  # PIL errors, decompression bombs
-        log.warning("image convert failed: %s", e)
-        raise HTTPException(400, "Không đọc được file ảnh")
-    pages[0].save(out, "PDF", resolution=200.0, save_all=True, append_images=pages[1:])
+        try:
+            stdout, stderr = proc.communicate(timeout=IMAGE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            _kill_tree(proc)
+            proc.communicate()  # reap: no zombie/orphan left behind
+            log.warning("image worker timed out after %ss", IMAGE_TIMEOUT)
+            raise HTTPException(400, IMAGE_TIMEOUT_MSG)
+        except BaseException:
+            _kill_tree(proc)
+            proc.communicate()
+            raise
+        res = _parse_worker_result(stdout)
+        if res and res.get("ok") and out.exists() and out.stat().st_size > 0:
+            ok = True
+            return
+        if res is None or "err" not in res:
+            log.warning("image worker bad result (rc=%s): stdout=%s stderr=%s", proc.returncode,
+                        (stdout or "")[-500:], (stderr or "")[-500:])
+            if res is None and proc.returncode != 0:
+                raise HTTPException(400, TOO_BIG)  # killed by RLIMIT_AS / crashed
+            raise HTTPException(400, imagework.UNREADABLE)
+        try:
+            status, detail = res["err"]
+            if not isinstance(detail, str):
+                raise ValueError
+        except (TypeError, ValueError):
+            log.warning("image worker bad err: %s", str(res)[:500])
+            raise HTTPException(400, imagework.UNREADABLE)
+        raise HTTPException(400, TOO_BIG if detail == "MEMORY" else detail)
+    finally:
+        if not ok:
+            out.unlink(missing_ok=True)  # never leave a partial PDF behind on any non-ok path
+
+
+def _parse_worker_result(stdout: str | None) -> dict | None:
+    """Last non-empty stdout line as a JSON object (decoders may print noise before it); None if it is not one."""
+    lines = [l for l in (stdout or "").splitlines() if l.strip()]
+    if not lines:
+        return None
+    try:
+        res = json.loads(lines[-1])
+    except ValueError:
+        return None
+    return res if isinstance(res, dict) else None
 
 
 SINGLE_PAGE_FILTER = 'pdf:calc_pdf_Export:{"SinglePageSheets":{"type":"boolean","value":"true"}}'
@@ -162,7 +176,7 @@ _net_prefix: list[str] | None = None
 
 
 def net_isolation() -> list[str]:
-    """Command prefix that runs soffice without any network (user+net namespace), detected once.
+    """Command prefix that runs a converter (soffice, the image worker) without any network (user+net namespace), detected once.
     [] -> unavailable (typical in Docker's default seccomp profile): logged, XCU proxy/link settings and the OOXML
     external-link stripping in officeprep are then the defences."""
     global _net_prefix
@@ -180,9 +194,9 @@ def net_isolation() -> list[str]:
             except Exception:
                 pass
     if _net_prefix:
-        log.info("soffice runs without network via %s", _net_prefix[0])
+        log.info("converters run without network via %s", _net_prefix[0])
     else:
-        log.warning("no network namespace available (unshare/bwrap): soffice keeps network access; relying on config "
+        log.warning("no network namespace available (unshare/bwrap): converters keep network access; relying on config "
                     "and external-link stripping. Run the container with a seccomp profile allowing user namespaces to harden.")
     return _net_prefix
 
@@ -198,14 +212,15 @@ _LIMIT_PY = ("import os,sys\n"
              "os.execvp(sys.argv[3],sys.argv[3:])\n")
 
 
-def limit_prefix() -> list[str]:
+def limit_prefix(mem_mb: int | None = None, fsize_mb: int | None = None) -> list[str]:
     """Command prefix that applies RLIMIT_AS / RLIMIT_FSIZE inside the child just before exec (no preexec_fn: that is
     unsafe in a threaded server). prlimit(1) when present, else a tiny python wrapper. [] off POSIX or when disabled
     (macOS ignores RLIMIT_AS in practice; Windows has no rlimits: only the timeout applies there)."""
-    if os.name != "posix" or SOFFICE_MAX_MEM_MB <= 0:
+    mem_mb = SOFFICE_MAX_MEM_MB if mem_mb is None else mem_mb
+    if os.name != "posix" or mem_mb <= 0:
         return []
-    b = SOFFICE_MAX_MEM_MB << 20
-    f = int(os.environ.get("SOFFICE_MAX_FSIZE_MB", "512")) << 20
+    b = mem_mb << 20
+    f = (int(os.environ.get("SOFFICE_MAX_FSIZE_MB", "512")) if fsize_mb is None else fsize_mb) << 20
     if shutil.which("prlimit"):
         return ["prlimit", f"--as={b}", f"--fsize={f}", "--"]
     return [sys.executable, "-c", _LIMIT_PY, str(b), str(f)]

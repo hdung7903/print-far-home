@@ -574,6 +574,7 @@ def test_telegram_notifications_and_dedupe():
         # ...but is sent again after 15 minutes
         for k in list(notify._seen):
             notify._seen[k] -= 16 * 60
+        db.x("UPDATE alert_dedupe SET sent_at = sent_at - ?", (16 * 60,))  # the persisted rows age too
         assert notify.emit("job_failed", j["id"], "later") is True and len(sent) == 2
         sent.clear()
         # pending approval

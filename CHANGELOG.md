@@ -5,6 +5,8 @@
 - **Hướng dẫn tự tạo phím tắt**: thêm nút "Mở app Phím tắt" (`shortcuts://create-shortcut`), chỉ hiện trên iPhone/iPad.
 - **Đăng nhập passkey**: khi gợi ý tự điền của bàn phím lỗi (passkey cũ không còn trên máy chủ hoặc lỗi máy chủ), trang đăng nhập tự mở lại yêu cầu tự điền một lần sau khoảng 1,5 giây để bàn phím lại gợi ý passkey; không lặp vô hạn và không mở lại khi người dùng huỷ.
 - **Kiểm thử**: thêm e2e passkey (Chromium, trình xác thực ảo CDP) chạy trên mock hub; mock hỗ trợ `/api/passkeys/*` khi đặt `MOCK_PASSKEYS=1`.
+- **Cảnh báo không lặp lại sau mỗi lần triển khai lại**: thời điểm gửi cảnh báo (khóa `kind` + `subject`, cửa sổ 15 phút, hoặc 12 giờ cho mực/giấy sắp hết) được lưu trong SQLite (bảng `alert_dedupe`) nên khởi động lại hub không còn xóa trí nhớ chống trùng. Đường nóng vẫn dùng bộ nhớ; SQLite chỉ được đọc khi bộ nhớ chưa có khóa và chỉ ghi khi thật sự gửi cảnh báo; dòng hết hạn tự được dọn.
+- **Chuyển ảnh sang PDF chạy trong tiến trình riêng, có thể bị dừng**: `_image_to_pdf` (PNG/JPEG/HEIC...) chạy bằng `python -m app.imagework` với giới hạn bộ nhớ (`RLIMIT_AS`, mặc định 3072 MB, biến `IMAGE_MAX_MEM_MB`) và thời gian chờ cứng (mặc định 60 giây, biến `IMAGE_TIMEOUT`); quá hạn thì cả nhóm tiến trình bị giết và dọn, không để lại tiến trình mồ côi. Giới hạn điểm ảnh và danh sách định dạng cho phép vẫn được áp dụng bên trong tiến trình con. Thông báo tiếng Việt khi quá thời gian ("Chuyển ảnh sang PDF quá lâu...") hoặc hết bộ nhớ ("File quá lớn để chuyển đổi").
 - Bổ sung kiểm thử Pester 5 cho bộ cài Windows và kiểm tra SHA-256 SumatraPDF.
 - Pin GitHub Actions theo commit SHA đầy đủ và bật Dependabot cập nhật Actions hằng tuần.
 
