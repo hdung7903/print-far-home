@@ -1133,32 +1133,27 @@ class ShortcutBody(BaseModel):
     url: str = Field(max_length=500)
 
 
-@admin_only.put("/api/settings/shortcut-url")
-def put_shortcut_url(body: ShortcutBody):
-    u = body.url.strip()
+def _put_shortcut(key: str, url: str, audit_action: str) -> dict:
+    u = url.strip()
     if not u:
-        db.del_setting(SHORTCUT_KEY)
-        audit.log("admin", "shortcut_url_clear")
-        return {"ok": True, "shortcut_url": None}
+        db.del_setting(key)
+        audit.log("admin", f"{audit_action}_clear")
+        return {"ok": True, key: None}
     if not SHORTCUT_RE.match(u):
         raise HTTPException(400, "Link phím tắt phải có dạng https://www.icloud.com/shortcuts/<mã>")
-    db.set_setting(SHORTCUT_KEY, u)
-    audit.log("admin", "shortcut_url_set")
-    return {"ok": True, "shortcut_url": u}
+    db.set_setting(key, u)
+    audit.log("admin", f"{audit_action}_set")
+    return {"ok": True, key: u}
+
+
+@admin_only.put("/api/settings/shortcut-url")
+def put_shortcut_url(body: ShortcutBody):
+    return _put_shortcut(SHORTCUT_KEY, body.url, "shortcut_url")
 
 
 @admin_only.put("/api/settings/shortcut-link-url")
 def put_shortcut_link_url(body: ShortcutBody):
-    u = body.url.strip()
-    if not u:
-        db.del_setting(SHORTCUT_LINK_KEY)
-        audit.log("admin", "shortcut_link_url_clear")
-        return {"ok": True, "shortcut_link_url": None}
-    if not SHORTCUT_RE.match(u):
-        raise HTTPException(400, "Link phím tắt phải có dạng https://www.icloud.com/shortcuts/<mã>")
-    db.set_setting(SHORTCUT_LINK_KEY, u)
-    audit.log("admin", "shortcut_link_url_set")
-    return {"ok": True, "shortcut_link_url": u}
+    return _put_shortcut(SHORTCUT_LINK_KEY, body.url, "shortcut_link_url")
 
 
 # ---------------------------------------------------------------- people, invites, policy, dashboard, telegram (CONTRACT-v5)

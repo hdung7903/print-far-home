@@ -20,7 +20,7 @@ import Wordmark from "./components/Wordmark";
 import { Sheet, Spinner } from "./components/ui";
 import { PasskeyNudge, PasskeysSheet } from "./components/Passkeys";
 import { passkeysUsable } from "./passkey";
-import type { Role } from "./types";
+import type { Role, WhoAmI } from "./types";
 
 type NavItem = { id: View; label: string; icon: typeof PrinterIcon };
 const NAV_ADMIN: NavItem[] = [
@@ -92,7 +92,10 @@ export default function App() {
     try {
       await api.logout();
     } finally {
-      // Keep the whoami query itself (clear() would orphan its observer and the login page never showed up).
+      // Show the logged-out shape first so nothing re-fetches with the dead session, then drop everything else
+      // (keep the whoami query itself: clear() would orphan its observer and the login page never showed up).
+      qc.setQueryData(["whoami"], (old: WhoAmI | undefined) => (old ? { ...old, authenticated: false, role: null } : old));
+      await qc.cancelQueries({ predicate: (q) => q.queryKey[0] !== "whoami" });
       qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "whoami" });
       qc.invalidateQueries({ queryKey: ["whoami"] });
     }

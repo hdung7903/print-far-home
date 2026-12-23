@@ -51,7 +51,7 @@ export default function Login({ onDone, admin = false, inviteInvalid = false, wh
   // Autofill UI ("autocomplete=username webauthn"): pending until the person picks a passkey from the keyboard bar.
   // After a failure (stale credential, server error) the conditional request is armed once more, after a short
   // delay and with a fresh AbortController, so the keyboard bar offers passkeys again. At most one re-arm per
-  // failure streak, never after an AbortError (cancelled / superseded by the button / unmounted).
+  // mount (a failed re-arm does not loop), never after an AbortError (cancelled / superseded by the button / unmounted).
   useEffect(() => {
     if (!usable) return;
     let stopped = false;

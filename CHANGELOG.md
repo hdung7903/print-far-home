@@ -5,6 +5,8 @@
 - **Hướng dẫn tự tạo phím tắt**: thêm nút "Mở app Phím tắt" (`shortcuts://create-shortcut`), chỉ hiện trên iPhone/iPad.
 - **Đăng nhập passkey**: khi gợi ý tự điền của bàn phím lỗi (passkey cũ không còn trên máy chủ hoặc lỗi máy chủ), trang đăng nhập tự mở lại yêu cầu tự điền một lần sau khoảng 1,5 giây để bàn phím lại gợi ý passkey; không lặp vô hạn và không mở lại khi người dùng huỷ.
 - **Kiểm thử**: thêm e2e passkey (Chromium, trình xác thực ảo CDP) chạy trên mock hub; mock hỗ trợ `/api/passkeys/*` khi đặt `MOCK_PASSKEYS=1`.
+- Bổ sung kiểm thử Pester 5 cho bộ cài Windows và kiểm tra SHA-256 SumatraPDF.
+- Pin GitHub Actions theo commit SHA đầy đủ và bật Dependabot cập nhật Actions hằng tuần.
 
 ## v2.6.1
 - **Thêm vào iPhone khi chủ máy chưa có link iCloud**: thay thông báo "Nhờ chủ máy..." bằng hướng dẫn tự tạo phím tắt ngay trên iPhone (5 bước), có nút chép sẵn địa chỉ `/api/share` và giá trị `Authorization: Bearer <mã>` của mã vừa tạo.

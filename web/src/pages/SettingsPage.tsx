@@ -49,6 +49,7 @@ function ShortcutSection() {
       </p>
       <ShortcutField key={`f${me.data?.shortcut_url ?? ""}`} id="sc-url" label="Link iCloud phím tắt In file (để trống để xóa)" current={me.data?.shortcut_url ?? ""} save={api.setShortcutUrl} />
       <ShortcutField key={`l${me.data?.shortcut_link_url ?? ""}`} id="sc-link-url" label="Link iCloud phím tắt In link (để trống để xóa)" current={me.data?.shortcut_link_url ?? ""} save={api.setShortcutLinkUrl} />
+      <p role="note" className="rounded bg-warn-soft px-3 py-2 text-sm text-warn">Chỉ dán link phím tắt có hỏi mã cá nhân khi cài. Không chia sẻ phím tắt tự tạo theo hướng dẫn (nó chứa mã của bạn).</p>
     </section>
   );
 }

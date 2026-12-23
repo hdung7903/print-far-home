@@ -145,7 +145,15 @@ function IosGuide({ me }: { me: Me }) {
               </div>
             </>
           ) : (
-            <SelfBuild token={created?.token ?? null} me={me} />
+            <>
+              <SelfBuild token={created?.token ?? null} me={me} />
+              {me.shortcut_link_url && (
+                <div className="space-y-2">
+                  <p className="text-sm text-muted">Chủ máy đã dựng sẵn phím tắt <strong className="font-medium text-ink">In link</strong> (in link từ trình duyệt hoặc tin nhắn), cài được luôn:</p>
+                  <a className="btn-ghost" href={me.shortcut_link_url} target="_blank" rel="noreferrer">Cài phím tắt In link <ExternalLink className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} /></a>
+                </div>
+              )}
+            </>
           )}
         </Step>
         <Step n={3} title={me.shortcut_url ? "Dán mã và dùng thử" : "Dùng thử"}>
