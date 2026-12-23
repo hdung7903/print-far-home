@@ -171,7 +171,8 @@ def test_telegram_quot_entity_and_unclosed_tags_linear():
     import time
     t = time.monotonic()
     assert li.telegram_media_url("<a " * 80_000, 400) is None  # 240 KB of unclosed tags
-    assert time.monotonic() - t < 2
+    assert li.telegram_media_url("<" * li.TG_EMBED_CAP, 400) is None
+    assert time.monotonic() - t < 5
 
 
 def test_telegram_spoofed_text_link_and_no_id_rejected():
@@ -209,6 +210,21 @@ def test_telegram_real_transport_blocks_internal(monkeypatch, tmp_path):
     def fake(host, *a, **k):
         if host in ("t.me", "cdn4.telesco.pe"):
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 443))]
+        return real(host, *a, **k)
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+    with pytest.raises(HTTPException) as e:
+        run("https://t.me/durov/400", tmp_path)
+    assert e.value.detail == li.MSG_INTERNAL
+
+
+def test_telegram_real_transport_blocks_internal_cdn(monkeypatch, tmp_path):
+    async def media(url):
+        return "https://cdn4.telesco.pe/file/a.jpg"
+    monkeypatch.setattr(li, "_telegram_media", media)
+    real = socket.getaddrinfo
+    def fake(host, *a, **k):
+        if host == "cdn4.telesco.pe":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 443))]
         return real(host, *a, **k)
     monkeypatch.setattr(socket, "getaddrinfo", fake)
     with pytest.raises(HTTPException) as e:
