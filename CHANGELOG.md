@@ -1,6 +1,6 @@
 # Changelog
 
-## Chưa phát hành
+## v2.9.0
 - **Nâng cấp web lên React 19, Vite 8, @vitejs/plugin-react 6**: Vite 8 dùng Rolldown/Lightning CSS nên build nghiêm ngặt hơn; không đổi giao diện hay hành vi.
   - Sửa cảnh báo CSS `Expected identifier but found "-"`: Tailwind quét nhầm regex `/[-:T]/` trong `ScanPage.tsx` thành class tuỳ ý `[-:T]`; viết lại thành `/-|:|T/g`.
   - Vite 8 khoá nhiều dev server cùng một dự án nên e2e thêm `--bypass-lock` cho các server vite song song.
