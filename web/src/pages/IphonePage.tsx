@@ -68,7 +68,9 @@ function SelfBuild({ token, me }: { token: string | null; me: Me }) {
   // User tokens work on the public print site: bake PUBLIC_URL in, not whatever address this page was opened on.
   const base = (me.role !== "admin" && me.public_url ? me.public_url : location.origin).replace(/\/+$/, "");
   const url = `${base}/api/share`;
-  const secure = /^https:\/\//.test(base) || /^http:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(base);
+  // Admin tokens only work on the admin channel; over the tailnet (100.64.0.0/10, *.ts.net) WireGuard already encrypts.
+  const tailnet = me.role === "admin" && /^http:\/\/(100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net)(:|\/|$)/.test(base);
+  const secure = tailnet || /^https:\/\//.test(base) || /^http:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(base);
   const b = (t: string) => <strong className="font-medium text-ink">{t}</strong>;
   return (
     <div className="space-y-3">
