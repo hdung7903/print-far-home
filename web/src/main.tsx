@@ -7,9 +7,8 @@ import "@fontsource/be-vietnam-pro/500.css";
 import "@fontsource/be-vietnam-pro/600.css";
 import App from "./App";
 import "./index.css";
-import { initLayoutDebug } from "./layoutDebug";
 
-initLayoutDebug();
+if (location.search.includes("debug=layout")) void import("./layoutDebug").then((m) => m.initLayoutDebug());
 
 const qc = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: true, staleTime: 1000 } },
