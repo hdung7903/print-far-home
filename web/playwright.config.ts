@@ -27,9 +27,9 @@ export default defineConfig({
   ],
   webServer: [
     { command: `SETUP_DONE=1 MOCK_PASSKEYS=1 MOCK_GUEST_LIMIT=500 MOCK_ADMIN_PORT=${pkAdminPort} MOCK_PORT=${pkPrintPort} node mock/server.mjs`, url: `http://127.0.0.1:${pkPrintPort}/healthz`, reuseExistingServer: !process.env.CI },
-    { command: `PFH_HUB=http://127.0.0.1:${pkPrintPort} npx vite --host 127.0.0.1 --port ${pkWeb} --strictPort`, url: `http://127.0.0.1:${pkWeb}`, reuseExistingServer: !process.env.CI },
+    { command: `PFH_HUB=http://127.0.0.1:${pkPrintPort} npx vite --bypass-lock --host 127.0.0.1 --port ${pkWeb} --strictPort`, url: `http://127.0.0.1:${pkWeb}`, reuseExistingServer: !process.env.CI },
     { command: `SETUP_DONE=1 MOCK_GUEST_LIMIT=500 MOCK_ADMIN_PORT=${adminPort} MOCK_PORT=${printPort} node mock/server.mjs`, url: `http://127.0.0.1:${printPort}/healthz`, reuseExistingServer: !process.env.CI },
-    { command: `PFH_HUB=http://127.0.0.1:${printPort} npx vite --host 127.0.0.1 --port ${userWeb} --strictPort`, url: `http://127.0.0.1:${userWeb}`, reuseExistingServer: !process.env.CI },
-    { command: `PFH_HUB=http://127.0.0.1:${adminPort} npx vite --host 127.0.0.1 --port ${adminWeb} --strictPort`, url: `http://127.0.0.1:${adminWeb}`, reuseExistingServer: !process.env.CI },
+    { command: `PFH_HUB=http://127.0.0.1:${printPort} npx vite --bypass-lock --host 127.0.0.1 --port ${userWeb} --strictPort`, url: `http://127.0.0.1:${userWeb}`, reuseExistingServer: !process.env.CI },
+    { command: `PFH_HUB=http://127.0.0.1:${adminPort} npx vite --bypass-lock --host 127.0.0.1 --port ${adminWeb} --strictPort`, url: `http://127.0.0.1:${adminWeb}`, reuseExistingServer: !process.env.CI },
   ],
 });

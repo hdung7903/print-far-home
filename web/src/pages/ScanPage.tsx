@@ -158,7 +158,7 @@ function ResultCard({ scan, onDelete, onPrint, onAgain, printing }: { scan: Scan
   const elapsed = useElapsed(ACTIVE.includes(scan.state) ? scan.created_at : null);
   const [sharing, setSharing] = useState(false);
   const ext = scan.format === "pdf" ? "pdf" : "jpg";
-  const filename = `Quet-${new Date(scan.created_at * 1000).toISOString().slice(0, 16).replace(/[-:T]/g, "")}.${ext}`;
+  const filename = `Quet-${new Date(scan.created_at * 1000).toISOString().slice(0, 16).replace(/-|:|T/g, "")}.${ext}`;
 
   async function share() {
     setSharing(true);

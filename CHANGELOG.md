@@ -1,5 +1,11 @@
 # Changelog
 
+## Chưa phát hành
+- **Nâng cấp web lên React 19, Vite 8, @vitejs/plugin-react 6**: Vite 8 dùng Rolldown/Lightning CSS nên build nghiêm ngặt hơn; không đổi giao diện hay hành vi.
+  - Sửa cảnh báo CSS `Expected identifier but found "-"`: Tailwind quét nhầm regex `/[-:T]/` trong `ScanPage.tsx` thành class tuỳ ý `[-:T]`; viết lại thành `/-|:|T/g`.
+  - Vite 8 khoá nhiều dev server cùng một dự án nên e2e thêm `--bypass-lock` cho các server vite song song.
+  - CI (`ci.yml`, `e2e-real.yml`) dùng Node 22 (Vite 8 cần Node ≥ 20.19 hoặc ≥ 22.12); SHA action giữ nguyên.
+
 ## v2.8.0
 - **Agent 1.2.5, cập nhật agent phải có chữ ký ed25519**: hub hoặc đường truyền bị chiếm cũng không đẩy được mã vào máy in.
   - Seed ký chỉ nằm trong GitHub Actions (environment `release`, chỉ cho tag `v*`); hub và VPS không giữ khóa. Workflow `release-agent.yml` build wheel tái lập được (job không có secret), rồi job ký (cài `cryptography` có ghim hash trước bước cầm seed) tạo `<wheel>.manifest.json` + `<wheel>.sig` và đưa lên GitHub release. `scripts/sign-wheel.py` fail closed: có khóa tin cậy mà thiếu seed hoặc seed không khớp thì thoát mã 1.
