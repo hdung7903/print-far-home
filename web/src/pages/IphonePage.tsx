@@ -64,17 +64,25 @@ function CopyRow({ label, value }: { label: string; value: string }) {
 }
 
 /** No iCloud link set by the owner yet: build a personal shortcut on this iPhone (token goes straight into the header). */
-function SelfBuild({ token }: { token: string | null }) {
-  const url = `${location.origin}/api/share`;
+function SelfBuild({ token, me }: { token: string | null; me: Me }) {
+  // User tokens work on the public print site: bake PUBLIC_URL in, not whatever address this page was opened on.
+  const base = (me.role !== "admin" && me.public_url ? me.public_url : location.origin).replace(/\/+$/, "");
+  const url = `${base}/api/share`;
+  const secure = /^https:\/\//.test(base) || /^http:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(base);
   const b = (t: string) => <strong className="font-medium text-ink">{t}</strong>;
   return (
     <div className="space-y-3">
-      <p className="text-sm text-muted">Chưa có link phím tắt dựng sẵn, bạn tự tạo trên iPhone này mất khoảng 3 phút. Phím tắt này chứa mã của riêng bạn, đừng chia sẻ nó cho người khác.</p>
-      <div className="card space-y-2 p-3">
-        <CopyRow label="Địa chỉ" value={url} />
-        {token ? <CopyRow label="Giá trị Authorization" value={`Bearer ${token}`} />
-          : <p className="text-xs text-warn">Tạo mã ở bước 1 trước để có giá trị Authorization.</p>}
-      </div>
+      <p className="text-sm text-muted">Chưa có link phím tắt dựng sẵn, bạn tự tạo trên iPhone này mất khoảng 3 phút.</p>
+      <p className="rounded bg-warn-soft px-3 py-2 text-sm text-warn">Phím tắt này chứa mã của riêng bạn: không chia sẻ phím tắt và không đăng link iCloud của nó cho ai.</p>
+      {!secure ? (
+        <p className="rounded bg-warn-soft px-3 py-2 text-sm text-warn">Địa chỉ máy chủ chưa phải https nên không an toàn để gửi mã qua phím tắt. Nhờ chủ máy đặt PUBLIC_URL dạng https://tên-miền.</p>
+      ) : (
+        <div className="card space-y-2 p-3">
+          <CopyRow label="Địa chỉ" value={url} />
+          {token ? <CopyRow label="Giá trị Authorization" value={`Bearer ${token}`} />
+            : <p className="text-xs text-warn">Tạo mã ở bước 1 trước để có giá trị Authorization. Mỗi lần mở lại trang cần tạo mã mới; mã cũ không dùng thì thu hồi ở danh sách bên dưới.</p>}
+        </div>
+      )}
       <ol className="list-decimal space-y-1.5 pl-5 text-sm text-muted">
         <li>Mở app {b("Phím tắt")} → {b("+")} → đặt tên {b("In file")}.</li>
         <li>Bấm {b("ⓘ")}: bật {b("Hiển thị trong Bảng chia sẻ")}, phần {b("Nhận")} chỉ chọn {b("Tệp, Hình ảnh, PDF")}.</li>
@@ -89,6 +97,7 @@ function SelfBuild({ token }: { token: string | null }) {
         <li>Thêm {b("Mở URL")}. Xong.</li>
       </ol>
       <p className="text-sm text-muted">Muốn in link: {b("Nhân đôi")} phím tắt, đổi tên {b("In link")}, phần {b("Nhận")} chọn {b("URL, Văn bản")}, và đổi trường biểu mẫu thành loại {b("Văn bản")}, khoá {b("text")}.</p>
+      <p className="text-xs text-muted">Phím tắt báo lỗi hoặc không mở gì: mã có thể đã bị thu hồi (ví dụ chủ máy đổi mật khẩu chia sẻ). Tạo mã mới ở bước 1 rồi dán lại vào Tiêu đề. Làm xong thì có thể xoá mã khỏi bộ nhớ tạm bằng cách sao chép một đoạn chữ khác.</p>
       <p className="text-xs text-muted">Chủ máy có thể dựng sẵn phím tắt rồi dán link iCloud ở Cài đặt, khi đó mọi người chỉ cần bấm cài.</p>
     </div>
   );
@@ -128,7 +137,7 @@ function IosGuide({ me }: { me: Me }) {
               <a className="btn-ghost" href={me.shortcut_url} target="_blank" rel="noreferrer">Cài phím tắt <ExternalLink className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} /></a>
             </>
           ) : (
-            <SelfBuild token={created?.token ?? null} />
+            <SelfBuild token={created?.token ?? null} me={me} />
           )}
         </Step>
         <Step n={3} title={me.shortcut_url ? "Dán mã và dùng thử" : "Dùng thử"}>
