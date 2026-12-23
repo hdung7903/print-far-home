@@ -79,3 +79,11 @@ jobs:
         with:
           persist-credentials: false
       - run: sh -n agent/install.sh
+
+  powershell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: pwsh -NoProfile -c "Install-Module Pester -RequiredVersion 5.7.1 -Force -Scope CurrentUser; Invoke-Pester -Path agent/tests/install.Tests.ps1 -CI"

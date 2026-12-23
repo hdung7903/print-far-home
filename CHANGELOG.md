@@ -1,6 +1,7 @@
 # Changelog
 
 ## Chưa phát hành
+- Bổ sung kiểm thử Pester 5 cho bộ cài Windows và kiểm tra SHA-256 SumatraPDF.
 - Pin GitHub Actions theo commit SHA đầy đủ và bật Dependabot cập nhật Actions hằng tuần.
 
 ## v2.6.1
