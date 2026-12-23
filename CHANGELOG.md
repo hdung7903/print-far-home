@@ -1,5 +1,8 @@
 # Changelog
 
+## Chưa phát hành
+- **Web, iPhone**: lưới trang in dùng cột `minmax(0,1fr)` và phần tử con `min-width: 0`, nên không phần tử nào đẩy khung rộng hơn màn hình (khung bị cắt mép phải, thanh điều hướng dưới bị đẩy xuống). Thêm `?debug=layout`: lớp phủ đo bố cục ngay trên máy (kích thước viewport, vùng an toàn, phần tử rộng hơn màn hình), chỉ hiển thị, không gửi đi đâu.
+
 ## v2.6.0
 - **Đăng nhập bằng passkey (Face ID / vân tay) trên trang in công khai**: đỡ phải nhớ mật khẩu chia sẻ khi đi xa nhà.
   - Cần `PUBLIC_URL=https://tên-miền` (không phải địa chỉ IP); trang quản trị trên tailnet không dùng passkey. `/api/whoami` trả `passkeys: true/false` cho trang in.

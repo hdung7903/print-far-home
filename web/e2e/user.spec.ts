@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 
 const pdf = fileURLToPath(new URL('./fixtures/sample.pdf', import.meta.url));
 
@@ -79,6 +80,10 @@ test('no horizontal overflow at 320px (print + history)', async ({ page }) => {
     for (const el of [document.documentElement, document.body]) el.style.overflowX = 'visible';
     return document.documentElement.scrollWidth <= window.innerWidth;
   });
+  expect(await fits()).toBe(true);
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'bai-tap-ve-nha-mon-toan-lop-chin-hoc-ky-mot-ban-cuoi-cung-da-sua.pdf', mimeType: 'application/pdf', buffer: readFileSync(pdf) });
+  await expect(page.getByRole('list', { name: 'Danh sách file' })).toBeVisible();
+  await expect(page.getByRole('img', { name: 'Trang 1' }).first()).toBeVisible();
   expect(await fits()).toBe(true);
   await page.getByRole('button', { name: 'Lịch sử' }).click();
   await expect(page.getByRole('heading', { name: 'Lịch sử của tôi' })).toBeVisible();
