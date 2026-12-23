@@ -277,9 +277,9 @@ def test_import_url_errors_per_source(local, monkeypatch):
         assert r.json()["detail"] == linkimport.MSG_GOOGLE and "Bất kỳ ai có đường liên kết" in r.json()["detail"]
         assert a.post("/api/uploads/url", json={"url": local + "/gone"}).json()["detail"] == linkimport.MSG_GOOGLE
         monkeypatch.setattr(linkimport, "resolve", lambda u: (u, "zalo"))
-        assert a.post("/api/uploads/url", json={"url": local + "/gone"}).json()["detail"] == linkimport.MSG_CHAT
+        assert a.post("/api/uploads/url", json={"url": local + "/gone"}).json()["detail"] == linkimport.MSG_ZALO_EXPIRED
         monkeypatch.setattr(linkimport, "resolve", lambda u: (u, "messenger"))
-        assert a.post("/api/uploads/url", json={"url": local + "/nope"}).json()["detail"] == linkimport.MSG_CHAT
+        assert a.post("/api/uploads/url", json={"url": local + "/nope"}).json()["detail"] == linkimport.MSG_MESSENGER_EXPIRED
         monkeypatch.setattr(linkimport, "resolve", lambda u: (u, "direct"))
         r = a.post("/api/uploads/url", json={"url": local + "/gone"})
         assert r.status_code == 400 and "403" in r.json()["detail"]

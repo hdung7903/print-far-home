@@ -53,7 +53,7 @@ export default function IntakeZone({ onFiles, onLink, maxMb, exts, officeSupport
     <form onSubmit={submitLink} className="space-y-2" aria-busy={linkBusy}>
       <div>
         <label htmlFor="link-in" className="block text-sm font-medium">Dán link</label>
-        <p id="link-hint" className="text-xs text-muted">Google Drive, Dropbox, OneDrive, Zalo hoặc link tải trực tiếp</p>
+        <p id="link-hint" className="text-xs text-muted">Google Drive, Dropbox, OneDrive, Zalo, Telegram (kênh công khai) hoặc link tải trực tiếp</p>
       </div>
       <div className="flex flex-col gap-2 sm:flex-row lg:flex-col">
         <div className="relative min-w-0 flex-1">

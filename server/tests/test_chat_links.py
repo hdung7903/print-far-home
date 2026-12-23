@@ -1,0 +1,156 @@
+"""Chat link import: Telegram public photos, Zalo/Messenger CDNs and app links. All HTTP is mocked (no network)."""
+import asyncio
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi import HTTPException
+
+from app import linkimport as li
+
+FIX = Path(__file__).parent / "fixtures"
+JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 64
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 64
+
+
+def fx(name: str) -> bytes:
+    return (FIX / name).read_bytes()
+
+
+@pytest.fixture
+def net(monkeypatch):
+    """Route every request through a MockTransport; `net.log` records requested URLs."""
+    routes: dict = {}
+    log: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        log.append(str(req.url))
+        for prefix, resp in routes.items():
+            if str(req.url).startswith(prefix):
+                return httpx.Response(resp.status_code, stream=httpx.ByteStream(resp.content), headers=resp.headers)
+        return httpx.Response(404, content=b"nope")
+
+    monkeypatch.setattr(li, "_transport", lambda: httpx.MockTransport(handler))
+    n = type("Net", (), {})()
+    n.routes, n.log = routes, log
+    return n
+
+
+def run(url, tmp_path):
+    return asyncio.run(li.fetch(url, tmp_path / "x.dl"))
+
+
+def err(url, tmp_path):
+    with pytest.raises(HTTPException) as e:
+        run(url, tmp_path)
+    assert e.value.status_code == 400
+    return e.value.detail
+
+
+@pytest.mark.parametrize("url", [
+    "https://t.me/durov/400", "https://telegram.me/durov/400?single", "https://t.me/durov/400?comment=12",
+    "https://t.me/s/durov/400", "https://t.me/durov/5/400",
+])
+def test_telegram_photo(net, tmp_path, url):
+    net.routes["https://t.me/durov/400?embed=1&mode=tme"] = httpx.Response(200, content=fx("tg_photo.html"))
+    net.routes["https://cdn4.telesco.pe/file/lfVqGTnZk3_vw2GP4nAXbu6m2qGg.jpg"] = httpx.Response(
+        200, content=JPEG, headers={"content-type": "image/jpeg"})
+    f = run(url, tmp_path)
+    assert f.hint == "telegram" and f.filename.endswith(".jpg") and f.size == len(JPEG)
+    assert net.log == ["https://t.me/durov/400?embed=1&mode=tme",
+                       "https://cdn4.telesco.pe/file/lfVqGTnZk3_vw2GP4nAXbu6m2qGg.jpg"]  # avatar never fetched
+
+
+def test_telegram_album_takes_requested_msg(net, tmp_path):
+    net.routes["https://t.me/durov/296?embed"] = httpx.Response(200, content=fx("tg_album.html"))
+    net.routes["https://cdn4.telesco.pe/file/SECOND_296.jpg"] = httpx.Response(200, content=JPEG)
+    run("https://t.me/durov/296", tmp_path)
+    assert net.log[-1] == "https://cdn4.telesco.pe/file/SECOND_296.jpg"
+    assert li.telegram_media_url(fx("tg_album.html").decode(), 295) == "https://cdn4.telesco.pe/file/FIRST_295.jpg"
+    assert li.telegram_media_url(fx("tg_album.html").decode(), 999) is None
+
+
+def test_telegram_document_or_video_only(net, tmp_path):
+    net.routes["https://t.me/telegram/300?embed"] = httpx.Response(200, content=fx("tg_video.html"))
+    assert err("https://t.me/telegram/300", tmp_path) == li.MSG_TG_NO_MEDIA
+    net.routes["https://t.me/telegram/5?embed"] = httpx.Response(
+        200, content=b'<div class="message_media_not_supported_wrap">Please open Telegram to view this post</div>')
+    assert err("https://t.me/telegram/5", tmp_path) == li.MSG_TG_NO_MEDIA
+    assert "chỉ ảnh trong kênh công khai" in li.MSG_TG_NO_MEDIA and "bot Telegram" in li.MSG_TG_NO_MEDIA
+    assert len(net.log) == 2  # nothing but the embed pages
+
+
+def test_telegram_unfetchable_links_do_no_network(net, tmp_path):
+    for url in ("https://t.me/c/123456/7", "https://t.me/+AbCdEf123", "https://t.me/joinchat/AAAA",
+                "https://t.me/durov", "https://t.me/durov/", "https://t.me/addstickers/abc"):
+        assert err(url, tmp_path) == li.MSG_TG_LOGIN
+    assert net.log == [] and "đăng nhập" in li.MSG_TG_LOGIN
+
+
+def test_telegram_disallowed_media_host_rejected(net, tmp_path):
+    page = fx("tg_evil.html")
+    assert li.telegram_media_url(page.decode(), 400) is None
+    net.routes["https://t.me/durov/400?embed"] = httpx.Response(200, content=page)
+    assert err("https://t.me/durov/400", tmp_path) == li.MSG_TG_NO_MEDIA
+    assert net.log == ["https://t.me/durov/400?embed=1&mode=tme"]
+
+
+def test_telegram_embed_redirect_and_cap(net, tmp_path):
+    net.routes["https://t.me/durov/400?embed"] = httpx.Response(302, headers={"location": "http://127.0.0.1/"})
+    assert err("https://t.me/durov/400", tmp_path) == li.MSG_TG_NO_MEDIA
+    assert net.log == ["https://t.me/durov/400?embed=1&mode=tme"]  # not followed
+    big = b"x" * (li.TG_EMBED_CAP + 5000) + fx("tg_photo.html")  # photo beyond the 2 MB cap is not seen
+    net.routes["https://t.me/durov/400?embed"] = httpx.Response(200, content=big)
+    assert err("https://t.me/durov/400", tmp_path) == li.MSG_TG_NO_MEDIA
+
+
+def test_resolve_chat_hosts():
+    assert li.resolve("https://t.me/durov/1")[1] == "telegram"
+    assert li.resolve("https://telegram.me/durov/1")[1] == "telegram"
+    assert li.resolve("https://evilt.me/durov/1")[1] == "direct"
+    for h in ("https://res-download-pc-ex.zadn.vn/a/b.pdf", "https://photo-stal-1.zadn.vn/x.jpg",
+              "https://f1-zpc.zdn.vn/x", "https://zadn.vn/x"):
+        assert li.resolve(h) == (h, "zalo")
+    assert li.resolve("https://evilzadn.vn/x")[1] == "direct"
+    for h in ("https://zalo.me/0912345678", "https://chat.zalo.me/?x=1", "https://zalo.me/g/abcdef"):
+        assert li.resolve(h) == (h, "zalo-page")
+    assert li.resolve("https://cdn.fbsbx.com/v/x.pdf")[1] == "messenger"
+    assert li.resolve("https://m.me/someone")[1] == "messenger-page"
+
+
+def test_zalo_cdn_download_sniffs_magic_bytes(net, tmp_path):
+    net.routes["https://res-download-pc-ex.zadn.vn/"] = httpx.Response(
+        200, content=PNG, headers={"content-type": "application/octet-stream"})
+    f = run("https://res-download-pc-ex.zadn.vn/a1b2c3d4", tmp_path)
+    assert f.hint == "zalo" and f.filename == "a1b2c3d4.png"
+
+
+def test_zalo_app_links_message(net, tmp_path):
+    for url in ("https://zalo.me/g/abcdef", "https://chat.zalo.me/", "https://zalo.me/0912345678"):
+        d = err(url, tmp_path)
+        assert d == li.MSG_ZALO_PAGE and "Lưu về máy" in d and "In file" in d and "Chọn file" in d
+    assert net.log == []
+
+
+@pytest.mark.parametrize("status", [403, 404, 410])
+def test_zalo_expired_message(net, tmp_path, status):
+    net.routes["https://files.zdn.vn/"] = httpx.Response(status)
+    d = err("https://files.zdn.vn/old.pdf", tmp_path)
+    assert d == li.MSG_ZALO_EXPIRED and "hết hạn" in d and "Zalo" in d and "chia sẻ lại" in d
+
+
+def test_messenger_expired_message(net, tmp_path):
+    net.routes["https://scontent.xx.fbcdn.net/"] = httpx.Response(403)
+    assert err("https://scontent.xx.fbcdn.net/v/x.jpg", tmp_path) == li.MSG_MESSENGER_EXPIRED
+
+
+@pytest.mark.parametrize("url", [
+    "https://drive.google.com/open?id=AbC_-123",
+    "https://drive.google.com/uc?id=AbC_-123",
+    "https://drive.google.com/uc?export=download&id=AbC_-123",
+    "https://drive.google.com/file/d/AbC_-123/view?usp=drive_link",
+    "https://drive.google.com/file/u/0/d/AbC_-123/view?usp=sharing",
+])
+def test_drive_forms_resolve(url):
+    assert li.resolve(url) == ("https://drive.usercontent.google.com/download?id=AbC_-123&export=download&confirm=t",
+                               "gdrive")
