@@ -23,7 +23,7 @@ def make_tar(version: str, layout="pyproject"):
         ti.size = len(body)
         t.addfile(ti, io.BytesIO(body))
     (config.AGENT_DIST / "pfh_agent.tar.gz").write_bytes(buf.getvalue())
-    for f in config.AGENT_DIST.glob("pfh_agent-*.whl"):
+    for f in config.AGENT_DIST.glob("pfh_agent-*.whl*"):
         f.unlink()
     (config.AGENT_DIST / f"pfh_agent-{version}-py3-none-any.whl").write_bytes(b"wheel " + version.encode())
 
@@ -47,7 +47,7 @@ def clean(monkeypatch):
     yield
     for f in ("pfh_agent.tar.gz", "VERSION"):  # other test modules expect no bundle
         (config.AGENT_DIST / f).unlink(missing_ok=True)
-    for f in config.AGENT_DIST.glob("pfh_agent-*.whl"):
+    for f in config.AGENT_DIST.glob("pfh_agent-*.whl*"):
         f.unlink()
     agentupdate._cache["key"] = None
     db.x("DELETE FROM agents WHERE id=?", (AG,))
@@ -95,7 +95,8 @@ def test_update_sent_on_hello_when_outdated():
         import hashlib
         assert m == {"type": "update", "version": "2.0.0", "url": "https://print.example.com/agent/pfh_agent.tar.gz",
                      "sha256": sha, "wheel": "pfh_agent-2.0.0-py3-none-any.whl",
-                     "wheel_sha256": hashlib.sha256(b"wheel 2.0.0").hexdigest()}
+                     "wheel_sha256": hashlib.sha256(b"wheel 2.0.0").hexdigest(), "signed": False}
+        assert c.get("/agent/pfh_agent-2.0.0-py3-none-any.whl.sig").status_code == 404
         r = c.get("/agent/pfh_agent-2.0.0-py3-none-any.whl")
         assert r.status_code == 200 and r.content == b"wheel 2.0.0"
         assert c.get("/agent/pfh_agent-evil.whl").status_code == 404
@@ -198,3 +199,43 @@ def test_agent_dist_cache_headers():
     r = c.get("/agent/pfh_agent-2.0.0-py3-none-any.whl")
     assert r.status_code == 200 and "immutable" in r.headers["cache-control"]
     assert c.get("/agent/pfh_agent-9.9.9-py3-none-any.whl").headers["cache-control"] == "no-store"  # 404
+
+
+def _sign_wheel(version="2.0.0"):
+    import base64
+    import hashlib
+    import json
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from app import config
+    name = f"pfh_agent-{version}-py3-none-any.whl"
+    sha = hashlib.sha256((config.AGENT_DIST / name).read_bytes()).hexdigest()
+    man = json.dumps({"name": name, "sha256": sha, "version": version}, sort_keys=True, separators=(",", ":"))
+    sig = base64.b64encode(Ed25519PrivateKey.generate().sign(man.encode())).decode()
+    (config.AGENT_DIST / (name + ".manifest.json")).write_text(man)
+    (config.AGENT_DIST / (name + ".sig")).write_text(sig + "\n")
+    return name, man, sig
+
+
+def test_signed_update_advertised_and_served():
+    name, man, sig = _sign_wheel()
+    with tail(app=admin_app) as c, ws_hello(c) as ws:
+        hello(ws)
+        m = ws.receive_json()
+        assert m["signed"] is True and m["manifest"] == man and m["signature"] == sig
+        assert m["wheel"] == name
+        r = c.get("/agent/" + name + ".sig")
+        assert r.status_code == 200 and r.text.strip() == sig and r.headers["cache-control"] == "no-store"
+        r = c.get("/agent/" + name + ".manifest.json")
+        assert r.status_code == 200 and r.text == man
+        assert c.get("/agent/pfh_agent-evil.whl.sig").status_code == 404
+        assert c.get("/agent/pfh_agent.tar.gz.sig").status_code == 404
+
+
+def test_half_signed_is_unsigned():
+    from app import config
+    name, _, _ = _sign_wheel()
+    (config.AGENT_DIST / (name + ".sig")).unlink()
+    from app import agentupdate as au
+    au._base[AG] = "https://x"
+    m = au.update_message(AG)
+    assert m["signed"] is False and "signature" not in m and "manifest" not in m

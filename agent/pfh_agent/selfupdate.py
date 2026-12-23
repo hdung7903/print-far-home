@@ -1,12 +1,17 @@
 """Self-update: download the wheel the hub offers, verify sha256, pip-install into our own venv.
 
 The download URL is built from the agent's own configured server; the URL in the hub message is ignored.
-The sha256 comes from the same hub, so it only guards against corruption: the real fix is an ed25519-signed
-package (future, see docs/CONTRACT-v6.md). Until then updates only run over https / tailnet / loopback."""
+The sha256 comes from the same hub, so it only guards against corruption. Authenticity comes from an ed25519
+signature over a manifest {name, version, sha256} made at build time (docs/signed-updates.md): when
+update_keys.TRUSTED_KEYS is non-empty an update without a valid signature is refused. With no keys embedded
+(transition) behaviour is sha256 only. Updates only run over https / tailnet / loopback."""
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -20,7 +25,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import bootstrap
+from . import bootstrap, ed25519, update_keys
+
+log = logging.getLogger("pfh_agent.selfupdate")
 
 RESTART_EXIT_CODE = 75  # EX_TEMPFAIL: service managers restart us (systemd Restart=always, launchd KeepAlive)
 BACKOFF = 6 * 3600
@@ -176,7 +183,62 @@ def pip_install(path: str) -> None:
         raise UpdateError("pip lỗi (mã %d): %s" % (p.returncode, " | ".join(tail)[:300]))
 
 
-def apply(server: str, version: str, sha256: str, current: str, auto_update: bool = True) -> None:
+def trusted_keys() -> list:
+    """Embedded public keys as raw bytes; malformed entries are ignored (and logged)."""
+    out = []
+    for k in update_keys.TRUSTED_KEYS:
+        try:
+            raw = base64.b64decode(k.strip(), validate=True)
+        except (binascii.Error, ValueError, AttributeError):
+            raw = b""
+        if len(raw) == 32:
+            out.append(raw)
+        else:
+            log.warning("Bỏ qua khóa cập nhật không hợp lệ trong update_keys.py")
+    return out
+
+
+def signing_status() -> Tuple[str, str]:
+    """(status, detail) for diagnostics: ok = signed updates enforced, info = transition (sha256 only)."""
+    n = len(update_keys.TRUSTED_KEYS)
+    if n == 0:
+        return "info", "Agent chưa có khóa công khai: cập nhật chỉ kiểm SHA-256, chưa kiểm chữ ký (chế độ chuyển tiếp)."
+    if not trusted_keys():
+        return "fail", "update_keys.py có khóa nhưng không khóa nào hợp lệ: mọi cập nhật sẽ bị từ chối."
+    return "ok", "Chỉ nhận cập nhật có chữ ký ed25519 hợp lệ (%d khóa tin cậy)." % len(trusted_keys())
+
+
+def verify_signature(version: str, sha: str, manifest: str, signature: str) -> None:
+    """Raise UpdateError unless the update is acceptable under the embedded keys. `sha` is the sha256 of the
+    wheel we actually downloaded. No keys embedded = transition mode, nothing to check."""
+    if not update_keys.TRUSTED_KEYS:
+        return
+    keys = trusted_keys()
+    if not keys:
+        raise UpdateError("Từ chối cập nhật: không có khóa tin cậy hợp lệ trong agent")
+    if not manifest or not signature:
+        log.warning("Từ chối cập nhật %s: gói không có chữ ký", version)
+        raise UpdateError("Từ chối cập nhật: gói không có chữ ký")
+    try:
+        sig = base64.b64decode(signature.strip(), validate=True)
+    except (binascii.Error, ValueError):
+        sig = b""
+    mbytes = manifest.encode("utf-8")
+    if not any(ed25519.verify(k, mbytes, sig) for k in keys):
+        log.warning("Từ chối cập nhật %s: chữ ký không hợp lệ", version)
+        raise UpdateError("Từ chối cập nhật: chữ ký không hợp lệ")
+    try:
+        m = json.loads(manifest)
+    except ValueError:
+        m = None
+    if (not isinstance(m, dict) or m.get("name") != wheel_name(version) or m.get("version") != version
+            or str(m.get("sha256", "")).lower() != sha):
+        log.warning("Từ chối cập nhật %s: manifest không khớp gói (tên/phiên bản/sha256)", version)
+        raise UpdateError("Từ chối cập nhật: manifest không khớp gói")
+
+
+def apply(server: str, version: str, sha256: str, current: str, auto_update: bool = True,
+          manifest: str = "", signature: str = "") -> None:
     """Check policy, download + verify + install. Raises UpdateError; old install untouched on failure before pip."""
     check(server, version, current, auto_update)
     want = (sha256 or "").strip().lower()
@@ -190,6 +252,7 @@ def apply(server: str, version: str, sha256: str, current: str, auto_update: boo
         got = download(url, path)
         if got != want:
             raise UpdateError("SHA-256 không khớp — từ chối cài gói")
+        verify_signature(version, got, manifest, signature)
         pip_install(path)
         _remember(path, version, current, got)
     except UpdateError:

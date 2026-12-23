@@ -1,5 +1,12 @@
 # Changelog
 
+## Chưa phát hành
+- **Agent 1.2.5, cập nhật agent phải có chữ ký ed25519**: hub hoặc đường truyền bị chiếm cũng không đẩy được mã vào máy in.
+  - Lúc build, `scripts/sign-wheel.py` ký manifest `{name, version, sha256}` của wheel bằng khóa bí mật `PFH_UPDATE_SIGNING_KEY` (build secret, không nằm trong repo) và tạo `<wheel>.manifest.json` + `<wheel>.sig`. Không có khóa thì vẫn build được nhưng không có chữ ký, hub báo `signed: false`.
+  - Hub phát kèm `manifest` và `signature` trong thông báo cập nhật, đồng thời phục vụ hai file trên cạnh wheel.
+  - Agent nhúng khóa công khai trong `pfh_agent/update_keys.py` (danh sách, để xoay khóa) và kiểm chữ ký bằng ed25519 thuần Python (không thêm phụ thuộc) trước khi cài; thiếu hoặc sai chữ ký, manifest không khớp tên/phiên bản/sha256 của gói đã tải thì từ chối và ghi WARNING. Chẩn đoán có thêm mục "Chữ ký cập nhật agent".
+  - Chuyển tiếp: danh sách khóa rỗng (mặc định) thì vẫn chỉ kiểm SHA-256 như cũ. `scripts/gen-update-key.py` tạo cặp khóa. Các bước triển khai trong `docs/signed-updates.md`.
+
 ## v2.6.1
 - **Thêm vào iPhone khi chủ máy chưa có link iCloud**: thay thông báo "Nhờ chủ máy..." bằng hướng dẫn tự tạo phím tắt ngay trên iPhone (5 bước), có nút chép sẵn địa chỉ `/api/share` và giá trị `Authorization: Bearer <mã>` của mã vừa tạo.
 - **Web, iPhone**: lưới trang in dùng cột `minmax(0,1fr)` và phần tử con `min-width: 0`, nên không phần tử nào đẩy khung rộng hơn màn hình (khung bị cắt mép phải, thanh điều hướng dưới bị đẩy xuống). Thêm `?debug=layout`: lớp phủ đo bố cục ngay trên máy (kích thước viewport, vùng an toàn, phần tử rộng hơn màn hình), chỉ hiển thị, không gửi đi đâu.

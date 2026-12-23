@@ -32,7 +32,7 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: agent/pyproject.toml
-      - run: cd agent && pip install -e . pytest && pytest -q
+      - run: cd agent && pip install -e '.[test]' && pytest -q
 
   web:
     runs-on: ubuntu-latest

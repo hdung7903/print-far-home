@@ -104,6 +104,28 @@ def is_wheel_name(name: str) -> bool:
     return bool(_WHEEL.match(name))
 
 
+SIG_SUFFIXES = (".sig", ".manifest.json")
+MAX_SIG_BYTES = 8192
+
+
+def is_signature_name(name: str) -> bool:
+    """<wheel>.sig / <wheel>.manifest.json, written at build time by scripts/sign-wheel.py."""
+    return any(name.endswith(x) and _WHEEL.match(name[:-len(x)]) for x in SIG_SUFFIXES)
+
+
+def signature(wname: str) -> tuple[str, str]:
+    """(manifest, signature) texts for wheel `wname`; ('', '') unless both files exist and are small text.
+    The hub never verifies them (it holds no trust anchor): agents do, against keys embedded in the agent."""
+    try:
+        m = (config.AGENT_DIST / (wname + ".manifest.json")).read_bytes()
+        s = (config.AGENT_DIST / (wname + ".sig")).read_bytes()
+        if len(m) > MAX_SIG_BYTES or len(s) > MAX_SIG_BYTES:
+            return "", ""
+        return m.decode("utf-8"), s.decode("ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return "", ""
+
+
 def base_url(ws) -> str:
     if config.PUBLIC_URL:
         return config.PUBLIC_URL.rstrip("/")
@@ -124,6 +146,10 @@ def update_message(aid: str, force: bool = False) -> dict | None:
     wname, wsha = wheel()
     if wname and wname == "pfh_agent-%s-py3-none-any.whl" % ver:
         m["wheel"], m["wheel_sha256"] = wname, wsha
+        man, sig = signature(wname)
+        m["signed"] = bool(man and sig)
+        if m["signed"]:
+            m["manifest"], m["signature"] = man, sig
     if force:
         m["force"] = True
     return m

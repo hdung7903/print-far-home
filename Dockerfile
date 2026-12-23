@@ -48,6 +48,13 @@ RUN pip install --no-cache-dir /tmp/agent-src \
     && python -c "import pfh_agent; print(pfh_agent.__version__)" > "$AGENT_DIST/VERSION" \
     && rm -rf /tmp/agent-src
 
+# Sign the wheel (docs/signed-updates.md). The key comes from a BuildKit secret
+# (docker build --secret id=PFH_UPDATE_SIGNING_KEY,env=PFH_UPDATE_SIGNING_KEY), never an ARG/ENV (those stay in image history).
+# No secret = no .sig, and the hub advertises signed:false.
+COPY scripts/sign-wheel.py /tmp/sign-wheel.py
+RUN --mount=type=secret,id=PFH_UPDATE_SIGNING_KEY,required=false \
+    python /tmp/sign-wheel.py "$AGENT_DIST" && rm -f /tmp/sign-wheel.py
+
 COPY server/ /srv/server/
 COPY --from=web /web/dist /srv/web/dist
 COPY docker/entrypoint.sh /entrypoint.sh
