@@ -22,6 +22,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0  # full history: SOURCE_DATE_EPOCH is the last commit that touched agent/
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
@@ -30,7 +31,7 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: -r scripts/build-requirements.txt
       - name: Build wheel (reproducible)
         run: |
-          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct -- agent/)"  # same agent code => same wheel bytes across hub releases
           python -m pip wheel --no-build-isolation --no-deps -q -w dist ./agent
           sha256sum dist/*.whl
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -51,6 +52,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0  # full history: SOURCE_DATE_EPOCH is the last commit that touched agent/
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
@@ -65,7 +67,7 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: -r scripts/sign-requirements.txt
       - name: Rebuild and compare with the build artifact
         run: |
-          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct -- agent/)"  # same agent code => same wheel bytes across hub releases
           python -m pip wheel --no-build-isolation --no-deps -q -w rebuilt ./agent
           a="$(sha256sum rebuilt/*.whl | cut -d' ' -f1)"; b="$(sha256sum dist/*.whl | cut -d' ' -f1)"
           [ "$(ls dist | wc -l)" = 1 ] && [ "$(basename rebuilt/*.whl)" = "$(ls dist)" ] && [ "$a" = "$b" ] \
