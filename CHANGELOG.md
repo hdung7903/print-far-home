@@ -4,9 +4,10 @@
 - **Nâng cấp web lên React 19, Vite 8, @vitejs/plugin-react 6**: Vite 8 dùng Rolldown/Lightning CSS nên build nghiêm ngặt hơn; không đổi giao diện hay hành vi.
   - Sửa cảnh báo CSS `Expected identifier but found "-"`: Tailwind quét nhầm regex `/[-:T]/` trong `ScanPage.tsx` thành class tuỳ ý `[-:T]`; viết lại thành `/-|:|T/g`.
   - Vite 8 khoá nhiều dev server cùng một dự án nên e2e thêm `--bypass-lock` cho các server vite song song.
-  - CI (`ci.yml`, `e2e-real.yml`) dùng Node 22 (Vite 8 cần Node ≥ 20.19 hoặc ≥ 22.12); SHA action giữ nguyên.
+  - CI (`ci.yml`, `e2e-real.yml`) dùng Node 24, cùng bản với stage `node:24-slim` trong Dockerfile (Vite 8 cần Node ≥ 20.19 hoặc ≥ 22.12); SHA action giữ nguyên. README web ghi thêm `--bypass-lock` khi chạy dev server thứ hai.
 - **Dán link từ Zalo và Telegram**: link ảnh trong kênh Telegram công khai (`t.me/<kênh>/<số>`, `telegram.me`, kể cả `?single`, `?comment=`) được tải qua trang nhúng chính thức (HTML tối đa 512 KB, không theo chuyển hướng, chỉ nhận ảnh từ `cdn*.telesco.pe` / `cdn*.cdn-telegram.org` qua https, album chỉ lấy ảnh đúng tin nhắn, file tải về phải là JPEG/PNG/WebP), rồi đi qua đường ảnh sang PDF như thường. Tin chỉ có file/video/văn bản, link nhóm/chat riêng (`t.me/c/...`), link mời (`t.me/+...`, `joinchat`) hoặc link kênh trơn không gọi mạng và báo tiếng Việt cách xử lý (tải file về máy rồi Chọn file, hoặc chuyển tiếp cho bot Telegram).
 - **Zalo/Messenger**: nhận thêm `zadn.vn` (và các tên con) và `cdn.fbsbx.com`; link mở trong ứng dụng (`zalo.me`, `chat.zalo.me`, `m.me`, `messenger.com`) báo rõ không phải file kèm cách lưu/chia sẻ; link hết hạn (403/404/410) báo riêng cho Zalo, Messenger, Telegram. Loại file vẫn nhận ra từ byte đầu khi máy chủ trả tên hoặc content-type chung chung.
+- Ký cập nhật agent: `cryptography` trong `scripts/sign-requirements.txt` lên 51.0.1 (ghim hash), không đổi byte wheel.
 - Ô "Dán link" ghi thêm Telegram (kênh công khai). Bổ sung kiểm thử cho các dạng link Google Drive (`open?id=`, `uc?id=`, `/file/d/<id>/view?usp=drive_link`).
 
 ## v2.8.0
