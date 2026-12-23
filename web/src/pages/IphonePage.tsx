@@ -68,8 +68,9 @@ function SelfBuild({ token, me }: { token: string | null; me: Me }) {
   // User tokens work on the public print site: bake PUBLIC_URL in, not whatever address this page was opened on.
   const base = (me.role !== "admin" && me.public_url ? me.public_url : location.origin).replace(/\/+$/, "");
   const url = `${base}/api/share`;
-  // Admin tokens only work on the admin channel; over the tailnet (100.64.0.0/10, *.ts.net) WireGuard already encrypts.
-  const tailnet = me.role === "admin" && /^http:\/\/(100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net)(:|\/|$)/.test(base);
+  // Admin tokens only work on the admin channel. A MagicDNS name (*.ts.net) only resolves while Tailscale is up,
+  // so plain http there fails closed; a raw 100.x address could be carrier NAT when Tailscale is off, so it is not allowed.
+  const tailnet = me.role === "admin" && /^http:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net(:|\/|$)/.test(base);
   const secure = tailnet || /^https:\/\//.test(base) || /^http:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(base);
   const b = (t: string) => <strong className="font-medium text-ink">{t}</strong>;
   return (
@@ -77,7 +78,7 @@ function SelfBuild({ token, me }: { token: string | null; me: Me }) {
       <p className="text-sm text-muted">Chưa có link phím tắt dựng sẵn, bạn tự tạo trên iPhone này mất khoảng 3 phút.</p>
       <p className="rounded bg-warn-soft px-3 py-2 text-sm text-warn">Phím tắt này chứa mã của riêng bạn: không chia sẻ phím tắt và không đăng link iCloud của nó cho ai.</p>
       {!secure ? (
-        <p className="rounded bg-warn-soft px-3 py-2 text-sm text-warn">Địa chỉ máy chủ chưa phải https nên không an toàn để gửi mã qua phím tắt. Nhờ chủ máy đặt PUBLIC_URL dạng https://tên-miền.</p>
+        <p className="rounded bg-warn-soft px-3 py-2 text-sm text-warn">Địa chỉ máy chủ chưa phải https nên không an toàn để gửi mã qua phím tắt. {me.role === "admin" ? "Mở trang quản trị bằng tên MagicDNS (…ts.net) hoặc https để tạo phím tắt." : "Nhờ chủ máy đặt PUBLIC_URL dạng https://tên-miền."}</p>
       ) : (
         <div className="card space-y-2 p-3">
           <CopyRow label="Địa chỉ" value={url} />
