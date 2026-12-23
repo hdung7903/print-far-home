@@ -68,6 +68,8 @@ CREATE TABLE IF NOT EXISTS passkey_challenges (
   expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS printer_pause (
   agent_id TEXT NOT NULL, printer_id TEXT NOT NULL, paused_at REAL NOT NULL, PRIMARY KEY(agent_id, printer_id));
+CREATE TABLE IF NOT EXISTS alert_dedupe (
+  kind TEXT NOT NULL, subject TEXT NOT NULL, sent_at REAL NOT NULL, window REAL NOT NULL, PRIMARY KEY(kind, subject));
 """
 
 TERMINAL = ("completed", "failed", "canceled")
