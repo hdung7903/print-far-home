@@ -142,3 +142,54 @@ def test_image_worker_memory_cap_is_applied(tmp_path, monkeypatch):
     with pytest.raises(HTTPException) as e:
         convert._image_to_pdf(src, tmp_path / "o.pdf")
     assert e.value.status_code == 400
+
+
+def _fake_worker(monkeypatch, convert, code):
+    monkeypatch.setattr(convert, "_image_worker_cmd", lambda s, o: [sys.executable, "-c", code])
+
+
+def test_worker_noise_before_json_is_accepted(tmp_path, monkeypatch):
+    from app import convert
+    out = tmp_path / "o.pdf"
+    _fake_worker(monkeypatch, convert,
+                 f"print('libheif: warning noise'); open({str(out)!r},'wb').write(b'%PDF-x'); print('{{\"ok\": 1}}')")
+    convert._image_to_pdf(tmp_path / "a.png", out)
+    assert out.read_bytes() == b"%PDF-x"
+
+
+@pytest.mark.parametrize("stdout", ["[1, 2]", "42", '"ok"', "null", "garbage", "", '{"ok": 0}', '{"err": "x"}', '{"err": [400, 5]}'])
+def test_worker_odd_results_are_400_not_500(tmp_path, monkeypatch, stdout):
+    from fastapi import HTTPException
+    from app import convert
+    _fake_worker(monkeypatch, convert, f"print({stdout!r})" if stdout else "pass")
+    with pytest.raises(HTTPException) as e:
+        convert._image_to_pdf(tmp_path / "a.png", tmp_path / "o.pdf")
+    assert e.value.status_code == 400 and e.value.detail == "Không đọc được file ảnh"
+
+
+def test_worker_ok_with_empty_or_missing_output(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from app import convert
+    out = tmp_path / "o.pdf"
+    for code in (f"open({str(out)!r},'wb'); print('{{\"ok\": 1}}')", "print('{\"ok\": 1}')"):
+        _fake_worker(monkeypatch, convert, code)
+        with pytest.raises(HTTPException) as e:
+            convert._image_to_pdf(tmp_path / "a.png", out)
+        assert e.value.status_code == 400 and e.value.detail == "Không đọc được file ảnh"
+        assert not out.exists()
+
+
+def test_forget_is_single_delete(notif, monkeypatch):
+    from app import db
+    notify, _ = notif
+    for i in range(3):
+        notify.emit("job_failed", f"s{i}", "x")
+    db.x("UPDATE alert_dedupe SET sent_at = sent_at - 3600")
+    calls = []
+    real = db.x
+    monkeypatch.setattr(db, "x", lambda sql, args=(): (calls.append(sql), real(sql, args))[1])
+    for k in list(notify._seen):
+        notify._seen[k] -= 3600
+    notify.emit("job_failed", "new", "x")
+    assert sum(1 for c in calls if c.startswith("DELETE")) <= 2  # one forget + one prune on send, never per key
+    assert db.q1("SELECT 1 FROM alert_dedupe WHERE subject='s0'") is None

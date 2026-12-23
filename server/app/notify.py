@@ -136,10 +136,10 @@ def _db_store(kind: str, subject: str, wall: float, window: float) -> None:
         log.warning("dedupe store failed: %s", type(e).__name__)
 
 
-def _db_forget(keys: list[tuple[str, str]]) -> None:
+def _db_forget() -> None:
+    """Drop every expired row in one statement."""
     try:
-        for kind, subject in keys:
-            db.x("DELETE FROM alert_dedupe WHERE kind=? AND subject=?", (kind, subject))
+        db.x("DELETE FROM alert_dedupe WHERE sent_at + window < ?", (time.time(),))
     except Exception as e:
         log.warning("dedupe cleanup failed: %s", type(e).__name__)
 
@@ -157,7 +157,7 @@ def emit(kind: str, subject: str, text: str, link_path: str | None = None, dedup
                 del _seen[k]
                 _window.pop(k, None)
             if expired:
-                _db_forget(expired)
+                _db_forget()
             if key in _seen:
                 return False
             wall = time.time()

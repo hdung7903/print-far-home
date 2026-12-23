@@ -78,7 +78,7 @@ _APP_ROOT = Path(__file__).resolve().parent.parent
 def _image_worker_cmd(src: Path, out: Path) -> list[str]:
     """Command for the image worker process (a separate function so tests can substitute a slow/crashing one)."""
     max_px = Image.MAX_IMAGE_PIXELS  # None = Pillow's own check disabled
-    return [sys.executable, "-m", "app.imagework", json.dumps([str(src), str(out), PIXEL_CAP, max_px])]
+    return net_isolation() + limit_prefix(IMAGE_MAX_MEM_MB) + [sys.executable, "-m", "app.imagework", json.dumps([str(src), str(out), PIXEL_CAP, max_px])]
 
 
 def _image_to_pdf(src: Path, out: Path) -> None:
@@ -99,16 +99,36 @@ def _image_to_pdf(src: Path, out: Path) -> None:
         _kill_tree(proc)
         proc.communicate()
         raise
+    res = _parse_worker_result(stdout)
+    if res and res.get("ok") and out.exists() and out.stat().st_size > 0:
+        return
+    out.unlink(missing_ok=True)
+    if res is None or "err" not in res:
+        log.warning("image worker bad result (rc=%s): stdout=%s stderr=%s", proc.returncode,
+                    (stdout or "")[-500:], (stderr or "")[-500:])
+        if res is None and proc.returncode != 0:
+            raise HTTPException(400, TOO_BIG)  # killed by RLIMIT_AS / crashed
+        raise HTTPException(400, imagework.UNREADABLE)
     try:
-        res = json.loads(stdout)
-    except ValueError:
-        out.unlink(missing_ok=True)
-        log.warning("image worker died (rc=%s): %s", proc.returncode, (stderr or "")[-500:])
-        raise HTTPException(400, TOO_BIG)  # killed by RLIMIT_AS / crashed
-    if "err" in res:
-        out.unlink(missing_ok=True)
         status, detail = res["err"]
-        raise HTTPException(status, TOO_BIG if detail == "MEMORY" else detail)
+        if not isinstance(detail, str):
+            raise ValueError
+    except (TypeError, ValueError):
+        log.warning("image worker bad err: %s", str(res)[:500])
+        raise HTTPException(400, imagework.UNREADABLE)
+    raise HTTPException(400, TOO_BIG if detail == "MEMORY" else detail)
+
+
+def _parse_worker_result(stdout: str | None) -> dict | None:
+    """Last non-empty stdout line as a JSON object (decoders may print noise before it); None if it is not one."""
+    lines = [l for l in (stdout or "").splitlines() if l.strip()]
+    if not lines:
+        return None
+    try:
+        res = json.loads(lines[-1])
+    except ValueError:
+        return None
+    return res if isinstance(res, dict) else None
 
 
 SINGLE_PAGE_FILTER = 'pdf:calc_pdf_Export:{"SinglePageSheets":{"type":"boolean","value":"true"}}'
@@ -186,13 +206,14 @@ _LIMIT_PY = ("import os,sys\n"
              "os.execvp(sys.argv[3],sys.argv[3:])\n")
 
 
-def limit_prefix() -> list[str]:
+def limit_prefix(mem_mb: int | None = None) -> list[str]:
     """Command prefix that applies RLIMIT_AS / RLIMIT_FSIZE inside the child just before exec (no preexec_fn: that is
     unsafe in a threaded server). prlimit(1) when present, else a tiny python wrapper. [] off POSIX or when disabled
     (macOS ignores RLIMIT_AS in practice; Windows has no rlimits: only the timeout applies there)."""
-    if os.name != "posix" or SOFFICE_MAX_MEM_MB <= 0:
+    mem_mb = SOFFICE_MAX_MEM_MB if mem_mb is None else mem_mb
+    if os.name != "posix" or mem_mb <= 0:
         return []
-    b = SOFFICE_MAX_MEM_MB << 20
+    b = mem_mb << 20
     f = int(os.environ.get("SOFFICE_MAX_FSIZE_MB", "512")) << 20
     if shutil.which("prlimit"):
         return ["prlimit", f"--as={b}", f"--fsize={f}", "--"]
