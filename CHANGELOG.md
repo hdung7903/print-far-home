@@ -1,6 +1,6 @@
 # Changelog
 
-## Chưa phát hành
+## v2.8.0
 - **Agent 1.2.5, cập nhật agent phải có chữ ký ed25519**: hub hoặc đường truyền bị chiếm cũng không đẩy được mã vào máy in.
   - Seed ký chỉ nằm trong GitHub Actions (environment `release`, chỉ cho tag `v*`); hub và VPS không giữ khóa. Workflow `release-agent.yml` build wheel tái lập được (job không có secret), rồi job ký (cài `cryptography` có ghim hash trước bước cầm seed) tạo `<wheel>.manifest.json` + `<wheel>.sig` và đưa lên GitHub release. `scripts/sign-wheel.py` fail closed: có khóa tin cậy mà thiếu seed hoặc seed không khớp thì thoát mã 1.
   - Chữ ký là ed25519 trên `pfh-agent-update-v1\n` + manifest `{name, version, sha256}` (tiền tố phân tách miền; manifest gắn phiên bản nên không phát lại bản cũ). Hub phát kèm `signed`, `manifest`, `signature` và phục vụ hai file trên cạnh wheel.
