@@ -1,5 +1,11 @@
 # Changelog
 
+## Chưa phát hành
+- **Hai link iCloud cho phím tắt iPhone**: ngoài "In file", chủ máy dán thêm link phím tắt "In link" ở Cài đặt → iPhone (`PUT /api/settings/shortcut-link-url`, cùng kiểm tra `https://www.icloud.com/shortcuts/<mã>`, có trong sao lưu/khôi phục). Trang Thêm vào iPhone hiện thêm nút "Cài phím tắt In link" cạnh "Cài phím tắt In file". `/api/me` trả thêm `shortcut_link_url`.
+- **Hướng dẫn tự tạo phím tắt**: thêm nút "Mở app Phím tắt" (`shortcuts://create-shortcut`), chỉ hiện trên iPhone/iPad.
+- **Đăng nhập passkey**: khi gợi ý tự điền của bàn phím lỗi (passkey cũ không còn trên máy chủ hoặc lỗi máy chủ), trang đăng nhập tự mở lại yêu cầu tự điền một lần sau khoảng 1,5 giây để bàn phím lại gợi ý passkey; không lặp vô hạn và không mở lại khi người dùng huỷ.
+- **Kiểm thử**: thêm e2e passkey (Chromium, trình xác thực ảo CDP) chạy trên mock hub; mock hỗ trợ `/api/passkeys/*` khi đặt `MOCK_PASSKEYS=1`.
+
 ## v2.6.1
 - **Thêm vào iPhone khi chủ máy chưa có link iCloud**: thay thông báo "Nhờ chủ máy..." bằng hướng dẫn tự tạo phím tắt ngay trên iPhone (5 bước), có nút chép sẵn địa chỉ `/api/share` và giá trị `Authorization: Bearer <mã>` của mã vừa tạo.
 - **Web, iPhone**: lưới trang in dùng cột `minmax(0,1fr)` và phần tử con `min-width: 0`, nên không phần tử nào đẩy khung rộng hơn màn hình (khung bị cắt mép phải, thanh điều hướng dưới bị đẩy xuống). Thêm `?debug=layout`: lớp phủ đo bố cục ngay trên máy (kích thước viewport, vùng an toàn, phần tử rộng hơn màn hình), chỉ hiển thị, không gửi đi đâu.

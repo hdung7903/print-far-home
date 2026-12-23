@@ -92,7 +92,8 @@ export default function App() {
     try {
       await api.logout();
     } finally {
-      qc.clear();
+      // Keep the whoami query itself (clear() would orphan its observer and the login page never showed up).
+      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "whoami" });
       qc.invalidateQueries({ queryKey: ["whoami"] });
     }
   };

@@ -32,6 +32,7 @@ ORIENT = ("auto", "portrait", "landscape")
 PPS = (1, 2, 4, 6, 9, 16)
 RANGE_RE = re.compile(r"^\d+(-\d+)?(,\d+(-\d+)?)*$")
 SHORTCUT_KEY = "shortcut_url"
+SHORTCUT_LINK_KEY = "shortcut_link_url"  # second iCloud shortcut: "In link"
 SHORTCUT_RE = re.compile(r"^https://www\.icloud\.com/shortcuts/[A-Za-z0-9]{8,64}$")
 AGENT_FILES = {"install.sh", "install.ps1", "pfh_agent.tar.gz"}
 
@@ -185,7 +186,8 @@ def me(p: dict = Depends(auth.require_user)):
             "limits": {"daily_page_limit": limit, "pages_today": used}, "policy": policy.get(),
             "max_upload_mb": config.MAX_UPLOAD_MB,
             "office_supported": bool(config.SOFFICE), "extensions": convert.allowed_extensions(),
-            "shortcut_url": db.get_setting(SHORTCUT_KEY) or None, "public_url": config.PUBLIC_URL,
+            "shortcut_url": db.get_setting(SHORTCUT_KEY) or None,
+            "shortcut_link_url": db.get_setting(SHORTCUT_LINK_KEY) or None, "public_url": config.PUBLIC_URL,
             "telegram_bot": bool(db.get_setting(notify.TOKEN_KEY)),
             "telegram_linked": bool(p.get("person")) and db.q1("SELECT 1 FROM telegram_links WHERE person_id=?",
                                                               (p["person"]["id"],)) is not None}
@@ -1143,6 +1145,20 @@ def put_shortcut_url(body: ShortcutBody):
     db.set_setting(SHORTCUT_KEY, u)
     audit.log("admin", "shortcut_url_set")
     return {"ok": True, "shortcut_url": u}
+
+
+@admin_only.put("/api/settings/shortcut-link-url")
+def put_shortcut_link_url(body: ShortcutBody):
+    u = body.url.strip()
+    if not u:
+        db.del_setting(SHORTCUT_LINK_KEY)
+        audit.log("admin", "shortcut_link_url_clear")
+        return {"ok": True, "shortcut_link_url": None}
+    if not SHORTCUT_RE.match(u):
+        raise HTTPException(400, "Link phím tắt phải có dạng https://www.icloud.com/shortcuts/<mã>")
+    db.set_setting(SHORTCUT_LINK_KEY, u)
+    audit.log("admin", "shortcut_link_url_set")
+    return {"ok": True, "shortcut_link_url": u}
 
 
 # ---------------------------------------------------------------- people, invites, policy, dashboard, telegram (CONTRACT-v5)

@@ -184,6 +184,7 @@ export type Me = {
   office_supported: boolean;
   extensions: string[];
   shortcut_url?: string | null;
+  shortcut_link_url?: string | null;
   public_url?: string;
   person?: { id: string; name: string } | null;
   limits?: { daily_page_limit: number | null; pages_today: number };

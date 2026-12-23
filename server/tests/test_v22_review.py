@@ -203,7 +203,7 @@ def test_restore_settings_allowlist_and_values(tg):
         r = a.post("/api/backup/restore", json={"confirm": True, "data": ok, "accept_foreign": True})
         assert r.status_code == 200 and r.json()["ignored_settings"] == ["evil_key", "telegram_offset"]
         assert db.get_setting("evil_key") is None and db.get_setting("setup_done") == "1"
-        for k, v in (("shortcut_url", "http://evil.example/x"), ("telegram_bot_token", "nope"), ("setup_done", "2"),
+        for k, v in (("shortcut_url", "http://evil.example/x"), ("shortcut_link_url", "http://evil.example/x"), ("telegram_bot_token", "nope"), ("setup_done", "2"),
                      ("share_password", "plain"), ("agent_auto_update", "maybe"), ("telegram_chat_id", "x y")):
             r = a.post("/api/backup/restore", json={"confirm": True, "data": {**data, "settings": {k: v}}, "accept_foreign": True})
             assert r.status_code == 400, k

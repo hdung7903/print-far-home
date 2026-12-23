@@ -69,6 +69,8 @@ export const api = {
   deleteAdminToken: (id: string) => request<{ ok: boolean }>(`/api/settings/tokens/${encodeURIComponent(id)}`, { method: "DELETE" }),
   setShortcutUrl: (url: string) =>
     request<{ ok: boolean }>("/api/settings/shortcut-url", { method: "PUT", body: JSON.stringify({ url }) }),
+  setShortcutLinkUrl: (url: string) =>
+    request<{ ok: boolean }>("/api/settings/shortcut-link-url", { method: "PUT", body: JSON.stringify({ url }) }),
   setupStatus: () => request<SetupStatus>("/api/setup/status"),
   setupDone: () => request<{ ok: boolean }>("/api/setup/done", { method: "POST" }),
   agents: () => request<Agent[]>("/api/agents"),
