@@ -1,6 +1,6 @@
 # Changelog
 
-## Chưa phát hành
+## v2.7.0
 - **Hai link iCloud cho phím tắt iPhone**: ngoài "In file", chủ máy dán thêm link phím tắt "In link" ở Cài đặt → iPhone (`PUT /api/settings/shortcut-link-url`, cùng kiểm tra `https://www.icloud.com/shortcuts/<mã>`, có trong sao lưu/khôi phục). Trang Thêm vào iPhone hiện thêm nút "Cài phím tắt In link" cạnh "Cài phím tắt In file". `/api/me` trả thêm `shortcut_link_url`.
 - **Hướng dẫn tự tạo phím tắt**: thêm nút "Mở app Phím tắt" (`shortcuts://create-shortcut`), chỉ hiện trên iPhone/iPad.
 - **Đăng nhập passkey**: khi gợi ý tự điền của bàn phím lỗi (passkey cũ không còn trên máy chủ hoặc lỗi máy chủ), trang đăng nhập tự mở lại yêu cầu tự điền một lần sau khoảng 1,5 giây để bàn phím lại gợi ý passkey; không lặp vô hạn và không mở lại khi người dùng huỷ.
