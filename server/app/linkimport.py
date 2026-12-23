@@ -1,6 +1,7 @@
 """Import a file from a share link (docs/CONTRACT-v4.md s.1): link rewriting, SSRF-safe download, name/type detection."""
 import asyncio
 import base64
+from html.parser import HTMLParser
 import ipaddress
 import re
 import socket
@@ -25,7 +26,23 @@ MAX_URL_LEN = 2048
 _ID = re.compile(r"^[A-Za-z0-9_-]+$")
 
 MSG_GOOGLE = "File Google chưa chia sẻ công khai. Mở file → Chia sẻ → 'Bất kỳ ai có đường liên kết' rồi thử lại."
-MSG_CHAT = "Link Zalo/Messenger đã hết hạn. Hãy dùng nút Chia sẻ → 'In với Print Far Home'."
+MSG_ZALO_EXPIRED = ("Link Zalo này đã hết hạn. Hãy mở lại tin nhắn trong Zalo rồi chia sẻ lại, "
+                    "hoặc dùng Chia sẻ → 'In với Print Far Home'.")
+MSG_MESSENGER_EXPIRED = ("Link Messenger này đã hết hạn. Hãy mở lại tin nhắn trong Messenger rồi chia sẻ lại, "
+                         "hoặc dùng Chia sẻ → 'In với Print Far Home'.")
+MSG_CHAT = MSG_ZALO_EXPIRED  # kept for older callers
+MSG_ZALO_PAGE = ("Link Zalo này là link mở trong ứng dụng, không phải file. Hãy mở file trong Zalo rồi chọn "
+                 "'Lưu về máy', hoặc dùng Chia sẻ → 'In file' (iPhone) / Print Far Home (Android), "
+                 "hoặc tải file về máy rồi bấm Chọn file.")
+MSG_MESSENGER_PAGE = ("Link Messenger/Facebook này là link mở trong ứng dụng, không phải file. Hãy mở file trong "
+                      "Messenger rồi lưu về máy hoặc dùng Chia sẻ → 'In với Print Far Home', rồi bấm Chọn file.")
+MSG_TG_NO_MEDIA = ("Link Telegram này không tải được từ web (chỉ ảnh trong kênh công khai). Hãy tải file về máy "
+                   "rồi bấm Chọn file, hoặc chuyển tiếp file cho bot Telegram của Print Far Home.")
+MSG_TG_LOGIN = ("Link Telegram này cần đăng nhập Telegram (nhóm/chat riêng, link mời hoặc không trỏ tới một tin nhắn "
+                "công khai) nên không tải được từ web. Hãy tải file về máy rồi bấm Chọn file, "
+                "hoặc chuyển tiếp file cho bot Telegram của Print Far Home.")
+TG_EMBED_CAP = 512 * 1024  # real embed pages are ~20-60 KB
+TG_EMBED_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 MSG_HTML = "Link này là trang web, không phải file. Hãy dùng link tải trực tiếp."
 MSG_INTERNAL = "Link trỏ tới địa chỉ nội bộ, không được phép"
 
@@ -51,7 +68,7 @@ def resolve(url: str) -> tuple[str, str]:
     url = (url or "").strip()
     try:
         u = urlparse(url)
-        host = (u.hostname or "").lower()
+        host = (u.hostname or "").lower().rstrip(".")
     except ValueError:
         return url, "direct"
     if u.scheme not in ("http", "https") or u.username or u.password:
@@ -75,11 +92,92 @@ def resolve(url: str) -> tuple[str, str]:
     if host in ("1drv.ms", "onedrive.live.com"):
         enc = base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
         return f"https://api.onedrive.com/v1.0/shares/u!{enc}/root/content", "onedrive"
-    if host == "zdn.vn" or host.endswith(".zdn.vn"):
+    if _under(host, "t.me", "telegram.me"):
+        return url, "telegram"
+    if _under(host, "zdn.vn", "zadn.vn"):
         return url, "zalo"
-    if host == "fbcdn.net" or host.endswith(".fbcdn.net"):
+    if host in ("zalo.me", "www.zalo.me", "chat.zalo.me"):
+        return url, "zalo-page"
+    if _under(host, "fbcdn.net", "fbsbx.com"):
         return url, "messenger"
+    if host in ("m.me", "www.m.me", "messenger.com", "www.messenger.com"):
+        return url, "messenger-page"
     return url, "direct"
+
+
+def _under(host: str, *domains: str) -> bool:
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+_TG_USER = r"[A-Za-z][A-Za-z0-9_]{3,31}"
+_TG_MSG = re.compile(rf"^/(?:s/)?({_TG_USER})/(?:[0-9]+/)?([0-9]+)/?$")
+_TG_HOST = re.compile(r"^cdn[0-9]*\.(?:telesco\.pe|cdn-telegram\.org)$")
+_TG_BG = re.compile(r"background-image\s*:\s*url\(\s*['\"]?([^'\")\s]+)")
+_TG_MID = re.compile(r"/([0-9]+)/?$")
+
+
+class _PhotoWraps(HTMLParser):
+    """(href, style) of every element whose class list contains tgme_widget_message_photo_wrap."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.found: list[tuple[str, str]] = []
+
+    def handle_starttag(self, tag, attrs):
+        a = {k: v or "" for k, v in attrs}
+        if "tgme_widget_message_photo_wrap" in a.get("class", "").split():
+            self.found.append((a.get("href", ""), a.get("style", "")))
+
+
+def telegram_message(url: str) -> tuple[str, int] | None:
+    """(username, msg_id) for a public message link t.me/<user>/<id>; None for private/invite/profile links."""
+    u = urlparse(url)
+    m = _TG_MSG.match(u.path)
+    if not m or m.group(1).lower() in ("joinchat", "addstickers", "share", "iv", "login", "proxy", "socks"):
+        return None
+    return m.group(1), int(m.group(2))
+
+
+def telegram_media_url(page: str, msg_id: int) -> str | None:
+    """The photo of message `msg_id` from the embed HTML; only https cdnN.telesco.pe / cdnN.cdn-telegram.org,
+    and only from a photo-wrap element whose href names that exact message."""
+    p = _PhotoWraps()
+    try:
+        p.feed(page)
+        p.close()
+    except Exception:  # noqa: BLE001 - garbage HTML means no photo
+        return None
+    for href, style in p.found:
+        try:
+            hm = _TG_MID.search(urlparse(href).path)
+        except ValueError:
+            continue
+        if not hm or int(hm.group(1)) != msg_id:
+            continue
+        bg = _TG_BG.search(style)
+        if not bg:
+            continue
+        link = bg.group(1)
+        try:
+            pu = urlparse(link)
+            ok = (pu.scheme == "https" and _TG_HOST.fullmatch((pu.hostname or "").lower()) is not None
+                  and pu.port in (None, 443) and not pu.username and not pu.password)
+        except ValueError:
+            ok = False
+        if ok:
+            return link
+    return None
+
+
+def unfetchable(url: str, hint: str) -> str | None:
+    """Vietnamese reason when the link can never be downloaded, decided without any network access."""
+    if hint == "zalo-page":
+        return MSG_ZALO_PAGE
+    if hint == "messenger-page":
+        return MSG_MESSENGER_PAGE
+    if hint == "telegram" and telegram_message(url) is None:
+        return MSG_TG_LOGIN
+    return None
 
 
 # ---------------------------------------------------------------- SSRF-safe transport
@@ -298,11 +396,45 @@ class Fetched:
 def _http_error(status: int, hint: str) -> HTTPException:
     if hint in ("gdrive", "gdocs") and status in (401, 403, 404):
         return HTTPException(400, MSG_GOOGLE)
-    if hint in ("zalo", "messenger") and status in (403, 404, 410):
-        return HTTPException(400, MSG_CHAT)
+    if hint == "zalo" and status in (403, 404, 410):
+        return HTTPException(400, MSG_ZALO_EXPIRED)
+    if hint == "messenger" and status in (403, 404, 410):
+        return HTTPException(400, MSG_MESSENGER_EXPIRED)
+    if hint == "telegram" and status in (403, 404, 410):
+        return HTTPException(400, MSG_TG_NO_MEDIA)
     if status == 404:
         return HTTPException(400, "Không tìm thấy file tại link này (404)")
     return HTTPException(400, f"Không tải được file từ link này (mã lỗi {status})")
+
+
+def _client(timeout: httpx.Timeout) -> httpx.AsyncClient:
+    c = httpx.AsyncClient(transport=_transport(), follow_redirects=False, trust_env=False, timeout=timeout,
+                          headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"})
+    c.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))  # never store or send cookies
+    return c
+
+
+async def _telegram_media(url: str) -> str:
+    """Download the public embed page (SSRF-safe, size capped) and return the allowlisted photo URL."""
+    ref = telegram_message(url)
+    if ref is None:
+        raise HTTPException(400, MSG_TG_LOGIN)
+    user, mid = ref
+    embed = f"https://t.me/{user}/{mid}?embed=1&mode=tme"
+    check_url(embed)
+    async with _client(TG_EMBED_TIMEOUT) as client:
+        async with client.stream("GET", embed) as r:
+            if r.status_code != 200:  # redirects included: never followed
+                raise HTTPException(400, MSG_TG_NO_MEDIA)
+            buf = bytearray()
+            async for chunk in r.aiter_raw():
+                buf += chunk
+                if len(buf) >= TG_EMBED_CAP:
+                    break
+    media = await asyncio.to_thread(telegram_media_url, bytes(buf[:TG_EMBED_CAP]).decode("utf-8", "replace"), mid)
+    if not media:
+        raise HTTPException(400, MSG_TG_NO_MEDIA)
+    return media
 
 
 async def _download(url: str, dest: Path) -> Fetched:
@@ -310,14 +442,18 @@ async def _download(url: str, dest: Path) -> Fetched:
     too_big = HTTPException(413, f"File vượt quá {config.MAX_UPLOAD_MB} MB")
     cur, hint = resolve(url)
     check_url(cur)
-    async with httpx.AsyncClient(transport=_transport(), follow_redirects=False, trust_env=False,
-                                 timeout=httpx.Timeout(20.0, connect=10.0),
-                                 headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}) as client:
-        client.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))  # never store or send cookies
+    reason = unfetchable(cur, hint)
+    if reason:
+        raise HTTPException(400, reason)
+    if hint == "telegram":
+        cur = await _telegram_media(cur)
+    async with _client(httpx.Timeout(20.0, connect=10.0)) as client:
         for _ in range(MAX_REDIRECTS + 1):
             check_url(cur)
             async with client.stream("GET", cur) as r:
                 if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
+                    if hint == "telegram":  # the CDN allowlist only holds without redirects
+                        raise HTTPException(400, MSG_TG_NO_MEDIA)
                     cur = urljoin(cur, r.headers["location"])
                     continue
                 if r.status_code >= 400:
@@ -342,6 +478,8 @@ async def _download(url: str, dest: Path) -> Fetched:
         raise HTTPException(400, "File rỗng")
     if looks_like_html(dest, ctype):
         raise HTTPException(400, MSG_GOOGLE if hint in ("gdrive", "gdocs") else MSG_HTML)
+    if hint == "telegram" and sniff_ext(dest) not in (".jpg", ".png", ".webp"):
+        raise HTTPException(400, MSG_TG_NO_MEDIA)
     cd = parse_content_disposition(r.headers.get("content-disposition"))
     return Fetched(choose_filename(cd, path_name(cur) if cur else None, ctype, dest), size, hint)
 
