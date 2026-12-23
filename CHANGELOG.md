@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.8.0
+- **Agent 1.2.5, cập nhật agent phải có chữ ký ed25519**: hub hoặc đường truyền bị chiếm cũng không đẩy được mã vào máy in.
+  - Seed ký chỉ nằm trong GitHub Actions (environment `release`, chỉ cho tag `v*`); hub và VPS không giữ khóa. Workflow `release-agent.yml` build wheel tái lập được (job không có secret), rồi job ký (cài `cryptography` có ghim hash trước bước cầm seed) tạo `<wheel>.manifest.json` + `<wheel>.sig` và đưa lên GitHub release. `scripts/sign-wheel.py` fail closed: có khóa tin cậy mà thiếu seed hoặc seed không khớp thì thoát mã 1.
+  - Chữ ký là ed25519 trên `pfh-agent-update-v1\n` + manifest `{name, version, sha256}` (tiền tố phân tách miền; manifest gắn phiên bản nên không phát lại bản cũ). Hub phát kèm `signed`, `manifest`, `signature` và phục vụ hai file trên cạnh wheel.
+  - Agent nhúng khóa công khai trong `pfh_agent/update_keys.py` (danh sách, để xoay khóa; từ chối khóa bậc nhỏ) và kiểm bằng ed25519 thuần Python (không thêm phụ thuộc) trước khi cài; thiếu hoặc sai chữ ký, manifest không khớp tên/phiên bản/sha256 thì từ chối và ghi WARNING. Có chốt một chiều: lần chạy đầu với khóa không rỗng ghi dấu `signing_required`, sau đó bản không ký bị từ chối dù bản sau gửi danh sách khóa rỗng. Chẩn đoán có mục "Chữ ký cập nhật agent".
+  - Docker build: khi có khóa tin cậy, `scripts/fetch-signed-wheel.py` tải wheel đã ký từ release, kiểm chữ ký và thay wheel build tại chỗ (lỗi thì build thất bại); khóa rỗng thì giữ hành vi cũ. Khóa công khai production đã nhúng trong agent; danh sách khóa rỗng vẫn chỉ kiểm SHA-256. Workflow chỉ chạy trên tag `v*`, job ký tự build lại wheel (công cụ build ghim hash) và từ chối ký nếu khác artifact; `PFH_ALLOW_UNSIGNED_BUILD=1` chỉ cho build kiểm thử của CI. Các bước thiết lập trong `docs/signed-updates.md`.
+
 ## v2.7.0
 - **Hai link iCloud cho phím tắt iPhone**: ngoài "In file", chủ máy dán thêm link phím tắt "In link" ở Cài đặt → iPhone (`PUT /api/settings/shortcut-link-url`, cùng kiểm tra `https://www.icloud.com/shortcuts/<mã>`, có trong sao lưu/khôi phục). Trang Thêm vào iPhone hiện thêm nút "Cài phím tắt In link" cạnh "Cài phím tắt In file". `/api/me` trả thêm `shortcut_link_url`.
 - **Hướng dẫn tự tạo phím tắt**: thêm nút "Mở app Phím tắt" (`shortcuts://create-shortcut`), chỉ hiện trên iPhone/iPad.

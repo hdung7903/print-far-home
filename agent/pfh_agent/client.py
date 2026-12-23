@@ -412,7 +412,8 @@ class Agent:
             # msg["url"] is deliberately ignored: the URL is derived from our own configured server
             await asyncio.to_thread(selfupdate.apply, self.cfg.server, version,
                                     str(msg.get("wheel_sha256", "")), __version__,
-                                    getattr(self.cfg, "auto_update", True))
+                                    getattr(self.cfg, "auto_update", True),
+                                    str(msg.get("manifest", "") or ""), str(msg.get("signature", "") or ""))
         except asyncio.CancelledError:
             raise
         except Exception as e:

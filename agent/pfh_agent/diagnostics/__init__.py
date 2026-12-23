@@ -42,4 +42,11 @@ def run_diagnostics(deadline_s: float = DIAG_TIMEOUT, system: Optional[str] = No
     if dl.expired():
         checks.append(chk("usb_scan", "warn", "Hết thời gian chẩn đoán (%.0fs): một số kiểm tra bị bỏ qua." % deadline_s,
                           title="Thời gian chẩn đoán"))
+    try:
+        from .. import selfupdate
+        st, detail = selfupdate.signing_status()
+        checks.append(chk("update_signing", st, detail, title="Chữ ký cập nhật agent",
+                          fix="Phát hành bản có khóa công khai (docs/signed-updates.md)" if st == "info" else ""))
+    except Exception:
+        log.exception("update_signing check failed")
     return build_report(os_info, devices, checks)

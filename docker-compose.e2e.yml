@@ -3,7 +3,10 @@
 name: pfh-e2e
 services:
   hub:
-    build: .
+    build:
+      context: .
+      args:
+        PFH_ALLOW_UNSIGNED_BUILD: "1"  # CI test build only: the 1.2.5 release assets may not exist
     image: pfh-e2e-hub
     environment:
       APP_PASSWORD: ${PFH_E2E_ADMIN_PASSWORD:-e2e-admin-password-1234}

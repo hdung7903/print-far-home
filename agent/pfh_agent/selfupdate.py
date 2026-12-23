@@ -1,12 +1,17 @@
 """Self-update: download the wheel the hub offers, verify sha256, pip-install into our own venv.
 
 The download URL is built from the agent's own configured server; the URL in the hub message is ignored.
-The sha256 comes from the same hub, so it only guards against corruption: the real fix is an ed25519-signed
-package (future, see docs/CONTRACT-v6.md). Until then updates only run over https / tailnet / loopback."""
+The sha256 comes from the same hub, so it only guards against corruption. Authenticity comes from an ed25519
+signature over a manifest {name, version, sha256} made at build time (docs/signed-updates.md): when
+update_keys.TRUSTED_KEYS is non-empty an update without a valid signature is refused. With no keys embedded
+(transition) behaviour is sha256 only. Updates only run over https / tailnet / loopback."""
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -20,7 +25,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import bootstrap
+from . import bootstrap, ed25519, update_keys
+
+log = logging.getLogger("pfh_agent.selfupdate")
 
 RESTART_EXIT_CODE = 75  # EX_TEMPFAIL: service managers restart us (systemd Restart=always, launchd KeepAlive)
 BACKOFF = 6 * 3600
@@ -176,7 +183,125 @@ def pip_install(path: str) -> None:
         raise UpdateError("pip lỗi (mã %d): %s" % (p.returncode, " | ".join(tail)[:300]))
 
 
-def apply(server: str, version: str, sha256: str, current: str, auto_update: bool = True) -> None:
+SIGN_DOMAIN = b"pfh-agent-update-v1\n"  # prefixed to the manifest before signing: a key reused elsewhere cannot cross over
+LATCH_NAME = "signing_required"
+
+
+def _latch_path() -> str:
+    return os.path.join(bootstrap.state_dir(), LATCH_NAME)
+
+
+_latch_error = ""  # why the last latch write failed, shown in diagnostics
+
+
+def _read_latch_keys() -> list:
+    """Public keys recorded in the latch (base64 strings). Only a file that is ours and closed to others is believed:
+    a planted latch must not be able to add trusted keys."""
+    path = _latch_path()
+    if not bootstrap._trusted(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            keys = json.load(f).get("keys", [])
+        return [k for k in keys if isinstance(k, str)]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def write_latch() -> None:
+    """Record "signing required" plus the trusted keys. Called from bootstrap.confirm_healthy() (the running version
+    proved itself), not at every start. From then on unsigned updates are refused even if a later version ships an
+    empty key list (or is a rollback target without keys), and the recorded keys stay trusted when the compiled
+    list is empty. No-op while TRUSTED_KEYS is empty. A failed write is kept in _latch_error for diagnostics."""
+    global _latch_error
+    if not update_keys.TRUSTED_KEYS:
+        return
+    path = _latch_path()
+    want = json.dumps({"keys": [k.strip() for k in update_keys.TRUSTED_KEYS]}, sort_keys=True)
+    try:
+        if os.path.lexists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                if f.read().strip() == want:
+                    _latch_error = ""
+                    return
+        bootstrap.ensure_private_dir(os.path.dirname(path))
+        _write_private(path, want + "\n")
+        _latch_error = ""
+    except OSError as e:
+        _latch_error = "%s: %s" % (type(e).__name__, e)
+        log.warning("Không ghi được dấu bắt buộc chữ ký %s: %s", path, e)
+
+
+def signing_latch() -> bool:
+    """True when signatures are required: trusted keys are compiled in, or a latch was written by an earlier keyed
+    version (one-way: a later release cannot switch the requirement off)."""
+    return bool(update_keys.TRUSTED_KEYS) or os.path.lexists(_latch_path())
+
+
+def trusted_keys() -> list:
+    """Trusted public keys as raw bytes: the compiled list, or the latched keys when that is empty. Malformed or
+    small-order entries are ignored (and logged)."""
+    out = []
+    for k in (update_keys.TRUSTED_KEYS or _read_latch_keys()):
+        try:
+            raw = base64.b64decode(k.strip(), validate=True)
+        except (binascii.Error, ValueError, AttributeError):
+            raw = b""
+        if len(raw) == 32 and not ed25519.is_small_order(raw):
+            out.append(raw)
+        else:
+            log.warning("Bỏ qua khóa cập nhật không hợp lệ trong update_keys.py")
+    return out
+
+
+def signing_status() -> Tuple[str, str]:
+    """(status, detail) for diagnostics: ok = signed updates enforced, info = transition (sha256 only)."""
+    if _latch_error:
+        return "fail", "Không ghi được dấu bắt buộc chữ ký (%s): sau khi quay về bản không có khóa, agent có thể không còn bắt buộc chữ ký." % _latch_error[:120]
+    required = signing_latch()
+    if not update_keys.TRUSTED_KEYS:
+        if required and trusted_keys():
+            return "ok", "Bản này không có khóa nhúng, đang dùng %d khóa đã chốt từ bản trước; chỉ nhận cập nhật có chữ ký." % len(trusted_keys())
+        if required:
+            return "fail", "Agent từng bắt buộc chữ ký nhưng không có khóa nào dùng được: mọi cập nhật sẽ bị từ chối."
+        return "info", "Agent chưa có khóa công khai: cập nhật chỉ kiểm SHA-256, chưa kiểm chữ ký (chế độ chuyển tiếp)."
+    if not trusted_keys():
+        return "fail", "update_keys.py có khóa nhưng không khóa nào hợp lệ: mọi cập nhật sẽ bị từ chối."
+    return "ok", "Chỉ nhận cập nhật có chữ ký ed25519 hợp lệ (%d khóa tin cậy)." % len(trusted_keys())
+
+
+def verify_signature(version: str, sha: str, manifest: str, signature: str) -> None:
+    """Raise UpdateError unless the update is acceptable under the embedded keys. `sha` is the sha256 of the
+    wheel we actually downloaded. Transition mode (no keys now, never latched) = nothing to check."""
+    if not signing_latch():
+        return
+    keys = trusted_keys()
+    if not keys:
+        raise UpdateError("Từ chối cập nhật: không có khóa tin cậy hợp lệ trong agent")
+    if not manifest or not signature:
+        log.warning("Từ chối cập nhật %s: gói không có chữ ký", version)
+        raise UpdateError("Từ chối cập nhật: gói không có chữ ký")
+    try:
+        sig = base64.b64decode(signature.strip(), validate=True)
+        msg = SIGN_DOMAIN + manifest.encode("utf-8")
+    except (binascii.Error, ValueError, UnicodeEncodeError):  # UnicodeEncodeError: lone surrogates in the manifest
+        log.warning("Từ chối cập nhật %s: chữ ký/manifest sai định dạng", version)
+        raise UpdateError("Từ chối cập nhật: chữ ký không hợp lệ")
+    if not any(ed25519.verify(k, msg, sig) for k in keys):
+        log.warning("Từ chối cập nhật %s: chữ ký không hợp lệ", version)
+        raise UpdateError("Từ chối cập nhật: chữ ký không hợp lệ")
+    try:
+        m = json.loads(manifest)
+    except ValueError:
+        m = None
+    if (not isinstance(m, dict) or m.get("name") != wheel_name(version) or m.get("version") != version
+            or m.get("sha256") != sha):  # exact: sha is our own lowercase hex digest
+        log.warning("Từ chối cập nhật %s: manifest không khớp gói (tên/phiên bản/sha256)", version)
+        raise UpdateError("Từ chối cập nhật: manifest không khớp gói")
+
+
+def apply(server: str, version: str, sha256: str, current: str, auto_update: bool = True,
+          manifest: str = "", signature: str = "") -> None:
     """Check policy, download + verify + install. Raises UpdateError; old install untouched on failure before pip."""
     check(server, version, current, auto_update)
     want = (sha256 or "").strip().lower()
@@ -190,6 +315,7 @@ def apply(server: str, version: str, sha256: str, current: str, auto_update: boo
         got = download(url, path)
         if got != want:
             raise UpdateError("SHA-256 không khớp — từ chối cài gói")
+        verify_signature(version, got, manifest, signature)
         pip_install(path)
         _remember(path, version, current, got)
     except UpdateError:

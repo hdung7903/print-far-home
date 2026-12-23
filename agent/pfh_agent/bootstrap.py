@@ -214,6 +214,11 @@ def write_marker(from_version: str, to_version: str, prev_wheel: str = "", prev_
 def confirm_healthy() -> None:
     """The new version reached the hub (or ran long enough): the update is accepted."""
     _unlink(marker_path())
+    try:
+        from . import selfupdate
+        selfupdate.write_latch()  # record "signing required" + trusted keys now that this version proved healthy
+    except Exception:
+        pass
 
 
 def rollback_message(bad: str, good: str) -> str:

@@ -1352,7 +1352,7 @@ def agent_job_file(job_id: str, request: Request):
 @router.get("/agent/{filename}")
 def agent_dist(filename: str):
     no_store = {"Cache-Control": "no-store"}  # also on 404: a miss before upload must not be cached
-    if filename not in AGENT_FILES and not agentupdate.is_wheel_name(filename):
+    if filename not in AGENT_FILES and not agentupdate.is_wheel_name(filename) and not agentupdate.is_signature_name(filename):
         raise HTTPException(404, "Không tìm thấy", headers=no_store)
     p = config.AGENT_DIST / filename
     if not p.is_file():

@@ -29,6 +29,7 @@ mkdir -p "$STAGE/pfh-agent"
 # wheel for self-update (installed with --no-deps --no-index: no setuptools needed on the agent machine)
 PY=$(command -v python3 || command -v python)
 "$PY" -m pip wheel --no-deps -q -w "$OUT" "$STAGE/pfh-agent" || echo "!! Không build được wheel: agent sẽ không tự cập nhật được"
+"$PY" "$ROOT/scripts/sign-wheel.py" "$OUT"
 cp "$ROOT/agent/install.sh" "$ROOT/agent/install.ps1" "$OUT/"
 sed -n 's/^__version__ = "\(.*\)"/\1/p' "$ROOT/agent/pfh_agent/__init__.py" > "$OUT/VERSION"
 if command -v sha256sum >/dev/null 2>&1; then h=$(sha256sum "$OUT/pfh_agent.tar.gz" | cut -d' ' -f1)
