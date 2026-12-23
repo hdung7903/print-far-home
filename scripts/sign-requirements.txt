@@ -1,10 +1,8 @@
 # Pinned signer dependencies for .github/workflows/release-agent.yml (pip install --require-hashes --only-binary=:all:).
-# Regenerate: pip download --only-binary=:all: --platform manylinux_2_28_x86_64 --python-version 3.12 -d d cryptography==VERSION; pip hash d/*
+# Regenerate (Python 3.12, linux x86_64 like ubuntu-latest): docker run --rm -v "$PWD/d":/d python:3.12-slim sh -c "pip download --only-binary=:all: -d /d cryptography==X && pip hash /d/*"
 cffi==2.1.1 \
     --hash=sha256:c1453022f490d2459a11819d83ad1d586e9ff65a12ac3e705ffebd46d3685dcf
-cryptography==47.0.0 \
-    --hash=sha256:0024b87d47ae2399165a6bfb20d24888881eeab83ae2566d62467c5ff0030ce7
+cryptography==51.0.1 \
+    --hash=sha256:17805e0fa1d90997b0841d4091e7f96b333af9ad5807f6dfee3ea2e630f5ed54
 pycparser==3.12 \
     --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e
-typing-extensions==4.16.0 \
-    --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
