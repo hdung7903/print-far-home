@@ -156,6 +156,7 @@ def test_toner_low_flapping_alerts_once_per_12h(clean, monkeypatch):
         push(["toner-low"])
     assert len(sent) == 1
     clock[0] += 12 * 3600 + 1               # 12 h later it may alert again
+    db.x("UPDATE alert_dedupe SET sent_at = sent_at - ?", (12 * 3600 + 1,))  # the persisted rows age with the fake clock
     push([])
     push(["toner-low"])
     assert len(sent) == 2
@@ -163,6 +164,7 @@ def test_toner_low_flapping_alerts_once_per_12h(clean, monkeypatch):
     push(["media-empty"])
     assert len(sent) == 3
     clock[0] += 16 * 60
+    db.x("UPDATE alert_dedupe SET sent_at = sent_at - ?", (16 * 60,))
     push([])
     push(["media-empty"])
     assert len(sent) == 4

@@ -111,19 +111,66 @@ def _submit(fn, *args) -> None:
     _pool.submit(fn, *args)
 
 
+def _db_lookup(kind: str, subject: str, wall: float) -> tuple[float, float] | None:
+    """(age seconds, window) of a persisted, still-active dedupe row; expired rows are deleted. None when absent/unavailable."""
+    try:
+        r = db.q1("SELECT sent_at, window FROM alert_dedupe WHERE kind=? AND subject=?", (kind, subject))
+        if r is None:
+            return None
+        age = wall - r["sent_at"]
+        if 0 <= age <= r["window"]:
+            return age, r["window"]
+        db.x("DELETE FROM alert_dedupe WHERE kind=? AND subject=?", (kind, subject))
+    except Exception as e:
+        log.warning("dedupe lookup failed: %s", type(e).__name__)
+    return None
+
+
+def _db_store(kind: str, subject: str, wall: float, window: float) -> None:
+    try:
+        db.x("INSERT INTO alert_dedupe(kind,subject,sent_at,window) VALUES(?,?,?,?) "
+             "ON CONFLICT(kind,subject) DO UPDATE SET sent_at=excluded.sent_at, window=excluded.window",
+             (kind, subject, wall, window))
+        db.x("DELETE FROM alert_dedupe WHERE sent_at + window < ?", (wall,))  # prune: only on the (rare) send path
+    except Exception as e:
+        log.warning("dedupe store failed: %s", type(e).__name__)
+
+
+def _db_forget() -> None:
+    """Drop every expired row in one statement."""
+    try:
+        db.x("DELETE FROM alert_dedupe WHERE sent_at + window < ?", (time.time(),))
+    except Exception as e:
+        log.warning("dedupe cleanup failed: %s", type(e).__name__)
+
+
 def emit(kind: str, subject: str, text: str, link_path: str | None = None, dedupe: float = DEDUPE) -> bool:
-    """Queue a notification unless unconfigured or the same (kind, subject) was sent within `dedupe` s (default 15 minutes)."""
+    """Queue a notification unless unconfigured or the same (kind, subject) was sent within `dedupe` s (default 15 minutes).
+    The memory map is the hot path; the SQLite row (alert_dedupe, wall-clock) is only read on a memory miss and written
+    when an alert is actually sent, so the dedupe also survives a restart/redeploy."""
     try:
         now = time.monotonic()
+        key = (kind, subject)
         with _lock:
-            for k in [k for k, t in _seen.items() if now - t > _window.get(k, DEDUPE)]:
+            expired = [k for k, t in _seen.items() if now - t > _window.get(k, DEDUPE)]
+            for k in expired:
                 del _seen[k]
                 _window.pop(k, None)
-            if (kind, subject) in _seen:
+            if expired:
+                _db_forget()
+            if key in _seen:
                 return False
-            _seen[(kind, subject)] = now
+            wall = time.time()
+            hit = _db_lookup(kind, subject, wall)
+            if hit:  # sent before a restart: warm the memory map with the remaining age
+                _seen[key] = now - hit[0]
+                if hit[1] != DEDUPE:
+                    _window[key] = hit[1]
+                return False
+            _seen[key] = now
             if dedupe != DEDUPE:
-                _window[(kind, subject)] = dedupe
+                _window[key] = dedupe
+            _db_store(kind, subject, wall, dedupe)
         pushed = webpush.admin_alert(kind, text, link_path) > 0  # Web Push to admin devices, independent of Telegram
         if config() is None:
             return pushed
@@ -134,7 +181,16 @@ def emit(kind: str, subject: str, text: str, link_path: str | None = None, dedup
         return False
 
 
-def reset() -> None:
+def _reset_memory() -> None:
+    """Forget the in-memory state only (what a process restart does); the SQLite rows stay."""
     with _lock:
         _seen.clear()
         _window.clear()
+
+
+def reset() -> None:
+    _reset_memory()
+    try:
+        db.x("DELETE FROM alert_dedupe")
+    except Exception:
+        pass
