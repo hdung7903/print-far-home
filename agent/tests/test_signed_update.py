@@ -272,17 +272,74 @@ def test_sign_wheel_roundtrip(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------- one-way latch
-def test_latch_blocks_unsigned_after_keys_were_seen(tmp_path, monkeypatch):
+def test_latch_written_only_on_healthy_and_blocks_unsigned(tmp_path, monkeypatch):
+    from pfh_agent import bootstrap
     _, pub = new_key()
     marker = selfupdate._latch_path()
-    assert not os.path.exists(marker)
     monkeypatch.setattr(update_keys, "TRUSTED_KEYS", [])
     assert selfupdate.signing_latch() is False  # never keyed: transition mode
     assert len(run(tmp_path, monkeypatch, [])) == 1
     monkeypatch.setattr(update_keys, "TRUSTED_KEYS", [pub])
-    assert selfupdate.signing_latch() is True and os.path.exists(marker)
-    # a later release ships an empty key list: still refused
+    assert selfupdate.signing_latch() is True and not os.path.exists(marker)  # not at startup
+    bootstrap.confirm_healthy()
+    assert os.path.exists(marker) and json.load(open(marker)) == {"keys": [pub]}
+    # a later release ships an empty key list: latched keys keep it strict, unsigned still refused
     with pytest.raises(selfupdate.UpdateError):
         run(tmp_path, monkeypatch, [])
-    assert selfupdate.signing_status()[0] == "fail"
-    assert selfupdate.signing_latch() is True
+    assert selfupdate.signing_status()[0] == "ok"
+
+
+def test_rollback_to_keyless_version_still_accepts_latched_key(tmp_path, monkeypatch):
+    from pfh_agent import bootstrap
+    k, pub = new_key()
+    monkeypatch.setattr(update_keys, "TRUSTED_KEYS", [pub])
+    bootstrap.confirm_healthy()  # keyed version ran healthy
+    monkeypatch.setattr(update_keys, "TRUSTED_KEYS", [])  # rolled back to / updated to a keyless version
+    man, sig = sign(k)
+    monkeypatch.setattr(selfupdate, "download", lambda u, d: open(d, "wb").write(DATA) and hashlib.sha256(DATA).hexdigest())
+    monkeypatch.setattr(selfupdate, "pip_install", lambda p: None)
+    monkeypatch.setattr(selfupdate, "_remember", lambda *a, **kw: None)
+    selfupdate.apply("https://hub.example.com", VER, SHA, "1.0.0", True, man, sig)  # signed by latched key: accepted
+    with pytest.raises(selfupdate.UpdateError, match="không có chữ ký"):
+        selfupdate.apply("https://hub.example.com", VER, SHA, "1.0.0", True)
+    _, other = new_key()
+    other_k, _ = new_key()
+    man2, sig2 = sign(other_k)
+    with pytest.raises(selfupdate.UpdateError, match="chữ ký"):
+        selfupdate.apply("https://hub.example.com", VER, SHA, "1.0.0", True, man2, sig2)
+
+
+def test_planted_latch_cannot_add_keys(tmp_path, monkeypatch):
+    if not hasattr(os, "geteuid"):
+        pytest.skip("POSIX permission model")
+    _, pub = new_key()
+    path = selfupdate._latch_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump({"keys": [pub]}, f)
+    os.chmod(path, 0o666)  # group/world-writable: not trusted
+    monkeypatch.setattr(update_keys, "TRUSTED_KEYS", [])
+    assert selfupdate.signing_latch() is True  # still strict
+    assert selfupdate.trusted_keys() == []
+
+
+def test_failed_latch_write_shown_in_diagnostics(tmp_path, monkeypatch):
+    _, pub = new_key()
+    monkeypatch.setattr(update_keys, "TRUSTED_KEYS", [pub])
+
+    def boom(*a, **kw):
+        raise OSError("disk full")
+    monkeypatch.setattr(selfupdate, "_write_private", boom)
+    monkeypatch.setattr(selfupdate, "_latch_error", "")
+    selfupdate.write_latch()
+    st, detail = selfupdate.signing_status()
+    assert st == "fail" and "disk full" in detail
+    monkeypatch.setattr(selfupdate, "_latch_error", "")
+
+
+def test_shipped_trusted_keys_are_well_formed():
+    import importlib
+    shipped = importlib.reload(update_keys).TRUSTED_KEYS  # the real list, not the test default
+    for k in shipped:
+        raw = base64.b64decode(k, validate=True)
+        assert len(raw) == 32 and not ed25519.is_small_order(raw)

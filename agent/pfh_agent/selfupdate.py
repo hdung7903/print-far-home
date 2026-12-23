@@ -191,26 +191,58 @@ def _latch_path() -> str:
     return os.path.join(bootstrap.state_dir(), LATCH_NAME)
 
 
-def signing_latch() -> bool:
-    """One-way latch. The first run with non-empty TRUSTED_KEYS records a `signing_required` marker in the state
-    dir; from then on unsigned updates are refused even if a later version ships an empty key list (a downgrade of
-    the policy by a hostile or mistaken release). True = signatures are required."""
+_latch_error = ""  # why the last latch write failed, shown in diagnostics
+
+
+def _read_latch_keys() -> list:
+    """Public keys recorded in the latch (base64 strings). Only a file that is ours and closed to others is believed:
+    a planted latch must not be able to add trusted keys."""
     path = _latch_path()
-    if update_keys.TRUSTED_KEYS:
-        if not os.path.lexists(path):
-            try:
-                bootstrap.ensure_private_dir(os.path.dirname(path))
-                _write_private(path, "1\n")
-            except OSError:
-                log.warning("Không ghi được dấu %s", path)
-        return True
-    return os.path.lexists(path)
+    if not bootstrap._trusted(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            keys = json.load(f).get("keys", [])
+        return [k for k in keys if isinstance(k, str)]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def write_latch() -> None:
+    """Record "signing required" plus the trusted keys. Called from bootstrap.confirm_healthy() (the running version
+    proved itself), not at every start. From then on unsigned updates are refused even if a later version ships an
+    empty key list (or is a rollback target without keys), and the recorded keys stay trusted when the compiled
+    list is empty. No-op while TRUSTED_KEYS is empty. A failed write is kept in _latch_error for diagnostics."""
+    global _latch_error
+    if not update_keys.TRUSTED_KEYS:
+        return
+    path = _latch_path()
+    want = json.dumps({"keys": [k.strip() for k in update_keys.TRUSTED_KEYS]}, sort_keys=True)
+    try:
+        if os.path.lexists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                if f.read().strip() == want:
+                    _latch_error = ""
+                    return
+        bootstrap.ensure_private_dir(os.path.dirname(path))
+        _write_private(path, want + "\n")
+        _latch_error = ""
+    except OSError as e:
+        _latch_error = "%s: %s" % (type(e).__name__, e)
+        log.warning("Không ghi được dấu bắt buộc chữ ký %s: %s", path, e)
+
+
+def signing_latch() -> bool:
+    """True when signatures are required: trusted keys are compiled in, or a latch was written by an earlier keyed
+    version (one-way: a later release cannot switch the requirement off)."""
+    return bool(update_keys.TRUSTED_KEYS) or os.path.lexists(_latch_path())
 
 
 def trusted_keys() -> list:
-    """Embedded public keys as raw bytes; malformed or small-order entries are ignored (and logged)."""
+    """Trusted public keys as raw bytes: the compiled list, or the latched keys when that is empty. Malformed or
+    small-order entries are ignored (and logged)."""
     out = []
-    for k in update_keys.TRUSTED_KEYS:
+    for k in (update_keys.TRUSTED_KEYS or _read_latch_keys()):
         try:
             raw = base64.b64decode(k.strip(), validate=True)
         except (binascii.Error, ValueError, AttributeError):
@@ -224,10 +256,14 @@ def trusted_keys() -> list:
 
 def signing_status() -> Tuple[str, str]:
     """(status, detail) for diagnostics: ok = signed updates enforced, info = transition (sha256 only)."""
+    if _latch_error:
+        return "fail", "Không ghi được dấu bắt buộc chữ ký (%s): sau khi quay về bản không có khóa, agent có thể không còn bắt buộc chữ ký." % _latch_error[:120]
     required = signing_latch()
     if not update_keys.TRUSTED_KEYS:
+        if required and trusted_keys():
+            return "ok", "Bản này không có khóa nhúng, đang dùng %d khóa đã chốt từ bản trước; chỉ nhận cập nhật có chữ ký." % len(trusted_keys())
         if required:
-            return "fail", "Agent từng bắt buộc chữ ký nhưng bản này không có khóa: mọi cập nhật sẽ bị từ chối."
+            return "fail", "Agent từng bắt buộc chữ ký nhưng không có khóa nào dùng được: mọi cập nhật sẽ bị từ chối."
         return "info", "Agent chưa có khóa công khai: cập nhật chỉ kiểm SHA-256, chưa kiểm chữ ký (chế độ chuyển tiếp)."
     if not trusted_keys():
         return "fail", "update_keys.py có khóa nhưng không khóa nào hợp lệ: mọi cập nhật sẽ bị từ chối."

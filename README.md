@@ -187,6 +187,7 @@ Lưu ý:
 - File in bị xoá ngay khi job kết thúc. Job không có phản hồi bị đánh lỗi sau 2 giờ (đang chờ máy bật lại thì sau 24 giờ). Dữ liệu cũ bị dọn sau 7 ngày. Riêng file của job **lỗi** chỉ giữ 24 giờ (để quản trị in lại), sau đó bị xoá.
 - Cách ly mạng cho LibreOffice: file Office có thể trỏ tới ảnh/liên kết ngoài. Hub đã bỏ các liên kết ngoài khi nhập (OOXML, ODF, RTF) và đặt proxy chết cùng chế độ không cập nhật liên kết, nhưng **cách ly thật sự cần network namespace**: chạy container với seccomp profile cho phép user namespace (để `unshare -rn` hoặc `bwrap --unshare-net` chạy được; log ghi cảnh báo khi không có). Docker mặc định thường chặn nên LibreOffice vẫn có mạng.
 - Giới hạn bộ nhớ khi chuyển đổi: LibreOffice chạy qua `prlimit` (hoặc wrapper Python) với `RLIMIT_AS` (`SOFFICE_MAX_MEM_MB`, mặc định 2048) và `RLIMIT_FSIZE`, đặt trong tiến trình con; vượt giới hạn thì báo "File quá lớn để chuyển đổi". **Cài trực tiếp trên macOS/Windows không áp giới hạn bộ nhớ** (macOS bỏ qua `RLIMIT_AS`, Windows không có rlimit), chỉ có giới hạn thời gian; muốn chặn bộ nhớ hãy dùng Docker hoặc Linux.
+- Chuyển ảnh sang PDF (PNG/JPEG/HEIC...) chạy trong tiến trình riêng `python -m app.imagework` (cùng cách ly mạng và `prlimit` như trên): `IMAGE_MAX_MEM_MB` (`RLIMIT_AS`, mặc định 3072), `IMAGE_MAX_FSIZE_MB` (`RLIMIT_FSIZE`, mặc định 256) và `IMAGE_TIMEOUT` (giây, mặc định 60; quá hạn thì cả nhóm tiến trình bị giết và báo "Chuyển ảnh sang PDF quá lâu"). Cũng như trên, **macOS/Windows không có giới hạn bộ nhớ**, chỉ có giới hạn thời gian.
 
 ## Hướng dẫn sử dụng
 

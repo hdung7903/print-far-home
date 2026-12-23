@@ -14,12 +14,21 @@
 // Vite dev proxy targets :8000 by default; for the print channel run `PFH_HUB=http://127.0.0.1:8001 npm run dev`.
 import http from "node:http";
 import zlib from "node:zlib";
+import { randomBytes } from "node:crypto";
 
 const PORT = +(process.env.MOCK_ADMIN_PORT ?? process.env.PORT ?? 8000);
 const PRINT_PORT = +(process.env.MOCK_PORT ?? process.env.PRINT_PORT ?? 8001);
 let sharePw = process.env.SHARE_PASSWORD === "-" ? "" : (process.env.SHARE_PASSWORD ?? "share1234");
 let setupDone = process.env.SETUP_DONE === "1";
 let shortcutUrl = null;
+let shortcutLinkUrl = null;
+// Passkeys (print channel): off by default (the e2e hostname 127.0.0.1 is not a valid RP ID anyway). MOCK_PASSKEYS=1 turns them on for
+// RP ID `localhost`. No signature verification: the mock only round-trips the credential id (enough for the browser's virtual authenticator).
+const PASSKEYS = process.env.MOCK_PASSKEYS === "1";
+const RP_ID = process.env.MOCK_RP_ID ?? "localhost";
+const passkeyStore = []; // {id,label,created_at,last_used_at,identity}
+const challenges = new Set();
+const newChallenge = () => { const c = randomBytes(32).toString("base64url"); challenges.add(c); return c; };
 const tokens = []; // {id,label,token,role,created_at,last_used_at}
 const handoffs = new Map(); // handoff -> {role, upload_id, exp}
 let userGen = 1; // bump to revoke every user session
@@ -209,7 +218,7 @@ const handler = (channel) => async (req, res) => {
   }
   if (p === "/api/whoami") {
     const role = roleOf(req, channel);
-    return send(res, 200, { channel, authenticated: !!role, role, share_enabled: !!sharePw, ...(channel === "print" ? { passkeys: false } : {}) });
+    return send(res, 200, { channel, authenticated: !!role, role, share_enabled: !!sharePw, ...(channel === "print" ? { passkeys: PASSKEYS, passkey_rp_id: PASSKEYS ? RP_ID : null } : {}) });
   }
   if (p === "/api/login" && req.method === "POST") {
     const d = JSON.parse((await body(req)).toString() || "{}");
@@ -222,6 +231,16 @@ const handler = (channel) => async (req, res) => {
   }
   if (p === "/api/logout") {
     res.setHeader("set-cookie", `${channel === "admin" ? "pfh_admin" : "pfh_session"}=; Max-Age=0; Path=/`);
+    return send(res, 200, { ok: true });
+  }
+  if (channel === "print" && PASSKEYS && p === "/api/passkeys/login/options" && req.method === "POST")
+    return send(res, 200, { challenge: newChallenge(), rpId: RP_ID, timeout: 60000, userVerification: "required", allowCredentials: [] });
+  if (channel === "print" && PASSKEYS && p === "/api/passkeys/login/verify" && req.method === "POST") {
+    const d = JSON.parse((await body(req)).toString() || "{}");
+    const k = passkeyStore.find((x) => x.id === d.credential?.id && x.id === d.credential?.rawId);
+    if (!k) return send(res, 401, { detail: "Passkey không hợp lệ", stale: true });
+    k.last_used_at = now();
+    res.setHeader("set-cookie", `pfh_session=u${userGen}; HttpOnly; SameSite=Strict; Path=/`);
     return send(res, 200, { ok: true });
   }
   if (!p.startsWith("/api/")) return send(res, 404, { detail: "Không tìm thấy" });
@@ -243,10 +262,39 @@ const handler = (channel) => async (req, res) => {
   }
   if (p === "/api/settings/share-password" && req.method === "DELETE") { sharePw = ""; userGen++; userSessions = 0; return send(res, 200, { ok: true }); }
   if (p === "/api/settings/revoke-users" && req.method === "POST") { const n = userSessions; userGen++; userSessions = 0; return send(res, 200, { ok: true, revoked: n }); }
-  if (p === "/api/me") return send(res, 200, { ok: true, role, max_upload_mb: 50, office_supported: true, extensions: [".pdf", ".png", ".jpg", ".jpeg", ".txt", ".docx", ".xlsx", ".pptx"], shortcut_url: shortcutUrl, public_url: "https://print.example.com",
+  if (p === "/api/me") return send(res, 200, { ok: true, role, max_upload_mb: 50, office_supported: true, extensions: [".pdf", ".png", ".jpg", ".jpeg", ".txt", ".docx", ".xlsx", ".pptx"], shortcut_url: shortcutUrl, shortcut_link_url: shortcutLinkUrl, public_url: "https://print.example.com",
     telegram_bot: !!telegram.token, ...(role === "user" ? (() => { const pr = personOf(req); const pol = { force_monochrome: policy.force_monochrome, default_duplex: policy.default_duplex, max_copies: policy.max_copies, max_pages_per_job: policy.max_pages_per_job, approval_over_pages: policy.approval_over_pages, allowed_hours: policy.allowed_hours, guest_daily_page_limit: policy.guest_daily_page_limit };
       return { telegram_linked: !!pr && tgLinked.has(pr.id), person: pr ? { id: pr.id, name: pr.name } : null, limits: { daily_page_limit: pr ? pr.daily_page_limit : policy.guest_daily_page_limit, pages_today: pagesNow(pr ? pr.id : "guest") }, policy: pol }; })()
       : { person: null, limits: { daily_page_limit: null, pages_today: 0 }, policy: {} }) });
+  if (channel === "print" && PASSKEYS && p.startsWith("/api/passkeys")) {
+    if (p === "/api/passkeys/register/options" && req.method === "POST")
+      return send(res, 200, { challenge: newChallenge(), rp: { id: RP_ID, name: "Print Far Home" }, user: { id: Buffer.from("guest").toString("base64url"), name: "Khách", displayName: "Khách" },
+        pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }], timeout: 60000, attestation: "none",
+        authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" }, excludeCredentials: passkeyStore.map((k) => ({ id: k.id, type: "public-key" })) });
+    if (p === "/api/passkeys/register/verify" && req.method === "POST") {
+      const d = JSON.parse((await body(req)).toString() || "{}");
+      const id = d.credential?.rawId;
+      if (!id || id !== d.credential?.id) return send(res, 400, { detail: "Passkey không hợp lệ" });
+      const k = { id, label: "Passkey", created_at: now(), last_used_at: null, identity: "Khách" };
+      passkeyStore.push(k);
+      return send(res, 200, { ok: true, passkey: k });
+    }
+    if (p === "/api/passkeys" && req.method === "GET") return send(res, 200, passkeyStore);
+    const pm = p.match(/^\/api\/passkeys\/([^/]+)$/);
+    if (pm) {
+      const i = passkeyStore.findIndex((k) => k.id === decodeURIComponent(pm[1]));
+      if (i < 0) return send(res, 404, { detail: "Không tìm thấy" });
+      if (req.method === "DELETE") { passkeyStore.splice(i, 1); return send(res, 200, { ok: true }); }
+      if (req.method === "PATCH") { passkeyStore[i].label = String(JSON.parse((await body(req)).toString() || "{}").label ?? ""); return send(res, 200, { ok: true }); }
+    }
+  }
+  if (p === "/api/settings/shortcut-link-url" && req.method === "PUT") {
+    const d = JSON.parse((await body(req)).toString() || "{}");
+    const u = String(d.url ?? "").trim();
+    if (u && !/^https:\/\/www\.icloud\.com\/shortcuts\/[A-Za-z0-9]{8,64}$/.test(u)) return send(res, 400, { detail: "Link phím tắt phải có dạng https://www.icloud.com/shortcuts/<mã>" });
+    shortcutLinkUrl = u || null;
+    return send(res, 200, { ok: true, shortcut_link_url: shortcutLinkUrl });
+  }
   if (p === "/api/settings/shortcut-url" && req.method === "PUT") {
     const d = JSON.parse((await body(req)).toString() || "{}");
     const u = String(d.url ?? "").trim();

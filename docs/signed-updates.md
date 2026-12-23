@@ -14,21 +14,22 @@ Mục tiêu: agent chỉ cài bản cập nhật do chủ dự án ký, nên hub
 - Thông báo cập nhật từ hub: `{..., signed, manifest, signature}`; hub cũng phục vụ `/agent/<wheel>.sig` và `/agent/<wheel>.manifest.json` (`no-store`).
 - Agent, sau khi tải wheel và khớp sha256: kiểm chữ ký bằng một trong `TRUSTED_KEYS` (từ chối khóa bậc nhỏ), rồi so manifest với gói đã tải (tên, phiên bản, sha256 chính xác). Sai thì từ chối, ghi WARNING và báo lỗi về hub.
 - **Chuyển tiếp**: khi `TRUSTED_KEYS` rỗng (mặc định) và agent chưa từng bật chữ ký thì chỉ kiểm sha256 như trước.
-- **Chốt một chiều (latch)**: lần chạy đầu tiên của một bản có `TRUSTED_KEYS` không rỗng ghi dấu `signing_required` vào thư mục state của agent. Từ đó agent từ chối bản không ký, kể cả khi bản sau gửi danh sách khóa rỗng.
+- **Chốt một chiều (latch)**: khi một bản có `TRUSTED_KEYS` không rỗng chạy ổn (`bootstrap.confirm_healthy()`, không phải mỗi lần khởi động) nó ghi `signing_required` (JSON `{"keys": [...]}`) vào thư mục state của agent. Từ đó agent từ chối bản không ký, kể cả khi bản sau (hoặc bản quay về sau rollback) có danh sách khóa rỗng; khi danh sách nhúng rỗng, agent dùng các khóa đã chốt để kiểm chữ ký nên bản ký bằng khóa đó vẫn cài được. Chỉ tin file thuộc về chính người dùng và không ghi được bởi người khác. Ghi dấu lỗi thì mục chẩn đoán `update_signing` báo `fail`.
 - Chẩn đoán có mục `update_signing`: `info` (chuyển tiếp), `ok` (đang bắt buộc chữ ký), `fail` (khóa không dùng được hoặc đã chốt mà không có khóa).
 
 ## Quy trình phát hành
-`.github/workflows/release-agent.yml` (chỉ chạy khi đẩy tag `v*` hoặc `workflow_dispatch` có input `tag`; không bao giờ dùng `pull_request`):
-1. Job `build` (không có secret): checkout đúng tag, build wheel tái lập được (`SOURCE_DATE_EPOCH` = thời điểm commit được tag), upload artifact.
-2. Job `sign` (`environment: release`, `permissions: contents: write`): tải artifact, cài `cryptography` có ghim hash (`scripts/sign-requirements.txt`, `pip --require-hashes --only-binary=:all:`) ở một bước **trước** bước cầm seed; sau đó mới chạy `scripts/sign-wheel.py` (seed chỉ là env của đúng bước này). Rồi tạo release (nếu chưa có) và `gh release upload --clobber` cho wheel, `.manifest.json`, `.sig`.
-3. `sign-wheel.py` ký bằng `cryptography`, tự kiểm lại bằng cả `cryptography` lẫn bộ kiểm thuần Python của agent, và **fail closed**: có `TRUSTED_KEYS` mà thiếu seed, hoặc khóa công khai của seed không nằm trong `TRUSTED_KEYS`, thì thoát mã 1 (job hỏng, không phát hành bản không agent nào nhận).
-4. Mọi action đều ghim theo SHA. Đổi `cryptography`: tạo lại `scripts/sign-requirements.txt` bằng `pip download --only-binary=:all: --platform manylinux_2_28_x86_64 --python-version 3.12 -d d cryptography==X` rồi `pip hash d/*`.
+`.github/workflows/release-agent.yml` (chỉ chạy khi đẩy tag `v*` hoặc `workflow_dispatch` không có input, chạy trên tag qua ô chọn ref; không bao giờ dùng `pull_request` hay input tự do). Bước đầu của cả hai job thất bại nếu `github.ref` không bắt đầu bằng `refs/tags/v`; cả hai job chỉ checkout `github.ref`:
+1. Job `build` (không có secret): checkout đúng tag, cài `setuptools` + `wheel` từ `scripts/build-requirements.txt` (`--require-hashes`), build wheel tái lập được (`pip wheel --no-build-isolation --no-deps`, `SOURCE_DATE_EPOCH` = thời điểm commit được tag), upload artifact.
+2. Job `sign` (`environment: release`, `if: startsWith(github.ref, 'refs/tags/v')`, chỉ đọc repo): tải artifact, cài công cụ build và `cryptography` có ghim hash (`scripts/build-requirements.txt`, `scripts/sign-requirements.txt`, `pip --require-hashes --only-binary=:all:`), **tự build lại wheel** theo cách trên và từ chối ký nếu sha256 khác artifact của job build; tất cả ở các bước **trước** bước cầm seed. Sau đó mới chạy `scripts/sign-wheel.py` (seed chỉ là env của đúng bước này). Job này upload `.sig` và `.manifest.json` thành artifact.
+3. Job `upload` (không có secret, không checkout, **duy nhất có `contents: write`**): tải artifact, tạo release nếu chưa có và upload wheel, manifest, `.sig`. Không ghi đè mù: asset đã tồn tại với sha256 khác thì job thất bại (giống hệt thì bỏ qua).
+4. `sign-wheel.py` ký bằng `cryptography`, tự kiểm lại bằng cả `cryptography` lẫn bộ kiểm thuần Python của agent, và **fail closed**: có `TRUSTED_KEYS` mà thiếu seed, hoặc khóa công khai của seed không nằm trong `TRUSTED_KEYS`, thì thoát mã 1 (job hỏng, không phát hành bản không agent nào nhận).
+5. Mọi action đều ghim theo SHA. Đổi `cryptography`: tạo lại `scripts/sign-requirements.txt` bằng `pip download --only-binary=:all: --platform manylinux_2_28_x86_64 --python-version 3.12 -d d cryptography==X` rồi `pip hash d/*`.
 
 ## Thiết lập (chủ dự án làm một lần)
 1. Tạo cặp khóa trên máy của bạn: `pip install cryptography && python scripts/gen-update-key.py`. Seed lưu vào trình quản lý mật khẩu; không commit, không đưa lên VPS/Coolify.
 2. GitHub > Settings > Environments > tạo `release`: **Deployment branches and tags** chọn "Selected branches and tags", chỉ thêm tag rule `v*`. Thêm required reviewers nếu muốn duyệt tay. Đặt seed làm **environment secret** `PFH_UPDATE_SIGNING_KEY` (không phải repository secret): `gh secret set PFH_UPDATE_SIGNING_KEY --env release` (dán seed qua stdin).
 3. Tag ruleset: Settings > Rules > Rulesets > New tag ruleset, target `v*`, chỉ cho phép chủ dự án (bypass list) tạo tag; bật Restrict updates và Restrict deletions. Ai tạo được tag `v*` là chạy được job ký, nên ruleset này là hàng rào chính.
-4. Dán khóa công khai vào `agent/pfh_agent/update_keys.py` (`TRUSTED_KEYS = ["<base64>"]`), tăng version agent, merge, rồi đẩy tag `v<hub version>`.
+4. Khóa công khai production đã nằm trong `agent/pfh_agent/update_keys.py` (`TRUSTED_KEYS`). Tăng version agent, merge, rồi đẩy tag `v<hub version>`; trước khi tag tồn tại và job ký chạy xong, Docker build của hub sẽ thất bại (xem dưới).
 5. Kiểm: release có 3 file; `curl <hub>/agent/pfh_agent-<ver>-py3-none-any.whl.sig` trả 200; tab Chẩn đoán hiện "Chữ ký cập nhật agent: ok".
 
 ## Docker build của hub
@@ -36,8 +37,12 @@ Mục tiêu: agent chỉ cài bản cập nhật do chủ dự án ký, nên hub
 - `TRUSTED_KEYS` có khóa: `scripts/fetch-signed-wheel.py` (chỉ thư viện chuẩn) tải wheel, manifest và `.sig` của đúng phiên bản agent trong source từ asset release công khai `https://github.com/hdung7903/print-far-home/releases/download/<tag>/`, kiểm chữ ký bằng `TRUSTED_KEYS` và đối chiếu manifest, rồi **thay** wheel build tại chỗ. Lỗi bất kỳ bước nào thì build thất bại (fail closed).
 - Tìm tag: đặt build arg `PFH_RELEASE_TAG` (ví dụ `v2.6.2`) cho tất cả nơi build; để trống thì script tìm trong GitHub releases API release có asset đúng tên wheel (giới hạn 60 yêu cầu/giờ không xác thực). Tag là build arg thường (không bí mật). Hãy build đúng commit được tag để wheel khớp mã nguồn.
 - Build arg `PFH_RELEASE_BASE_URL` chỉ để kiểm thử.
+- Build arg `PFH_ALLOW_UNSIGNED_BUILD=1`: bỏ qua việc tải và giữ wheel build tại chỗ (không ký). **Chỉ dành cho build kiểm thử của CI** (`docker-compose.e2e.yml`, vì asset release của phiên bản chưa phát hành chưa tồn tại). Không bao giờ đặt trong Coolify hay build production.
 - Docker cache lớp build: kết quả tải về (đã kiểm chữ ký) được cache cùng lớp; muốn tải lại sau khi thay asset release thì build không dùng cache.
 - Hub không bao giờ cần seed.
+- URL tải phải là https (chỉ `http://127.0.0.1` / `localhost` được phép để kiểm thử), kể cả khi chuyển hướng.
+- **Không tăng `__version__` của agent trên `main` nếu chưa có release đã ký tương ứng**: Docker build (Coolify) sẽ thất bại vì chưa có asset. Quy trình: tăng version, merge, đẩy tag, đợi workflow xong, rồi mới deploy.
+- Nên đặt `PFH_RELEASE_TAG` trong Coolify (build arg thường) thay vì để script tìm qua GitHub API: tránh giới hạn 60 yêu cầu/giờ và việc chọn nhầm release.
 
 ## Xoay khóa
 Tạo khóa mới, phát hành một bản ký bằng khóa cũ có `TRUSTED_KEYS = [cũ, mới]`, rồi đổi environment secret sang khóa mới; các bản sau có thể bỏ khóa cũ.

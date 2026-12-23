@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest", "cryptography"]
+test = ["pytest", "cryptography", "pyyaml"]
 
 [project.scripts]
 pfh-agent = "pfh_agent.bootstrap:main"

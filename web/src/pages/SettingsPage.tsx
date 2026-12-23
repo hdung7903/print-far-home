@@ -13,36 +13,43 @@ import { Field, Seg, Spinner, Switch } from "../components/ui";
 import { go, useHashParams } from "../route";
 import type { Policy, Duplex } from "../types";
 
-function ShortcutSection() {
+function ShortcutField({ id, label, current, save }: { id: string; label: string; current: string; save: (url: string) => Promise<unknown> }) {
   const qc = useQueryClient();
-  const me = useQuery({ queryKey: ["me"], queryFn: api.me });
   const [val, setVal] = useState<string | null>(null);
-  const cur = me.data?.shortcut_url ?? "";
-  const v = val ?? cur;
+  const v = val ?? current;
   const bad = v.trim() !== "" && !SHORTCUT_RE.test(v.trim());
-  const save = useMutation({
-    mutationFn: () => api.setShortcutUrl(v.trim()),
+  const mut = useMutation({
+    mutationFn: () => save(v.trim()),
     onSuccess: () => { toast.success(v.trim() ? "Đã lưu link phím tắt" : "Đã xóa link phím tắt"); setVal(null); qc.invalidateQueries({ queryKey: ["me"] }); qc.invalidateQueries({ queryKey: ["setup"] }); },
     onError: (e: Error) => toast.error(e.message),
   });
   return (
+    <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); if (!bad) mut.mutate(); }}>
+      <label htmlFor={id} className="label">{label}</label>
+      <div className="flex flex-wrap gap-2">
+        <input id={id} className={cn("input min-w-[220px] flex-1", bad && "!border-err")} placeholder="https://www.icloud.com/shortcuts/..." value={v}
+          inputMode="url" autoCapitalize="off" spellCheck={false} onChange={(e) => setVal(e.target.value)} aria-invalid={bad} aria-describedby={bad ? `${id}-err` : undefined} />
+        <button className="btn-primary" disabled={bad || mut.isPending || v.trim() === current}>
+          {mut.isPending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />} Lưu
+        </button>
+      </div>
+      {bad && <p id={`${id}-err`} role="alert" className="text-xs text-err">Link phải có dạng https://www.icloud.com/shortcuts/&lt;mã&gt;</p>}
+    </form>
+  );
+}
+
+function ShortcutSection() {
+  const me = useQuery({ queryKey: ["me"], queryFn: api.me });
+  return (
     <section className="card space-y-3 p-5" aria-labelledby="h-shortcut">
       <h2 id="h-shortcut" className="text-lg">Phím tắt iPhone</h2>
       <p className="text-sm text-muted">
-        Dán link iCloud của phím tắt "In file" để người dùng iPhone cài ở trang Thêm vào iPhone.
+        Dán link iCloud của hai phím tắt "In file" và "In link" để người dùng iPhone cài ở trang Thêm vào iPhone.
         Cách tạo phím tắt nằm trong <code>docs/ios-shortcut.md</code>.
       </p>
-      <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); if (!bad) save.mutate(); }}>
-        <label htmlFor="sc-url" className="label">Link iCloud (để trống để xóa)</label>
-        <div className="flex flex-wrap gap-2">
-          <input id="sc-url" className={cn("input min-w-[220px] flex-1", bad && "!border-err")} placeholder="https://www.icloud.com/shortcuts/..." value={v}
-            inputMode="url" autoCapitalize="off" spellCheck={false} onChange={(e) => setVal(e.target.value)} aria-invalid={bad} aria-describedby={bad ? "sc-err" : undefined} />
-          <button className="btn-primary" disabled={bad || save.isPending || v.trim() === cur}>
-            {save.isPending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />} Lưu
-          </button>
-        </div>
-        {bad && <p id="sc-err" role="alert" className="text-xs text-err">Link phải có dạng https://www.icloud.com/shortcuts/&lt;mã&gt;</p>}
-      </form>
+      <ShortcutField key={`f${me.data?.shortcut_url ?? ""}`} id="sc-url" label="Link iCloud phím tắt In file (để trống để xóa)" current={me.data?.shortcut_url ?? ""} save={api.setShortcutUrl} />
+      <ShortcutField key={`l${me.data?.shortcut_link_url ?? ""}`} id="sc-link-url" label="Link iCloud phím tắt In link (để trống để xóa)" current={me.data?.shortcut_link_url ?? ""} save={api.setShortcutLinkUrl} />
+      <p role="note" className="rounded bg-warn-soft px-3 py-2 text-sm text-warn">Chỉ dán link phím tắt có hỏi mã cá nhân khi cài. Không chia sẻ phím tắt tự tạo theo hướng dẫn (nó chứa mã của bạn).</p>
     </section>
   );
 }

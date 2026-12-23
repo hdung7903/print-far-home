@@ -95,6 +95,7 @@ test('iPhone page: self-build shortcut guide when no iCloud link is set', async 
   await login(page);
   await page.goto('/#/iphone');
   await expect(page.getByText('Chưa có link phím tắt dựng sẵn')).toBeVisible();
+  await expect(page.getByRole('link', { name: /Mở app Phím tắt/ })).toHaveAttribute('href', 'shortcuts://create-shortcut');
   await expect(page.getByText('https://print.example.com/api/share')).toBeVisible();
   await expect(page.getByText(/^Bearer /)).toHaveCount(0);
   await page.getByRole('button', { name: 'Tạo mã cá nhân' }).click();

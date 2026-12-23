@@ -10,6 +10,8 @@ Env (all optional):
   PFH_RELEASE_API_URL   default https://api.github.com/repos/hdung7903/print-far-home/releases?per_page=100
 
 TRUSTED_KEYS empty: does nothing (the locally built unsigned wheel stays, as before signing existed).
+PFH_ALLOW_UNSIGNED_BUILD=1 (CI test builds ONLY, never Coolify/production): with keys set, skip the fetch and keep the
+locally built unsigned wheel (the release assets may not exist yet).
 TRUSTED_KEYS set: fails closed (exit 1) unless the assets download, the signature verifies against a trusted
 key (agent's pure-Python verifier), and manifest name/version/sha256 match the version in SRC_DIR and the bytes."""
 import base64
@@ -19,6 +21,8 @@ import json
 import os
 import re
 import sys
+import urllib.error
+import urllib.parse
 import urllib.request
 
 REPO = "hdung7903/print-far-home"
@@ -35,10 +39,30 @@ def load(src: str, filename: str):
     return mod
 
 
+def check_url(url: str) -> None:
+    """https only; plain http solely for loopback (tests)."""
+    u = urllib.parse.urlsplit(url)
+    if u.scheme == "https" and u.hostname:
+        return
+    if u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost"):
+        return
+    raise SystemExit("refusing non-https URL: " + url)
+
+
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        check_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def get(url: str, limit: int = MAX) -> bytes:
+    check_url(url)
     req = urllib.request.Request(url, headers={"User-Agent": "pfh-build"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        data = r.read(limit + 1)
+    try:
+        with urllib.request.build_opener(_Redirects).open(req, timeout=60) as r:
+            data = r.read(limit + 1)
+    except (urllib.error.URLError, OSError) as e:  # HTTPError is a URLError
+        raise SystemExit("download failed: %s: %s" % (url, e))
     if len(data) > limit:
         raise SystemExit("too large: " + url)
     return data
@@ -60,6 +84,9 @@ def main(src: str, dist: str) -> int:
     keys_mod = load(src, "update_keys.py")
     if not keys_mod.TRUSTED_KEYS:
         print("fetch-signed-wheel: no trusted keys: keeping the locally built (unsigned) wheel")
+        return 0
+    if os.environ.get("PFH_ALLOW_UNSIGNED_BUILD") == "1":
+        print("fetch-signed-wheel: WARNING: PFH_ALLOW_UNSIGNED_BUILD=1: keeping the unsigned local wheel (CI test build)")
         return 0
     ed = load(src, "ed25519.py")
     keys = []

@@ -168,11 +168,6 @@ def main(argv=None) -> int:
     if getattr(cfg, "token", None):
         redact.secrets.append(cfg.token)
     log.info("Print Far Home agent %s, server=%s", __version__, cfg.server)
-    try:
-        from . import selfupdate
-        selfupdate.signing_latch()  # records "signing required" the first time a build with trusted keys runs
-    except Exception:
-        log.exception("signing latch failed")
     # Process layout, so a "nested pythonw" report can be read from the log: on Windows a venv's pythonw.exe is a
     # launcher that starts the base interpreter as its child, so scheduled task -> venv launcher -> supervisor ->
     # venv launcher -> worker is four processes for one supervisor and one worker.

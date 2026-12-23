@@ -29,7 +29,7 @@ def clean4(monkeypatch):
     yield
     if db._conn is not None:
         db.x("DELETE FROM device_tokens")
-        db.x("DELETE FROM settings WHERE key IN ('share_password','shortcut_url','setup_done')")
+        db.x("DELETE FROM settings WHERE key IN ('share_password','shortcut_url','shortcut_link_url','setup_done')")
         db.x("DELETE FROM jobs WHERE kind='test'")
         db.x("DELETE FROM sessions")
     devicetokens.reset_rate()
@@ -589,6 +589,30 @@ def test_shortcut_url_validation_and_me():
         assert a.get("/api/me").json()["shortcut_url"] is None
 
 
+def test_shortcut_link_url_validation_me_and_backup():
+    with admin() as a, lan() as u:
+        assert a.get("/api/me").json()["shortcut_link_url"] is None
+        good = "https://www.icloud.com/shortcuts/fedcba9876543210"
+        file_url = "https://www.icloud.com/shortcuts/0123abcdef0123456789"
+        assert a.put("/api/settings/shortcut-link-url", json={"url": good}).json()["shortcut_link_url"] == good
+        for bad in ("http://www.icloud.com/shortcuts/0123abcdef", "https://www.icloud.com.evil.com/shortcuts/0123abcdef",
+                    "https://www.icloud.com/shortcuts/abc", "https://www.icloud.com/shortcuts/0123abcdef?x=1", "javascript:alert(1)"):
+            assert a.put("/api/settings/shortcut-link-url", json={"url": bad}).status_code == 400, bad
+        # independent from the "In file" link
+        a.put("/api/settings/shortcut-url", json={"url": file_url})
+        me = a.get("/api/me").json()
+        assert me["shortcut_url"] == file_url and me["shortcut_link_url"] == good
+        a.put("/api/settings/share-password", json={"password": SHARE_PW})
+        u.post("/api/login", json={"password": SHARE_PW})
+        assert u.get("/api/me").json()["shortcut_link_url"] == good
+        assert u.put("/api/settings/shortcut-link-url", json={"url": ""}).status_code == 404  # admin channel only
+        # backup round trip
+        assert a.get("/api/backup?secrets=0").json()["settings"]["shortcut_link_url"] == good
+        assert a.put("/api/settings/shortcut-link-url", json={"url": ""}).json()["shortcut_link_url"] is None
+        assert a.get("/api/me").json()["shortcut_link_url"] is None
+        assert a.get("/api/me").json()["shortcut_url"] == file_url
+
+
 def test_setup_status_and_done():
     from app import db
     with admin() as a:
@@ -614,7 +638,7 @@ def test_new_admin_routes_404_on_print_channel():
         tid = a.post("/api/me/tokens", json={"label": "x"}).json()["id"]
         for method, path in (("get", "/api/setup/status"), ("post", "/api/setup/done"),
                              ("get", "/api/settings/tokens"), ("delete", f"/api/settings/tokens/{tid}"),
-                             ("put", "/api/settings/shortcut-url")):
+                             ("put", "/api/settings/shortcut-url"), ("put", "/api/settings/shortcut-link-url")):
             r = u.request(method.upper(), path, json={"url": ""})
             assert r.status_code == 404 and r.json() == {"detail": "Không tìm thấy"}, (method, path)
         with lan() as anon:  # not even logged in: still 404 (the route does not exist here)
@@ -626,7 +650,7 @@ def test_new_admin_routes_404_on_print_channel():
 def test_is_admin_path_covers_new_routes():
     from app import auth
     for p in ("/api/setup/status", "/api/setup/done", "/api/setup", "/api/settings/tokens", "/api/settings/tokens/x",
-              "/api/settings/shortcut-url"):
+              "/api/settings/shortcut-url", "/api/settings/shortcut-link-url"):
         assert auth.is_admin_path(p), p
     for p in ("/api/me/tokens", "/api/share", "/api/uploads/url"):
         assert not auth.is_admin_path(p), p

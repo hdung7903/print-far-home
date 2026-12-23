@@ -49,19 +49,28 @@ export default function Login({ onDone, admin = false, inviteInvalid = false, wh
   const ctl = useRef<AbortController | null>(null);
 
   // Autofill UI ("autocomplete=username webauthn"): pending until the person picks a passkey from the keyboard bar.
+  // After a failure (stale credential, server error) the conditional request is armed once more, after a short
+  // delay and with a fresh AbortController, so the keyboard bar offers passkeys again. At most one re-arm per
+  // mount (a failed re-arm does not loop), never after an AbortError (cancelled / superseded by the button / unmounted).
   useEffect(() => {
     if (!usable) return;
-    const ac = new AbortController();
-    ctl.current = ac;
-    conditionalAvailable().then((ok) => {
-      if (!ok || ac.signal.aborted) return;
-      loginWithPasskey({ conditional: true, signal: ac.signal }).then(onDone).catch((e) => {
-        const n = (e as { name?: string })?.name;
-        if (n === "AbortError" || n === "NotAllowedError") return; // cancelled or superseded by the button
-        setErr(failText(e));
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = (rearmed: boolean) => {
+      const ac = new AbortController();
+      ctl.current = ac;
+      conditionalAvailable().then((ok) => {
+        if (!ok || stopped || ac.signal.aborted) return;
+        loginWithPasskey({ conditional: true, signal: ac.signal }).then(onDone).catch((e) => {
+          const n = (e as { name?: string })?.name;
+          if (n === "AbortError" || n === "NotAllowedError" || stopped || ac.signal.aborted) return; // cancelled or superseded by the button
+          setErr(failText(e));
+          if (!rearmed) timer = setTimeout(() => { if (!stopped && !ac.signal.aborted) arm(true); }, 1500); // a failed re-arm does not loop
+        });
       });
-    });
-    return () => ac.abort();
+    };
+    arm(false);
+    return () => { stopped = true; clearTimeout(timer); ctl.current?.abort(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [usable]);
 

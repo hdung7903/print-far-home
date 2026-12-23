@@ -44,6 +44,8 @@ RUN pip install --no-cache-dir -r server/requirements.txt
 # PFH_RELEASE_BASE_URL: test-only override of the download base URL.
 ARG PFH_RELEASE_TAG=""
 ARG PFH_RELEASE_BASE_URL=""
+# PFH_ALLOW_UNSIGNED_BUILD=1 is for CI test builds only (docker-compose.e2e.yml); never set it in Coolify.
+ARG PFH_ALLOW_UNSIGNED_BUILD=""
 COPY scripts/fetch-signed-wheel.py /tmp/fetch-signed-wheel.py
 COPY agent/ /tmp/agent-src/
 RUN pip install --no-cache-dir /tmp/agent-src \
@@ -52,6 +54,7 @@ RUN pip install --no-cache-dir /tmp/agent-src \
     && tar -C /tmp -czf "$AGENT_DIST/pfh_agent.tar.gz" --exclude=tests --exclude=__pycache__ \
            --transform 's,^agent-src,pfh-agent,' agent-src \
     && PFH_RELEASE_TAG="$PFH_RELEASE_TAG" PFH_RELEASE_BASE_URL="$PFH_RELEASE_BASE_URL" \
+       PFH_ALLOW_UNSIGNED_BUILD="$PFH_ALLOW_UNSIGNED_BUILD" \
        python /tmp/fetch-signed-wheel.py /tmp/agent-src "$AGENT_DIST" \
     && cp /tmp/agent-src/install.sh /tmp/agent-src/install.ps1 "$AGENT_DIST/" \
     && python -c "import pfh_agent; print(pfh_agent.__version__)" > "$AGENT_DIST/VERSION" \
