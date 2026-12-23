@@ -89,3 +89,16 @@ test('no horizontal overflow at 320px (print + history)', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Lịch sử của tôi' })).toBeVisible();
   expect(await fits()).toBe(true);
 });
+
+test('iPhone page: self-build shortcut guide when no iCloud link is set', async ({ page, browserName }) => {
+  test.skip(browserName !== 'webkit', 'iOS guide only');
+  await login(page);
+  await page.goto('/#/iphone');
+  await expect(page.getByText('Chưa có link phím tắt dựng sẵn')).toBeVisible();
+  await expect(page.getByText('https://print.example.com/api/share')).toBeVisible();
+  await expect(page.getByText(/^Bearer /)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Tạo mã cá nhân' }).click();
+  const token = (await page.getByTestId('token').textContent())!.trim();
+  await expect(page.getByText(`Bearer ${token}`)).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Dùng thử' })).toBeVisible();
+});
