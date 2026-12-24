@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.9.1
+- **Link `blob:` (Facebook, Messenger...)**: dán link `blob:`/`data:`/`file:`/`content:`/`filesystem:` (chỉ tồn tại trong trình duyệt/app trên máy người dùng) giờ báo ngay trên web, không gửi lên máy chủ, kèm cách làm: nhấn giữ → Lưu ảnh/Tải xuống rồi Chọn file, hoặc Chia sẻ → In với Print Far Home. Máy chủ cũng từ chối các link này với cùng thông báo.
+- **Link bài/ảnh Facebook** (mọi tên con `facebook.com`/`fb.com` trừ `l.`/`lm.facebook.com`, `fb.watch`, `fb.me`; cả khi link khác chuyển hướng tới Facebook): báo cần đăng nhập Facebook kèm cách lưu ảnh, không gọi mạng. Ảnh `fbcdn.net` vẫn tải thẳng như cũ.
+
 ## v2.9.0
 - **Nâng cấp web lên React 19, Vite 8, @vitejs/plugin-react 6**: Vite 8 dùng Rolldown/Lightning CSS nên build nghiêm ngặt hơn; không đổi giao diện hay hành vi.
   - Sửa cảnh báo CSS `Expected identifier but found "-"`: Tailwind quét nhầm regex `/[-:T]/` trong `ScanPage.tsx` thành class tuỳ ý `[-:T]`; viết lại thành `/-|:|T/g`.

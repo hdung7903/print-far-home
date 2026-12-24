@@ -230,3 +230,28 @@ def test_telegram_real_transport_blocks_internal_cdn(monkeypatch, tmp_path):
     with pytest.raises(HTTPException) as e:
         run("https://t.me/durov/400", tmp_path)
     assert e.value.detail == li.MSG_INTERNAL
+
+
+def test_local_and_facebook_links(net, tmp_path):
+    for url in ("blob:https://www.facebook.com/4cef8a93-99c6-4c53-86c7-c5f6cd2a4f9c", "BLOB:https://x/y",
+                "file:///private/var/mobile/a.jpg", "content://media/external/images/1", "content://media:abc/x",
+                "file://h:70000/a", "\u200bblob:https://x/1", " data:image/png;base64,AA", "filesystem:https://a/x"):
+        with pytest.raises(HTTPException) as e:
+            li.check_url(url)
+        assert e.value.detail == li.MSG_LOCAL_URL
+    for url in ("https://www.facebook.com/photo/?fbid=1", "https://m.facebook.com/story.php?id=1",
+                "https://fb.watch/abc/", "https://www.facebook.com./x", "https://vi-vn.facebook.com/x",
+                "https://touch.facebook.com/x", "https://fb.me/abc"):
+        assert li.resolve(url)[1] == "facebook-page"
+        assert err(url, tmp_path) == li.MSG_FB_PAGE
+    assert li.resolve("https://scontent.xx.fbcdn.net/v/a.jpg")[1] == "messenger"
+    assert li.resolve("https://l.facebook.com/l.php?u=x")[1] == "direct"
+    assert li.resolve("https://lm.facebook.com/l.php?u=x")[1] == "direct"
+    assert li.resolve("https://xblob.example/x")[1] == "direct"
+    assert net.log == []
+
+
+def test_redirect_to_facebook_gets_fb_message(net, tmp_path):
+    net.routes["https://example.com/r"] = httpx.Response(302, headers={"location": "https://www.facebook.com/login"})
+    assert err("https://example.com/r", tmp_path) == li.MSG_FB_PAGE
+    assert net.log == ["https://example.com/r"]

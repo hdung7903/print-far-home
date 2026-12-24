@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, FilePlus2, Link2, Smartphone, UploadCloud } from "lucide-react";
-import { cn, detectPlatform, looksLikeUrl } from "../util";
+import { cn, detectPlatform, isLocalUrl, looksLikeUrl } from "../util";
 import { Spinner } from "./ui";
 
 type Props = {
@@ -39,6 +39,7 @@ export default function IntakeZone({ onFiles, onLink, maxMb, exts, officeSupport
   const [showLink, setShowLink] = useState(false);
   const platform = detectPlatform();
   const coarse = useCoarse();
+  const local = isLocalUrl(linkValue);
   const invalid = linkValue.trim() !== "" && !looksLikeUrl(linkValue);
 
   const submitLink = (e: React.FormEvent) => {
@@ -71,7 +72,9 @@ export default function IntakeZone({ onFiles, onLink, maxMb, exts, officeSupport
         </button>
       </div>
       {linkBusy && <p className="text-xs text-muted" role="status">Đang tải file từ link, có thể mất vài giây...</p>}
-      {invalid && !linkBusy && <p className="text-xs text-err">Link phải bắt đầu bằng http:// hoặc https://</p>}
+      {invalid && !linkBusy && (local
+        ? <p role="alert" className="text-xs text-err">Link dạng blob:, data:, file: chỉ tồn tại trong trình duyệt hoặc app đang mở (Facebook, Messenger...), máy in không mở được. Nhấn giữ ảnh/file → Lưu ảnh hoặc Tải xuống, rồi bấm Chọn file. Với Facebook/Messenger có thể dùng Chia sẻ → In với Print Far Home.</p>
+        : <p className="text-xs text-err">Link phải bắt đầu bằng http:// hoặc https://</p>)}
       {linkError && <p id="link-err" role="alert" className="text-xs text-err">{linkError}</p>}
     </form>
   );
