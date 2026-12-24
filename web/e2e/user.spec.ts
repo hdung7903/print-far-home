@@ -39,6 +39,10 @@ test('link import: success and error messages', async ({ page }) => {
   await page.getByLabel(/Dán link/).fill('blob:https://www.facebook.com/4cef8a93-99c6-4c53-86c7-c5f6cd2a4f9c');
   await expect(page.getByRole('alert').filter({ hasText: 'chỉ tồn tại trong trình duyệt' })).toBeVisible();
   await expect(page.getByRole('button', { name: /Lấy file/ })).toBeDisabled();
+  await page.getByLabel(/Dán link/).fill(' DATA:image/png;base64,AA');
+  await expect(page.getByRole('alert').filter({ hasText: 'chỉ tồn tại trong trình duyệt' })).toBeVisible();
+  await page.getByLabel(/Dán link/).fill('ftp://blob.example/x');
+  await expect(page.getByText('Link phải bắt đầu bằng http:// hoặc https://')).toBeVisible();
 
   await page.getByLabel(/Dán link/).fill('https://example.com/page.html');
   await page.getByRole('button', { name: /Lấy file/ }).click();

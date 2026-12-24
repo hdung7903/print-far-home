@@ -38,10 +38,9 @@ MSG_MESSENGER_PAGE = ("Link Messenger/Facebook này là link mở trong ứng d�
                       "Messenger rồi lưu về máy hoặc dùng Chia sẻ → 'In với Print Far Home', rồi bấm Chọn file.")
 MSG_FB_PAGE = ("Link bài/ảnh Facebook cần đăng nhập Facebook nên máy in không tải được. Hãy mở ảnh trong Facebook, "
                "nhấn giữ → 'Lưu ảnh' (hoặc ⋯ → Tải xuống) rồi bấm Chọn file, hoặc dùng Chia sẻ → 'In với Print Far Home'.")
-MSG_LOCAL_URL = ("Link này (blob:, file:, content:) chỉ tồn tại trong trình duyệt hoặc ứng dụng trên máy bạn, "
+MSG_LOCAL_URL = ("Link này (blob:, data:, file:, content:...) chỉ tồn tại trong trình duyệt hoặc ứng dụng trên máy bạn, "
                  "máy in không mở được. Hãy nhấn giữ ảnh/file → 'Lưu ảnh' hoặc 'Tải xuống', rồi bấm Chọn file; "
                  "với Facebook/Messenger cũng có thể dùng Chia sẻ → 'In với Print Far Home'.")
-LOCAL_SCHEMES = ("blob", "file", "content", "filesystem")
 MSG_TG_NO_MEDIA = ("Link Telegram này không tải được từ web (chỉ ảnh trong kênh công khai). Hãy tải file về máy "
                    "rồi bấm Chọn file, hoặc chuyển tiếp file cho bot Telegram của Print Far Home.")
 MSG_TG_LOGIN = ("Link Telegram này cần đăng nhập Telegram (nhóm/chat riêng, link mời hoặc không trỏ tới một tin nhắn "
@@ -106,8 +105,8 @@ def resolve(url: str) -> tuple[str, str]:
         return url, "zalo-page"
     if _under(host, "fbcdn.net", "fbsbx.com"):
         return url, "messenger"
-    if host in ("facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com", "mbasic.facebook.com",
-                "fb.com", "www.fb.com", "fb.watch"):
+    if ((_under(host, "facebook.com", "fb.com") and host not in ("l.facebook.com", "lm.facebook.com"))
+            or _under(host, "fb.watch", "fb.me")):
         return url, "facebook-page"
     if host in ("m.me", "www.m.me", "messenger.com", "www.messenger.com"):
         return url, "messenger-page"
@@ -267,13 +266,13 @@ def _transport() -> httpx.AsyncHTTPTransport:
 def check_url(url: str) -> httpx.URL:
     if len(url) > MAX_URL_LEN:
         raise HTTPException(400, "Link quá dài")
+    if re.match(r"^[\s\u200b\ufeff]*(?:blob|file|content|filesystem|data):", url, re.I):
+        raise HTTPException(400, MSG_LOCAL_URL)
     try:
         u = urlparse(url)
         port = u.port
     except ValueError:
         raise HTTPException(400, "Link không hợp lệ")
-    if u.scheme.lower() in LOCAL_SCHEMES:
-        raise HTTPException(400, MSG_LOCAL_URL)
     if u.scheme not in ("http", "https") or not u.hostname:
         raise HTTPException(400, "Chỉ nhận link http hoặc https")
     if u.username is not None or u.password is not None or "@" in u.netloc:
@@ -468,6 +467,8 @@ async def _download(url: str, dest: Path) -> Fetched:
                     if hint == "telegram":  # the CDN allowlist only holds without redirects
                         raise HTTPException(400, MSG_TG_NO_MEDIA)
                     cur = urljoin(cur, r.headers["location"])
+                    if resolve(cur)[1] == "facebook-page":  # e.g. l.facebook.com or a login wall
+                        raise HTTPException(400, MSG_FB_PAGE)
                     continue
                 if r.status_code >= 400:
                     raise _http_error(r.status_code, hint)

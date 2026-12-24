@@ -73,7 +73,7 @@ export default function IntakeZone({ onFiles, onLink, maxMb, exts, officeSupport
       </div>
       {linkBusy && <p className="text-xs text-muted" role="status">Đang tải file từ link, có thể mất vài giây...</p>}
       {invalid && !linkBusy && (local
-        ? <p role="alert" className="text-xs text-err">Link dạng blob:/file: chỉ tồn tại trong trình duyệt hoặc app đang mở (Facebook, Messenger...), máy in không mở được. Nhấn giữ ảnh/file → Lưu ảnh hoặc Tải xuống, rồi bấm Chọn file. Với Facebook/Messenger có thể dùng Chia sẻ → In với Print Far Home.</p>
+        ? <p role="alert" className="text-xs text-err">Link dạng blob:, data:, file: chỉ tồn tại trong trình duyệt hoặc app đang mở (Facebook, Messenger...), máy in không mở được. Nhấn giữ ảnh/file → Lưu ảnh hoặc Tải xuống, rồi bấm Chọn file. Với Facebook/Messenger có thể dùng Chia sẻ → In với Print Far Home.</p>
         : <p className="text-xs text-err">Link phải bắt đầu bằng http:// hoặc https://</p>)}
       {linkError && <p id="link-err" role="alert" className="text-xs text-err">{linkError}</p>}
     </form>
