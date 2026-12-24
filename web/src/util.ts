@@ -81,6 +81,11 @@ export function looksLikeUrl(text: string): boolean {
   return /^https?:\/\/\S+$/i.test(text.trim());
 }
 
+/** blob:/file:/content: links only exist inside the browser or app that made them. */
+export function isLocalUrl(text: string): boolean {
+  return /^(blob|file|content|filesystem):/i.test(text.trim());
+}
+
 export const SHORTCUT_RE = /^https:\/\/www\.icloud\.com\/shortcuts\/[A-Za-z0-9]+$/;
 
 export function dayKey(ts: number): string {

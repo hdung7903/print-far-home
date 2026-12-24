@@ -36,6 +36,12 @@ MSG_ZALO_PAGE = ("Link Zalo này là link mở trong ứng dụng, không phải
                  "hoặc tải file về máy rồi bấm Chọn file.")
 MSG_MESSENGER_PAGE = ("Link Messenger/Facebook này là link mở trong ứng dụng, không phải file. Hãy mở file trong "
                       "Messenger rồi lưu về máy hoặc dùng Chia sẻ → 'In với Print Far Home', rồi bấm Chọn file.")
+MSG_FB_PAGE = ("Link bài/ảnh Facebook cần đăng nhập Facebook nên máy in không tải được. Hãy mở ảnh trong Facebook, "
+               "nhấn giữ → 'Lưu ảnh' (hoặc ⋯ → Tải xuống) rồi bấm Chọn file, hoặc dùng Chia sẻ → 'In với Print Far Home'.")
+MSG_LOCAL_URL = ("Link này (blob:, file:, content:) chỉ tồn tại trong trình duyệt hoặc ứng dụng trên máy bạn, "
+                 "máy in không mở được. Hãy nhấn giữ ảnh/file → 'Lưu ảnh' hoặc 'Tải xuống', rồi bấm Chọn file; "
+                 "với Facebook/Messenger cũng có thể dùng Chia sẻ → 'In với Print Far Home'.")
+LOCAL_SCHEMES = ("blob", "file", "content", "filesystem")
 MSG_TG_NO_MEDIA = ("Link Telegram này không tải được từ web (chỉ ảnh trong kênh công khai). Hãy tải file về máy "
                    "rồi bấm Chọn file, hoặc chuyển tiếp file cho bot Telegram của Print Far Home.")
 MSG_TG_LOGIN = ("Link Telegram này cần đăng nhập Telegram (nhóm/chat riêng, link mời hoặc không trỏ tới một tin nhắn "
@@ -100,6 +106,9 @@ def resolve(url: str) -> tuple[str, str]:
         return url, "zalo-page"
     if _under(host, "fbcdn.net", "fbsbx.com"):
         return url, "messenger"
+    if host in ("facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com", "mbasic.facebook.com",
+                "fb.com", "www.fb.com", "fb.watch"):
+        return url, "facebook-page"
     if host in ("m.me", "www.m.me", "messenger.com", "www.messenger.com"):
         return url, "messenger-page"
     return url, "direct"
@@ -173,6 +182,8 @@ def unfetchable(url: str, hint: str) -> str | None:
     """Vietnamese reason when the link can never be downloaded, decided without any network access."""
     if hint == "zalo-page":
         return MSG_ZALO_PAGE
+    if hint == "facebook-page":
+        return MSG_FB_PAGE
     if hint == "messenger-page":
         return MSG_MESSENGER_PAGE
     if hint == "telegram" and telegram_message(url) is None:
@@ -261,6 +272,8 @@ def check_url(url: str) -> httpx.URL:
         port = u.port
     except ValueError:
         raise HTTPException(400, "Link không hợp lệ")
+    if u.scheme.lower() in LOCAL_SCHEMES:
+        raise HTTPException(400, MSG_LOCAL_URL)
     if u.scheme not in ("http", "https") or not u.hostname:
         raise HTTPException(400, "Chỉ nhận link http hoặc https")
     if u.username is not None or u.password is not None or "@" in u.netloc:
