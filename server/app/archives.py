@@ -21,16 +21,18 @@ MAX_ENTRIES = 1000
 MAX_FILES = 30
 MAX_OFFICE = 20  # members that need a LibreOffice conversion, per archive
 DISK_MARGIN_MB = 64
+MAX_WAITING = 2
 TIMEOUT = float(os.environ.get("ARCHIVE_TIMEOUT", "30"))
 MAX_TOTAL_MB = int(os.environ.get("ARCHIVE_MAX_TOTAL_MB", "0") or 0) or 2 * config.MAX_UPLOAD_MB
 _GRACE = 15.0  # the worker enforces TIMEOUT itself; this is the parent hard kill
+MAX_STREAM_MB = int(os.environ.get("ARCHIVE_MAX_STREAM_MB", "0") or 0) or 4 * MAX_TOTAL_MB  # every decompressed byte, kept or not
 WORKER_MEM_MB = int(os.environ.get("ARCHIVE_MAX_MEM_MB", "2048"))
 
 
 def _cmd(src: Path, outdir: Path, allowed: list[str]) -> list[str]:
     """Worker command (a separate function so tests can substitute a slow one)."""
     args = [str(src), str(outdir), allowed, MAX_ENTRIES, MAX_FILES, config.MAX_UPLOAD_MB << 20, MAX_TOTAL_MB << 20, TIMEOUT,
-            sorted(convert.OFFICE_EXT), MAX_OFFICE]
+            sorted(convert.OFFICE_EXT), MAX_OFFICE, MAX_STREAM_MB << 20]
     return (net_isolation() + limit_prefix(WORKER_MEM_MB, config.MAX_UPLOAD_MB + 16)
             + [sys.executable, "-m", "app.archivework", json.dumps(args)])
 
@@ -84,6 +86,8 @@ async def extract_async(src: Path, outdir: Path, allowed: list[str], owner: str)
         del _sems[k]
     if owner in _busy:
         raise HTTPException(429, "Đang giải nén một file khác, thử lại sau")
+    if len(_busy) >= 1 + MAX_WAITING:  # one running + a short queue
+        raise HTTPException(429, "Máy chủ đang giải nén nhiều file, thử lại sau ít phút")
     _busy.add(owner)
     try:
         async with _sems.setdefault(loop, asyncio.Semaphore(1)):

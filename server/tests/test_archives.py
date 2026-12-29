@@ -276,7 +276,7 @@ def test_timeout_kills_the_process_group(tmp_path, monkeypatch):
     monkeypatch.setattr(archives, "TIMEOUT", 1.0)
     monkeypatch.setattr(archives, "_GRACE", 0.5, raising=False)
     t0 = time.time()
-    (tmp_path / "x.zip").write_bytes(b"PK\x03\x04" + b"\0" * 30)
+    mkzip(tmp_path / "x.zip", {"a.pdf": b"%PDF-1.4"})
     with pytest.raises(HTTPException) as e:
         extract(tmp_path / "x.zip", tmp_path)
     assert "quá lâu" in e.value.detail and time.time() - t0 < 30
@@ -367,8 +367,7 @@ def test_hung_bsdtar_is_killed_at_the_deadline(tmp_path, monkeypatch):
     (fake / "bsdtar").chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
     monkeypatch.setattr(archives, "TIMEOUT", 3.0)
-    z = tmp_path / "x.zip"
-    z.write_bytes(b"PK\x03\x04" + b"\0" * 30)
+    z = mkzip(tmp_path / "x.zip", {"a.pdf": b"%PDF-1.4"})
     t0 = time.time()
     with pytest.raises(HTTPException) as e:
         extract(z, tmp_path)
@@ -509,3 +508,166 @@ def test_telegram_offers_every_unpacked_file(monkeypatch):
     offered.clear()
     asyncio.run(telegram_bot._offer_all(1, {}, {"id": "solo"}))
     assert offered == ["solo"]
+
+
+# ---------------------------------------------------------------- review round 2
+
+def _shim(tmp_path, body: str) -> None:
+    """A fake `bsdtar` first on PATH: `body` is shell run before falling through to the real one."""
+    real = shutil.which("bsdtar")
+    d = tmp_path / "shim"
+    d.mkdir(exist_ok=True)
+    (d / "bsdtar").write_text(f'#!/bin/sh\n{body}\nexec {real} "$@"\n')
+    (d / "bsdtar").chmod(0o755)
+    return d
+
+
+@needs_bsdtar
+def test_solid_7z_with_big_unwanted_member_first(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a0.bin").write_bytes(os.urandom(2 << 20))
+    (src / "a1.pdf").write_bytes(b"%PDF-1.4 one")
+    (src / "b.pdf").write_bytes(b"%PDF-1.4 two")
+    out = tmp_path / "s.7z"
+    r = subprocess.run(["bsdtar", "--format", "7zip", "-cf", str(out), "-C", str(src), "a0.bin", "a1.pdf", "b.pdf"], capture_output=True)
+    if r.returncode != 0 or not out.exists():
+        pytest.skip("this bsdtar cannot write 7z: " + r.stderr.decode()[:100])
+    res = extract(out, tmp_path)
+    assert sorted(names(res)) == ["a1.pdf", "b.pdf"] and reasons(res) == {"a0.bin": "không in được"}
+
+
+@needs_bsdtar
+def test_fallback_to_per_member_extraction_when_the_tar_pass_fails(tmp_path, monkeypatch):
+    shim = _shim(tmp_path, 'case "$*" in *"-cf -"*) echo "bsdtar: (null)" >&2; exit 1;; esac')
+    log = tmp_path / "x.log"
+    (shim / "bsdtar").write_text((shim / "bsdtar").read_text().replace("case", f'echo "$@" >> {log}\ncase', 1))
+    monkeypatch.setenv("PATH", f"{shim}:{os.environ['PATH']}")
+    z = mkzip(tmp_path / "f.zip", {"a.pdf": b"%PDF-1.4 a", "b.pdf": b"%PDF-1.4 b", "big.bin": b"\0" * 1000})
+    res = extract(z, tmp_path)
+    assert sorted(names(res)) == ["a.pdf", "b.pdf"]
+    assert sum("-xOf" in c for c in log.read_text().splitlines()) == 2
+
+
+@needs_bsdtar
+def test_polyglots_are_rejected(tmp_path):
+    z = mkzip(tmp_path / "ok.zip", {"a.pdf": b"%PDF-1.4"})
+    good = z.read_bytes()
+    cases = {}
+    t = io.BytesIO()
+    with tarfile.open(fileobj=t, mode="w", format=tarfile.GNU_FORMAT) as tf:
+        ti = tarfile.TarInfo("PK\\x03\\x04.pdf".replace("\\x03", "\x03").replace("\\x04", "\x04"))
+        ti.size = 3
+        tf.addfile(ti, io.BytesIO(b"abc"))
+    cases["tar starting with PK"] = t.getvalue()
+    cases["ustar at 257"] = b"PK\x03\x04" + b"\0" * 253 + b"ustar" + b"\0" * 300
+    iso = bytearray(b"PK\x03\x04" + b"\0" * 0x9100)
+    iso[0x8001:0x8006] = b"CD001"
+    cases["iso"] = bytes(iso)
+    cases["zip magic without central directory"] = good[:40]
+    cases["rar prefix + ustar"] = b"Rar!\x1a\x07\x01\x00" + b"\0" * 249 + b"ustar" + b"\0" * 300
+    for label, data in cases.items():
+        f = tmp_path / "p.zip"
+        f.write_bytes(data)
+        assert not archivework.has_archive_magic(str(f)), label
+        with pytest.raises(HTTPException) as e:
+            extract(f, tmp_path)
+        assert e.value.detail == archivework.MSG_FORMAT, label
+    f = tmp_path / "ok2.zip"
+    f.write_bytes(good)
+    assert archivework.has_archive_magic(str(f))
+    assert archivework.has_archive_magic(str(FIX / "rar5-helloworld.rar")) and archivework.has_archive_magic(str(FIX / "rar4-test.rar"))
+
+
+@needs_bsdtar
+def test_tar_stream_special_entries_never_reach_the_output(tmp_path):
+    t = tmp_path / "s.tar"
+    with tarfile.open(t, "w") as tf:
+        for name, typ, link in (("a.pdf", tarfile.SYMTYPE, "/etc/passwd"), ("b.pdf", tarfile.LNKTYPE, "c.pdf"),
+                                ("d.pdf", tarfile.CHRTYPE, ""), ("e.pdf", tarfile.FIFOTYPE, "")):
+            ti = tarfile.TarInfo(name)
+            ti.type, ti.linkname = typ, link
+            tf.addfile(ti)
+        ti = tarfile.TarInfo("c.pdf")
+        ti.size = 9
+        tf.addfile(ti, io.BytesIO(b"%PDF-1.4 "))
+    out = tmp_path / "o"
+    out.mkdir()
+    res = archivework.run(str(t), out, {".pdf"}, 1000, 30, 1 << 20, 1 << 24, 20, check_magic=False)
+    assert [f["name"] for f in res["files"]] == ["c.pdf"] and [p.name for p in out.iterdir()] == ["f0001.pdf"]
+
+
+def test_waiting_queue_is_bounded(tmp_path):
+    import asyncio
+    async def go():
+        archives._busy.update({"o1", "o2", "o3"})
+        try:
+            await archives.extract_async(tmp_path / "x.zip", tmp_path, [".pdf"], "o4")
+        finally:
+            archives._busy.difference_update({"o1", "o2", "o3"})
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(go())
+    assert e.value.status_code == 429 and "đang giải nén nhiều file" in e.value.detail
+
+
+def _zeros_zip(path: Path, size: int, extra: dict) -> Path:
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        with z.open("film.mp4", "w", force_zip64=True) as f:
+            chunk = bytes(1 << 20)
+            for _ in range(size >> 20):
+                f.write(chunk)
+        for n, d in extra.items():
+            z.writestr(n, d)
+    return path
+
+
+@needs_bsdtar
+def test_stream_budget_stops_a_bomb_hidden_in_an_unwanted_member(tmp_path):
+    z = _zeros_zip(tmp_path / "bomb.zip", 1 << 30, {"a.pdf": b"%PDF-1.4 a"})
+    assert z.stat().st_size < 5 << 20
+    t0 = time.time()
+    with pytest.raises(HTTPException) as e:
+        extract(z, tmp_path)
+    assert e.value.detail == "File nén quá lớn để giải nén trên máy chủ" and time.time() - t0 < 25
+    assert not any((tmp_path / "out").iterdir())
+
+
+@needs_bsdtar
+def test_legit_archive_with_a_big_unwanted_member_still_works(tmp_path):
+    z = _zeros_zip(tmp_path / "ok.zip", 60 << 20, {"a.pdf": b"%PDF-1.4 a", "b.pdf": b"%PDF-1.4 b"})
+    assert sorted(names(extract(z, tmp_path))) == ["a.pdf", "b.pdf"]
+
+
+@needs_bsdtar
+def test_worker_and_bsdtar_die_with_their_parent(tmp_path):
+    shim = _shim(tmp_path, 'case "$*" in *-tvf*) exec sleep 300;; esac')
+    z = mkzip(tmp_path / "p.zip", {"a.pdf": b"%PDF-1.4 a"})
+    args = json_args = __import__("json").dumps([str(z), str(tmp_path), [".pdf"], 10, 10, 1 << 20, 1 << 20, 120, [], 20, 1 << 22])
+    parent = tmp_path / "parent.py"
+    parent.write_text("import subprocess,sys,time\n"
+                      f"p=subprocess.Popen([sys.executable,'-m','app.archivework',{args!r}],cwd={str(Path(archives._APP_ROOT))!r})\n"
+                      "print(p.pid,flush=True)\ntime.sleep(300)\n")
+    env = {**os.environ, "PATH": f"{shim}:{os.environ['PATH']}", "PYTHONPATH": str(archives._APP_ROOT)}
+    par = subprocess.Popen([sys.executable if (sys := __import__("sys")) else "", str(parent)], stdout=subprocess.PIPE, env=env, text=True)
+    wpid = int(par.stdout.readline())
+    deadline = time.time() + 10
+    while time.time() < deadline and not any(f"sleep" in l for l in [Path(f"/proc/{wpid}/cmdline").read_text().replace("\0", " ")] if False):
+        if any(c.name.isdigit() and (c / "comm").exists() and (c / "comm").read_text().strip() == "sleep" for c in Path("/proc").iterdir() if _ppid(c) == wpid):
+            break
+        time.sleep(0.1)
+    par.kill()
+    par.wait()
+    for _ in range(100):
+        if not Path(f"/proc/{wpid}").exists() or "Z" in Path(f"/proc/{wpid}/stat").read_text().rsplit(")", 1)[1][:3]:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(wpid, 9)
+        pytest.fail("the worker outlived its parent")
+
+
+def _ppid(proc: Path) -> int:
+    try:
+        return int((proc / "stat").read_text().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return -1

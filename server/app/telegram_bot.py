@@ -213,6 +213,9 @@ def _err_text(e: Exception) -> str:
     return "Không xử lý được file này, hãy thử lại hoặc gửi PDF."
 
 
+OFFER_DELAY = 1.0
+
+
 async def _offer_all(chat_id: int, p: dict, up: dict) -> None:
     """A ZIP/RAR/7z becomes several uploads: say what was unpacked, then offer each one like a single file."""
     ar = up.get("archive")
@@ -221,7 +224,9 @@ async def _offer_all(chat_id: int, p: dict, up: dict) -> None:
     skipped = ar.get("skipped_total", len(ar.get("skipped", [])))
     await send(chat_id, f"Đã giải nén {ar['added']} file từ {notify.safe_name(ar['name'])}"
                         + (f", bỏ qua {skipped} (không in được)." if skipped else "."))
-    for u in [up] + list(ar.get("uploads", [])):
+    for k, u in enumerate([up] + list(ar.get("uploads", []))):
+        if k:
+            await asyncio.sleep(OFFER_DELAY)  # Telegram allows about 1 message per second per chat
         await _offer(chat_id, p, u)
 
 
