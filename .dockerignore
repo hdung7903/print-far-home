@@ -8,3 +8,5 @@ web/node_modules
 e2e-real-artifacts
 web/playwright-report-real
 web/test-results
+agent/build
+**/*.egg-info
