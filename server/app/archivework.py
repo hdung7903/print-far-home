@@ -166,7 +166,7 @@ def is_junk(raw: bytes) -> bool:
 def natural_key(raw: bytes) -> list:
     """Natural order of the member path ("2." < "2.1." < "10."), case-insensitive, NFC."""
     s = unicodedata.normalize("NFC", raw.decode("utf-8", "replace")).lower()
-    return [(1, int(t), "") if t.isdigit() else (0, 0, t) for t in re.findall(r"\d+|\D", s)]
+    return [(1, int(t), "") if t.isdigit() else (0 if t.isspace() else 2, 0, t) for t in re.findall(r"\d+|\D", s)]  # " " < digits < letters
 
 
 def has_archive_magic(path: str) -> bool:

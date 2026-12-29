@@ -352,8 +352,10 @@ def test_non_archive_response_is_unchanged():
 
 @needs_bsdtar
 def test_members_in_natural_path_order(tmp_path):
-    z = mkzip(tmp_path / "o.zip", {f"Thư mục/{n}": b"%PDF-1.4 x" for n in ("10. j.pdf", "2.1. b.pdf", "0. a.pdf", "2. c.pdf", "1. d.pdf")})
-    assert names(extract(z, tmp_path)) == ["0. a.pdf", "1. d.pdf", "2. c.pdf", "2.1. b.pdf", "10. j.pdf"]
+    z = mkzip(tmp_path / "o.zip", {f"Thư mục/{n}": b"%PDF-1.4 x" for n in ("10. j.pdf", "2.1. b.pdf", "0. a.pdf", "2. c.pdf", "1. d.pdf",
+                                                                         "Mẫu bìa.pdf", "Đơn xin.pdf")})
+    assert names(extract(z, tmp_path)) == ["0. a.pdf", "1. d.pdf", "2. c.pdf", "2.1. b.pdf", "10. j.pdf", "Mẫu bìa.pdf",
+                                           "Đơn xin.pdf"]
 
 
 @needs_bsdtar
