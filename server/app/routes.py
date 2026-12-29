@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import agent_ws, audit, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, jobqueue, linkimport, monitor, notify, officeprep, pairing, pdfprep, pdfwork, passkeys, people, policy, printerstatus, uploads, webpush
+from . import agent_ws, archives, audit, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, jobqueue, linkimport, monitor, notify, officeprep, pairing, pdfprep, pdfwork, passkeys, people, policy, printerstatus, uploads, webpush
 
 log = logging.getLogger("pfh.routes")
 router = APIRouter()
@@ -595,6 +595,8 @@ async def ingest_upload(filename: str | None, owner: str, save, spp: bool = Fals
             _check_ext(ext)
         tmp = config.TMP_DIR / f"{upload_id}{ext}"
         part.rename(tmp)
+        if ext in convert.ARCHIVE_EXT:
+            return await _ingest_archive(tmp, filename, owner, spp)
         uploads.make_room(in_size)  # enforce the cap before spending CPU on conversion
         office = None
         if ext in convert.OFFICE_EXT:
@@ -615,6 +617,36 @@ async def ingest_upload(filename: str | None, owner: str, save, spp: bool = Fals
          (upload_id, filename, out.stat().st_size, _source_type(ext), pages, orient, now,
           now + config.UPLOAD_TTL, str(out), owner, json.dumps(office, ensure_ascii=False) if office else ""))
     return db.upload_dict(db.q1("SELECT * FROM uploads WHERE id=?", (upload_id,)))
+
+
+async def _ingest_archive(src: Path, filename: str, owner: str, spp: bool) -> dict:
+    """Unpack a ZIP/RAR/7z in the sandboxed worker and push every printable member through the normal upload pipeline.
+    Returns the first upload; `archive` on it says how many were added and what was skipped (+ the other uploads)."""
+    work = config.TMP_DIR / f"{uuid.uuid4().hex[:16]}.ar"
+    work.mkdir(parents=True)
+    try:
+        allowed = [e for e in convert.allowed_extensions() if e not in convert.ARCHIVE_EXT]
+        res = await convert.run_limited(archives.extract, src, work, allowed)
+        skipped = list(res["skipped"])
+        ups: list[dict] = []
+        for f in res["files"]:
+            fp = Path(f["path"])
+
+            async def save(dest: Path, fp=fp, size=f["size"]) -> int:
+                fp.replace(dest)
+                return size
+            try:
+                ups.append(await ingest_upload(f["name"], owner, save, spp))
+            except HTTPException as e:
+                skipped.append({"name": f["name"], "reason": str(e.detail)})
+        if not ups:
+            names = ", ".join(dict.fromkeys(x["name"] for x in skipped[:4])) or "không có file nào"
+            raise HTTPException(400, f"Trong file nén không có file nào in được ({names}). In được: PDF, ảnh, Word, Excel, PowerPoint.")
+        first = ups[0]
+        first["archive"] = {"name": filename, "added": len(ups), "skipped": skipped[:50], "skipped_total": len(skipped), "uploads": ups[1:]}
+        return first
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def _file_saver(file: UploadFile):

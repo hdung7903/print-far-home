@@ -63,6 +63,7 @@ export default function PrintPage({ me }: { me: Me }) {
   const [pendingFiles, setPendingFiles] = useState<File[] | null>(null);
   const [showWho, setShowWho] = useState(false);
   const uid = useRef(0);
+  const addUploadRef = useRef<(up: Upload) => void>(() => {});
 
   const list = useMemo(() => printers.data ?? [], [printers.data]);
 
@@ -92,6 +93,15 @@ export default function PrintPage({ me }: { me: Me }) {
 
   const patchItem = (id: number, p: Partial<Item>) => setItems((prev) => prev.map((x) => (x.uid === id ? { ...x, ...p } : x)));
 
+  /** ZIP/RAR/7z: the other unpacked files become their own items and a toast says what was added / skipped. */
+  const noteArchive = useCallback((up: Upload) => {
+    const ar = up.archive;
+    if (!ar) return;
+    for (const u of ar.uploads) addUploadRef.current(u);
+    const skipped = ar.skipped_total ?? ar.skipped.length;
+    toast.success(`Đã giải nén ${ar.added} file từ ${ar.name}${skipped ? `, bỏ qua ${skipped} (không in được)` : ""}`);
+  }, []);
+
   const startUpload = useCallback(async (it: Item, oldUploadId?: string) => {
     patchItem(it.uid, { state: "uploading", progress: 0, error: undefined, upload: undefined });
     if (oldUploadId) api.deleteUpload(oldUploadId).catch(() => {});
@@ -99,11 +109,12 @@ export default function PrintPage({ me }: { me: Me }) {
       const up = it.file
         ? await uploadFile(it.file, { singlePageSheets: it.single, onProgress: (pct) => patchItem(it.uid, { progress: pct }) })
         : await api.uploadUrl(it.url!);
-      patchItem(it.uid, { state: "ready", progress: 100, upload: up, ranges: "" });
+      patchItem(it.uid, { state: "ready", progress: 100, upload: up, ranges: "", ...(up.archive ? { name: up.filename, size: up.size } : {}) });
+      noteArchive(up);
     } catch (e) {
       patchItem(it.uid, { state: "error", error: (e as Error).message });
     }
-  }, []);
+  }, [noteArchive]);
 
   const addFiles = useCallback((files: File[]) => {
     const created: Item[] = [];
@@ -125,18 +136,22 @@ export default function PrintPage({ me }: { me: Me }) {
     setSelUid((s) => s ?? it.uid);
   }, []);
 
+  addUploadRef.current = addUpload;
+
   const importLink = useCallback(async (url: string) => {
     setLinkBusy(true);
     setLinkError("");
     try {
-      addUpload(await api.uploadUrl(url));
+      const up = await api.uploadUrl(url);
+      addUpload(up);
+      noteArchive(up);
       setLinkValue("");
     } catch (e) {
       setLinkError((e as Error).message);
     } finally {
       setLinkBusy(false);
     }
-  }, [addUpload]);
+  }, [addUpload, noteArchive]);
 
   // Paste anywhere: files / images, or a link when not typing in a field.
   useEffect(() => {

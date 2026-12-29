@@ -15,7 +15,7 @@ from pathlib import Path
 from fastapi import HTTPException, UploadFile
 from PIL import Image
 
-from . import config, imagework, pdfwork
+from . import archivework, config, imagework, pdfwork
 from .safe_env import safe_env
 
 log = logging.getLogger("pfh.convert")
@@ -36,10 +36,19 @@ def _slots() -> asyncio.Semaphore:
     return sem
 
 
+ARCHIVE_EXT = archivework.ARCHIVE_EXT
+
+
+def archives_supported() -> bool:
+    return shutil.which("bsdtar") is not None
+
+
 def allowed_extensions() -> list[str]:
     s = {".pdf"} | IMAGE_EXT
     if config.SOFFICE:
         s |= OFFICE_EXT
+    if archives_supported():
+        s |= ARCHIVE_EXT
     return sorted(s)
 
 

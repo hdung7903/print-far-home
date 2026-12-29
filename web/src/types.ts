@@ -95,6 +95,16 @@ export type Upload = {
   created_at: number;
   expires_at: number;
   office?: OfficeInfo | null;
+  /** Only on the response to uploading a ZIP/RAR/7z: this upload is its first printable file. */
+  archive?: ArchiveInfo;
+};
+
+export type ArchiveInfo = {
+  name: string;
+  added: number;
+  skipped: { name: string; reason: string }[];
+  skipped_total: number;
+  uploads: Upload[];
 };
 
 export type OfficeScaling = "original" | "fit_width" | "one_page" | "actual";

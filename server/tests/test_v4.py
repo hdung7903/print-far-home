@@ -330,7 +330,7 @@ def test_type_detection(tmp_path):
     pptx = _zip(tmp_path, "p", {"[Content_Types].xml": "...presentationml.presentation.main+xml"})
     odt = _zip(tmp_path, "o", {"mimetype": "application/vnd.oasis.opendocument.text"})
     plain_zip = _zip(tmp_path, "z", {"a.txt": "hi"})
-    assert [sniff_ext(f) for f in (docx, xlsx, pptx, odt, plain_zip)] == [".docx", ".xlsx", ".pptx", ".odt", None]
+    assert [sniff_ext(f) for f in (docx, xlsx, pptx, odt, plain_zip)] == [".docx", ".xlsx", ".pptx", ".odt", ".zip"]
     pdf = tmp_path / "pdf"
     pdf.write_bytes(make_pdf())
     png = tmp_path / "png"

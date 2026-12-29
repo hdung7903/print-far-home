@@ -1,5 +1,9 @@
 # Changelog
 
+## Chưa phát hành
+- **In file trong file nén**: nhận `.zip`, `.rar`, `.7z` (cả khi tải lên lẫn dán link, nhận ra cả link có tên chung chung nhờ nội dung file). Mỗi file in được bên trong (PDF, ảnh, Word, Excel...) thành một mục riêng như vừa tải lên; web báo "Đã giải nén N file từ ..., bỏ qua M (không in được)". Giải nén chạy trong tiến trình riêng bị giới hạn (không mạng, giới hạn bộ nhớ, dung lượng, thời gian, tối đa 1000 mục liệt kê và 30 file, tổng `ARCHIVE_MAX_TOTAL_MB` mặc định 500 MB, `ARCHIVE_TIMEOUT` mặc định 120 giây); chỉ lấy file thường, bỏ qua thư mục, symlink, file nén lồng nhau, rác macOS/Windows (`__MACOSX`, `._*`, `.DS_Store`, `Thumbs.db`, `~$*`), không tin đường dẫn trong file nén, tên tiếng Việt NFD được chuẩn hóa về NFC, thứ tự theo tên (0., 1., 2.1., 10.). File nén có mật khẩu báo rõ. Docker image cài thêm `libarchive-tools` (bsdtar).
+- **Link OpenList**: link chia sẻ `/@s/...` và link trang file `/Files/...` (khi máy chủ OpenList cho khách xem) tải được qua API công khai; link trang cần đăng nhập báo cách lấy link "Sao chép liên kết" (`/d/...?sign=...`) hoặc dùng "Chia sẻ"; link chia sẻ thư mục hoặc có mật khẩu báo rõ.
+
 ## v2.9.1
 - **Link `blob:` (Facebook, Messenger...)**: dán link `blob:`/`data:`/`file:`/`content:`/`filesystem:` (chỉ tồn tại trong trình duyệt/app trên máy người dùng) giờ báo ngay trên web, không gửi lên máy chủ, kèm cách làm: nhấn giữ → Lưu ảnh/Tải xuống rồi Chọn file, hoặc Chia sẻ → In với Print Far Home. Máy chủ cũng từ chối các link này với cùng thông báo.
 - **Link bài/ảnh Facebook** (mọi tên con `facebook.com`/`fb.com` trừ `l.`/`lm.facebook.com`, `fb.watch`, `fb.me`; cả khi link khác chuyển hướng tới Facebook): báo cần đăng nhập Facebook kèm cách lưu ảnh, không gọi mạng. Ảnh `fbcdn.net` vẫn tải thẳng như cũ.
