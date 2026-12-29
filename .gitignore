@@ -9,3 +9,5 @@ web/dist/
 dist/
 playwright-report-real/
 e2e-real-artifacts/
+build/
+*.egg-info/

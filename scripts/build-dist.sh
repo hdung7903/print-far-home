@@ -23,7 +23,7 @@ STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/pfh-agent"
 # copy then prune, so we do not depend on GNU tar --transform (works on macOS too)
-(cd "$ROOT/agent" && tar -cf - --exclude=tests --exclude=__pycache__ --exclude=.pytest_cache --exclude='*.pyc' --exclude='*.egg-info' .) \
+(cd "$ROOT/agent" && tar -cf - --exclude=tests --exclude=__pycache__ --exclude=.pytest_cache --exclude='*.pyc' --exclude='*.egg-info' --exclude=./build .) \
   | (cd "$STAGE/pfh-agent" && tar -xf -)
 (cd "$STAGE" && tar -czf "$OUT/pfh_agent.tar.gz" pfh-agent)
 # wheel for self-update (installed with --no-deps --no-index: no setuptools needed on the agent machine)
