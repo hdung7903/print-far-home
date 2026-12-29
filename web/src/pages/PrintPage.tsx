@@ -17,6 +17,7 @@ import { takeShared } from "../shareInbox";
 import { cn, extOf, firstUrl, formatSize, looksLikeUrl } from "../util";
 import { useDesktop } from "../hooks";
 import type { PrinterSelection } from "../printerSelect";
+import { pkey } from "../components/PrinterSheet";
 
 const LS_OPTS = "pfh.options.v2";
 
@@ -50,6 +51,7 @@ export default function PrintPage({ me, ps }: { me: Me; ps: PrinterSelection }) 
   const [barH, setBarH] = useState(0);
   const [leaving, setLeaving] = useState(false);
   const [showLink, setShowLink] = useState(false);
+  const [asideDrag, setAsideDrag] = useState(false);
   const stored = useRef(loadOpts());
   const touched = useRef(!!stored.current);
   const [items, setItems] = useState<Item[]>([]);
@@ -245,6 +247,7 @@ export default function PrintPage({ me, ps }: { me: Me; ps: PrinterSelection }) 
     const empty = ready.find((i) => effectivePages({ ...eff, page_ranges: i.ranges }, i.upload!.pages).length === 0);
     if (empty) { toast.error(`"${empty.name}": không có trang nào để in. Kiểm tra mục Trang cần in`); return; }
     localStorage.setItem(LS_OPTS, JSON.stringify({ ...opts, page_ranges: "" }));
+    localStorage.setItem("pfh.printer", pkey(selected));
     setBusy(true);
     const created: { id: string; name: string }[] = [];
     const doneUids: number[] = [];
@@ -401,7 +404,8 @@ export default function PrintPage({ me, ps }: { me: Me; ps: PrinterSelection }) 
 
   // Phones: files are tabs above the paper.
   const tabs = (
-    <ul className="flex gap-2 overflow-x-auto px-4 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Danh sách file">
+    <>
+    <ul className="flex gap-2 overflow-x-auto px-4 pt-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Danh sách file">
       {items.map((it) => {
         const active = current?.uid === it.uid;
         return (
@@ -423,13 +427,12 @@ export default function PrintPage({ me, ps }: { me: Me; ps: PrinterSelection }) 
           </li>
         );
       })}
-      <li className="shrink-0">
-        <button className="btn-ghost h-12" onClick={pick}><Plus className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} />Thêm file</button>
-      </li>
-      <li className="shrink-0">
-        <button className="btn-ghost h-12" aria-expanded={showLink || !!linkError || linkBusy} onClick={() => setShowLink((v) => !v)}><Link2 className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} />Dán link</button>
-      </li>
     </ul>
+    <div className="flex gap-2 px-4 pb-1 pt-2">
+      <button className="btn-ghost btn-sm !min-h-[44px]" onClick={pick}><Plus className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} />Thêm file</button>
+      <button className="btn-ghost btn-sm !min-h-[44px]" aria-expanded={showLink || !!linkError || linkBusy} onClick={() => setShowLink((v) => !v)}><Link2 className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} />Dán link</button>
+    </div>
+    </>
   );
 
   // Desktop: files are a list in the side panel.
@@ -496,7 +499,13 @@ export default function PrintPage({ me, ps }: { me: Me; ps: PrinterSelection }) 
             {stageSheet}
           </div>
         </section>
-        <aside aria-label="File và tùy chọn in" className="flex min-h-0 flex-col border-l border-rule bg-paper">
+        <aside
+          aria-label="File và tùy chọn in"
+          className={cn("flex min-h-0 flex-col border-l border-rule bg-paper", asideDrag && "ring-2 ring-inset ring-ink")}
+          onDragOver={(e) => { e.preventDefault(); setAsideDrag(true); }}
+          onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setAsideDrag(false); }}
+          onDrop={(e) => { e.preventDefault(); setAsideDrag(false); addFiles(Array.from(e.dataTransfer.files)); }}
+        >
           <div className="min-h-0 flex-1 space-y-6 overflow-y-auto p-5">
             <section className="space-y-3">
               <div className="flex items-center justify-between">

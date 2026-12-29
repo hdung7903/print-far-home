@@ -63,8 +63,8 @@ export function Seg<T extends string | number>({ value, onChange, options, label
           key={String(o.v)} type="button" role="radio" aria-checked={value === o.v}
           disabled={disabled || o.disabled} title={o.title} onClick={() => onChange(o.v)}
           className={cn(
-            "flex min-h-[40px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[4px] px-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40",
-            value === o.v ? "bg-paper font-semibold text-graphite shadow-[0_1px_2px_rgba(35,39,46,.18)]" : "text-pencil-deep hover:text-graphite",
+            "flex min-h-[44px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[4px] px-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+            value === o.v ? "border-[1.5px] border-graphite bg-paper font-semibold text-graphite shadow-[0_1px_2px_rgba(35,39,46,.18)]" : "border-[1.5px] border-transparent text-pencil-deep hover:text-graphite",
           )}
         >{o.label}</button>
       ))}
@@ -110,7 +110,7 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
       type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)}
       className="group flex h-[44px] w-[52px] shrink-0 items-center justify-center disabled:opacity-45"
     >
-      <span className={cn("relative h-6 w-10 rounded-full border transition-colors", checked ? "border-ink bg-ink" : "border-rule bg-sunken")}>
+      <span className={cn("relative h-6 w-10 rounded-full border transition-colors", checked ? "border-ink bg-ink" : "border-rule-strong bg-sunken")}>
         <span className={cn("absolute top-[3px] h-4 w-4 rounded-full transition-all", checked ? "left-[19px] bg-on-ink" : "left-[3px] bg-pencil")} />
       </span>
     </button>

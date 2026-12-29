@@ -10,7 +10,13 @@ async function parseError(res: Response): Promise<string> {
   try {
     const data = await res.json();
     if (data && typeof data.detail === "string") return data.detail;
-    if (data && Array.isArray(data.detail)) return data.detail.map((d: { msg?: string }) => d.msg).join("; ");
+    if (data && Array.isArray(data.detail)) {
+      // Validation errors come back as a list of English messages; show a short Vietnamese one.
+      const types = data.detail.map((d: { type?: string }) => d.type ?? "");
+      if (types.some((t: string) => t.includes("too_long"))) return "Nội dung quá dài";
+      if (types.some((t: string) => t.includes("missing"))) return "Thiếu thông tin cần thiết";
+      return "Thông tin gửi lên chưa hợp lệ";
+    }
   } catch {
     /* ignore */
   }

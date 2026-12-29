@@ -1,8 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ClipboardPaste, FileUp, Smartphone } from "lucide-react";
-import { cn, detectPlatform, isLocalUrl, looksLikeUrl } from "../util";
+import { cn, detectPlatform, firstUrl, isLocalUrl, looksLikeUrl } from "../util";
 import { useMedia } from "../hooks";
 import { Spinner } from "./ui";
+
+const MAX_LINK = 2048;
 
 /** True on touch-first devices (no hover, coarse pointer): drag-and-drop / Ctrl+V wording does not apply. */
 export const useCoarse = () => useMedia("(pointer: coarse) and (hover: none)");
@@ -45,8 +47,9 @@ export function LinkRow({ onLink, linkBusy, linkError, clearLinkError, linkValue
 }) {
   const local = isLocalUrl(linkValue);
   const invalid = linkValue.trim() !== "" && !looksLikeUrl(linkValue);
-  const [canPaste, setCanPaste] = useState(() => typeof navigator !== "undefined" && typeof navigator.clipboard?.readText === "function");
-  useEffect(() => { setCanPaste(typeof navigator.clipboard?.readText === "function"); }, []);
+  // Only hide Dán when the browser cannot read the clipboard at all; a refusal just shows a hint.
+  const canPaste = typeof navigator !== "undefined" && typeof navigator.clipboard?.readText === "function";
+  const [note, setNote] = useState("");
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,37 +58,42 @@ export function LinkRow({ onLink, linkBusy, linkError, clearLinkError, linkValue
     void onLink(v);
   };
   const paste = async () => {
+    setNote("");
+    let t = "";
     try {
-      const t = (await navigator.clipboard.readText()).trim();
-      if (!t) return;
-      setLinkValue(t);
-      if (linkError) clearLinkError();
-      // One tap from Zalo to file: a link on the clipboard is fetched straight away.
-      if (looksLikeUrl(t) && !linkBusy) void onLink(t);
+      t = (await navigator.clipboard.readText()).trim();
     } catch {
-      setCanPaste(false);  // denied: the button becomes "Lấy file", the field still takes a normal paste
+      setNote("Không đọc được bộ nhớ tạm, hãy nhấn giữ ô và chọn Dán");
+      return;
     }
+    const u = looksLikeUrl(t) ? t : firstUrl(t);
+    if (!u) { setNote("Bộ nhớ tạm không có link"); return; }
+    if (u.length > MAX_LINK) { setNote("Link quá dài"); return; }
+    setLinkValue(u);
+    if (linkError) clearLinkError();
+    // One tap from Zalo to file: a link on the clipboard is fetched straight away.
+    if (!linkBusy) void onLink(u);
   };
   const pasteMode = canPaste && !linkValue.trim() && !linkBusy;
 
   return (
     <form onSubmit={submit} className={cn("space-y-2", className)} aria-busy={linkBusy}>
       <label htmlFor="link-in" className="sr-only">Dán link</label>
-      <div className={cn("flex items-center rounded border bg-paper focus-within:ring-2 focus-within:ring-ink", (linkError || invalid) ? "border-err" : "border-rule")}>
+      <div className={cn("flex items-center rounded border bg-paper focus-within:ring-2 focus-within:ring-ink", (linkError || invalid) ? "border-err" : "border-rule-strong")}>
         <input
           id="link-in" type="url" inputMode="url" autoComplete="off" autoCapitalize="off" spellCheck={false}
           className="input !min-h-[48px] min-w-0 flex-1 !border-0 bg-transparent focus-visible:!outline-none"
-          placeholder="Dán link file" value={linkValue} disabled={linkBusy}
+          placeholder="Dán link file" maxLength={MAX_LINK} value={linkValue} disabled={linkBusy}
           aria-invalid={!!linkError || invalid} aria-describedby={linkError ? "link-hint link-err" : "link-hint"}
-          onChange={(e) => { setLinkValue(e.target.value); if (linkError) clearLinkError(); }}
+          onChange={(e) => { setLinkValue(e.target.value); setNote(""); if (linkError) clearLinkError(); }}
         />
         {pasteMode ? (
           <button type="button" onClick={() => void paste()} aria-label="Dán từ bộ nhớ tạm"
-            className="m-1 flex min-h-[40px] shrink-0 items-center gap-1.5 rounded bg-sunken px-3 text-sm font-semibold text-graphite hover:bg-rule/60">
+            className="m-0.5 flex min-h-[44px] shrink-0 items-center gap-1.5 rounded bg-sunken px-3 text-sm font-semibold text-graphite hover:bg-rule/60">
             <ClipboardPaste className="h-4 w-4" aria-hidden strokeWidth={1.75} />Dán
           </button>
         ) : (
-          <button className="m-1 flex min-h-[40px] shrink-0 items-center gap-1.5 rounded bg-sunken px-3 text-sm font-semibold text-graphite hover:bg-rule/60 disabled:cursor-not-allowed disabled:opacity-45" disabled={linkBusy || !linkValue.trim() || invalid}>
+          <button className="m-0.5 flex min-h-[44px] shrink-0 items-center gap-1.5 rounded bg-sunken px-3 text-sm font-semibold text-graphite hover:bg-rule/60 disabled:cursor-not-allowed disabled:opacity-45" disabled={linkBusy || !linkValue.trim() || invalid}>
             {linkBusy ? <><Spinner /> Đang tải</> : "Lấy file"}
           </button>
         )}
@@ -94,7 +102,8 @@ export function LinkRow({ onLink, linkBusy, linkError, clearLinkError, linkValue
       {linkBusy && <p className="text-sm text-pencil" role="status">Đang tải file từ link, có thể mất vài giây...</p>}
       {invalid && !linkBusy && (local
         ? <p role="alert" className="text-sm text-err">Link dạng blob:, data:, file: chỉ tồn tại trong trình duyệt hoặc app đang mở (Facebook, Messenger...), máy in không mở được. Nhấn giữ ảnh/file, chọn Lưu ảnh hoặc Tải xuống, rồi bấm Chọn file. Với Facebook/Messenger có thể dùng Chia sẻ, chọn In với Print Far Home.</p>
-        : <p className="text-sm text-err">Link phải bắt đầu bằng http:// hoặc https://</p>)}
+        : <p role="alert" className="text-sm text-err">Link phải bắt đầu bằng http:// hoặc https://</p>)}
+      {note && <p role="status" className="text-sm text-pencil-deep">{note}</p>}
       {linkError && <p id="link-err" role="alert" className="text-sm text-err">{linkError}</p>}
     </form>
   );

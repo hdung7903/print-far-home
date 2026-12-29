@@ -64,7 +64,7 @@ export default function PaperPreview({ upload, opts, leaving }: { upload: Upload
   const caption = `${opts.media}, giấy ${orient === "portrait" ? "dọc" : "ngang"}${pps > 1 ? `, ${pps} trang trên 1 mặt` : ""}`;
 
   return (
-    <div className="flex w-full min-w-0 justify-center gap-4 [--ph:max(240px,calc(100dvh-405px))] lg:[--ph:calc(100dvh-var(--bar-h)-185px)]" onKeyDown={(e) => { if (e.key === "ArrowLeft") go(-1); if (e.key === "ArrowRight") go(1); }}>
+    <div className="flex w-full min-w-0 justify-center gap-4 [--ph:max(240px,calc(100dvh-465px))] lg:[--ph:calc(100dvh-var(--bar-h)-185px)]" onKeyDown={(e) => { if (e.key === "ArrowLeft") go(-1); if (e.key === "ArrowRight") go(1); }}>
       {desktop && sheets.length > 1 && (
         <ul aria-label="Các tờ" className="flex shrink-0 max-h-[calc(100dvh-var(--bar-h)-185px)] w-[76px] flex-col gap-3 overflow-y-auto pb-2 pr-1 [scrollbar-width:thin]">
           {sheets.map((sh, i) => {
@@ -138,7 +138,7 @@ export default function PaperPreview({ upload, opts, leaving }: { upload: Upload
 
       <p className="flex flex-wrap items-center justify-center gap-x-3 text-sm text-pencil-deep">
         <span>{caption}{sheets.length > 1 ? ". Vuốt để đổi tờ." : "."}</span>
-        <a className="inline-flex min-h-[36px] items-center gap-1 underline-offset-2 hover:underline" href={pdfUrl(upload.id)} target="_blank" rel="noreferrer">
+        <a className="inline-flex min-h-[44px] items-center gap-1 underline-offset-2 hover:underline" href={pdfUrl(upload.id)} target="_blank" rel="noreferrer">
           Mở PDF <ExternalLink className="h-3.5 w-3.5" aria-hidden strokeWidth={1.75} />
         </a>
       </p>

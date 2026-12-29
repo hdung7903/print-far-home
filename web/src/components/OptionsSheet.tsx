@@ -35,7 +35,7 @@ export function OptionsForm({ opts, set, patch, printer, current, policy, onOffi
 
   const rangeField = (
       <Field label="Trang cần in (để trống = tất cả)" hint={rangeBad || inline ? undefined : "Hoặc bấm vào trang bên dưới để bỏ chọn"}>
-        <input className={cn("input", rangeBad && "!border-err")} placeholder="Ví dụ: 1-3,5" value={opts.page_ranges} aria-invalid={rangeBad}
+        <input aria-label="Trang cần in" className={cn("input", rangeBad && "!border-err")} placeholder="Ví dụ: 1-3,5" value={opts.page_ranges} aria-invalid={rangeBad}
           onChange={(e) => set("page_ranges", e.target.value)} />
         {rangeBad && <p role="alert" className="mt-1 text-xs text-err">Trang in không hợp lệ. Ví dụ: 1-3,5</p>}
       </Field>
@@ -65,7 +65,7 @@ export function OptionsForm({ opts, set, patch, printer, current, policy, onOffi
 
       <Field label="Số bản" hint={maxCopies < 99 ? `Chủ máy giới hạn tối đa ${maxCopies} bản mỗi lệnh` : undefined}>
         <div className="flex items-center gap-3">
-          <div className="flex items-center rounded border border-rule">
+          <div className="flex items-center rounded border border-rule-strong">
             <button className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0" aria-label="Giảm số bản" disabled={opts.copies <= 1} onClick={() => set("copies", Math.max(1, opts.copies - 1))}><Minus className="h-4 w-4" aria-hidden strokeWidth={1.75} /></button>
             <input type="number" inputMode="numeric" min={1} max={maxCopies} aria-label="Số bản" value={opts.copies}
               className="h-[44px] w-14 bg-transparent text-center text-base outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"

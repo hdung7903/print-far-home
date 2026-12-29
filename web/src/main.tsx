@@ -18,7 +18,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
       <App />
       <Toaster
         position="top-center" closeButton offset="calc(env(safe-area-inset-top) + 8px)"
-        toastOptions={{ style: { borderRadius: "10px", fontFamily: "inherit", fontSize: "15px", background: "rgb(var(--surface))", color: "rgb(var(--ink))", border: "1px solid rgb(var(--line-strong))", boxShadow: "none" } }}
+        toastOptions={{ style: { borderRadius: "10px", fontFamily: "inherit", fontSize: "15px", background: "rgb(var(--paper))", color: "rgb(var(--graphite))", border: "1px solid rgb(var(--rule))", boxShadow: "var(--shadow-sheet)" } }}
       />
     </QueryClientProvider>
   </React.StrictMode>,

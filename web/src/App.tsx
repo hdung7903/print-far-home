@@ -62,12 +62,12 @@ export default function App() {
   const [moreOpen, setMoreOpen] = useState(false);
   const [pkOpen, setPkOpen] = useState(false);
   const [printerOpen, setPrinterOpen] = useState(false);
-  const ps = usePrinterSelection(!!role);
   const dash = useQuery({ queryKey: ["dashboard"], queryFn: api.dashboard, enabled: role === "admin", refetchInterval: 10000, retry: false });
   const pendingCount = dash.data?.pending_approval ?? 0;
   const scanners = useQuery({ queryKey: ["scanners"], queryFn: api.scanners, enabled: !!role, refetchInterval: 30000, retry: false });
   const canScan = !!scanners.data?.allowed && scanners.data.scanners.length > 0;
   const [view, setViewState] = useState<View>(() => viewFromHash(role));
+  const ps = usePrinterSelection(!!role, view === "print");
 
   useEffect(() => {
     setUnauthHandler(() => {
@@ -161,7 +161,7 @@ export default function App() {
     <div className="min-h-[100dvh]">
       <header className="sticky top-0 z-30 border-b border-rule bg-paper pt-[env(safe-area-inset-top)]">
         <div className="mx-auto flex h-bar max-w-[1760px] items-center gap-2 px-4 lg:gap-6 lg:px-6">
-          <a href={`#/${home}`} aria-label="Print Far Home" className="flex shrink-0 items-center rounded text-lg font-bold tracking-tight text-graphite">
+          <a href={`#/${home}`} aria-label="Print Far Home" className="flex shrink-0 items-center rounded text-lg font-semibold tracking-tight text-graphite">
             <Wordmark />
           </a>
           {isAdmin && <span className="badge tone-mute max-lg:hidden">Quản trị</span>}
@@ -180,11 +180,11 @@ export default function App() {
             {printView && <PrinterChip printer={ps.selected} onClick={() => setPrinterOpen(true)} className="max-w-[46vw] lg:max-w-[320px]" />}
             {!isAdmin && me.data.person && <span className="ml-2 max-w-[160px] truncate text-sm text-pencil max-lg:hidden">{me.data.person.name}</span>}
             {pkOk && (
-              <button onClick={() => setPkOpen(true)} className="btn-quiet !min-h-[44px] !min-w-[40px] !px-0 text-pencil" aria-label="Passkey của tôi">
+              <button onClick={() => setPkOpen(true)} className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0 text-pencil" aria-label="Passkey của tôi">
                 <KeyRound className="h-5 w-5" aria-hidden strokeWidth={1.75} />
               </button>
             )}
-            <button onClick={logout} className="btn-quiet !min-h-[44px] !min-w-[40px] !px-0 text-pencil" aria-label="Đăng xuất">
+            <button onClick={logout} className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0 text-pencil" aria-label="Đăng xuất">
               <LogOut className="h-5 w-5" aria-hidden strokeWidth={1.75} />
             </button>
           </div>

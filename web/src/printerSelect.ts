@@ -7,8 +7,8 @@ import type { Printer } from "./types";
 const LS_PRINTER = "pfh.printer";
 
 /** Which printer the person prints to. Lives above the pages so the top bar can show and change it. */
-export function usePrinterSelection(enabled: boolean) {
-  const printers = useQuery({ queryKey: ["printers"], queryFn: api.printers, refetchInterval: 5000, enabled });
+export function usePrinterSelection(enabled: boolean, onPrintView = true) {
+  const printers = useQuery({ queryKey: ["printers"], queryFn: api.printers, refetchInterval: onPrintView ? 5000 : 30000, enabled });
   const [sel, setSel] = useState<string>(() => localStorage.getItem(LS_PRINTER) ?? "");
   const list = useMemo(() => printers.data ?? [], [printers.data]);
 

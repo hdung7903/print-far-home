@@ -16,7 +16,7 @@ Nguồn token: `web/src/styles/tokens.css` (biến CSS), nối vào Tailwind ở
 
 Độ tương phản: mực trên trắng và trắng trên mực 9.6:1; pencil trên trắng 4.8:1; pencil-deep trên desk 6.1:1.
 
-- Font: Be Vietnam Pro 400/500/600/700, tự host (`web/src/styles/fonts.css`, chỉ subset latin + vietnamese, chỉ woff2). Số `tabular-nums`.
+- Font: Be Vietnam Pro 400/500/600, tự host (`web/src/styles/fonts.css`, chỉ subset latin + vietnamese, chỉ woff2). Số `tabular-nums`.
 - Cỡ chữ: 14 (`xs`, `sm`) / 16 (`base`, chữ thân) / 18 (`lg`) / 22 (`xl`) / 28 (`3xl`) / 36 (`4xl`).
 - Bo góc: nút và ô nhập 10px; tờ giấy 2px (`rounded-paper`) với bóng giấy `shadow-sheet`.
 - Vùng chạm >= 44px; ô nhập 16px trên cảm ứng; vòng focus mực tím 2px.

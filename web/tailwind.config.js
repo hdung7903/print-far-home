@@ -34,7 +34,7 @@ export default {
         sunken: c("sunken"),
         graphite: c("graphite"),
         pencil: { DEFAULT: c("pencil"), deep: c("pencil-deep") },
-        rule: c("rule"),
+        rule: { DEFAULT: c("rule"), strong: c("rule-strong") },
         ink: { DEFAULT: c("ink"), hover: c("ink-hover"), tint: c("ink-tint") },
         "on-ink": c("on-ink"),
         ok: { DEFAULT: c("ok"), text: c("ok-text"), soft: c("ok-soft") },

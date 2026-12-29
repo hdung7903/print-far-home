@@ -19,13 +19,19 @@ test('print page: upload PDF, preview, options, copies, print', async ({ page })
   await expect(page.getByRole('img', { name: 'Trang 1' }).first()).toBeVisible();
   await expect(page.getByText(/Tờ 1\//)).toBeVisible();
 
-  await page.getByRole('button', { name: 'Tùy chọn in' }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole('button', { name: 'Tăng số bản' }).click();
-  await expect(dialog.getByLabel('Số bản', { exact: true })).toHaveValue('2');
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
+  if ((page.viewportSize()?.width ?? 0) >= 1024) {
+    // Desktop: the options are an inline form in the side panel, no dialog.
+    await page.getByRole('button', { name: 'Tăng số bản' }).click();
+    await expect(page.getByLabel('Số bản', { exact: true })).toHaveValue('2');
+  } else {
+    await page.getByRole('button', { name: 'Tùy chọn in' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Tăng số bản' }).click();
+    await expect(dialog.getByLabel('Số bản', { exact: true })).toHaveValue('2');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+  }
 
   const printBtn = page.getByRole('main').getByRole('button', { name: 'In', exact: true });
   await expect(printBtn).toBeEnabled();
@@ -115,8 +121,26 @@ test('iPhone page: self-build shortcut guide when no iCloud link is set', async 
 test('archive upload: unpacked files become items and a toast reports skips', async ({ page }) => {
   await login(page);
   await page.locator('input[type=file]').first().setInputFiles({ name: 'bai-tap.rar', mimeType: 'application/octet-stream', buffer: Buffer.from('Rar!\x1a\x07\x01\x00fake') });
-  await expect(page.getByText('Đã giải nén 3 file từ bai-tap.rar, bỏ qua 2 (không in được)')).toBeVisible();
+  const toast = page.getByText('Đã giải nén 3 file từ bai-tap.rar, bỏ qua 2 (không in được)');
+  await expect(toast).toBeVisible();
+  // Regression: toasts once used removed CSS variables and rendered transparent.
+  const bg = await page.locator('[data-sonner-toast]').first().evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(bg).toBe('rgb(255, 255, 255)');
   const list = page.getByRole('list', { name: 'Danh sách file' });
   await expect(list.getByText('Bai-tap-1.pdf')).toBeVisible();
   await expect(list.getByText('Bai-tap-3.pdf')).toBeVisible();
+});
+
+test('share handoff: #/print?upload=a,b adds both files', async ({ page }) => {
+  await login(page);
+  const ids: string[] = [];
+  for (const name of ['mot.pdf', 'hai.pdf']) {
+    const r = await page.request.post('/api/uploads/url', { data: { url: `https://example.com/${name}` } });
+    expect(r.ok()).toBeTruthy();
+    ids.push((await r.json()).upload.id);
+  }
+  await page.goto(`/#/print?upload=${ids.join(',')}`);
+  const list = page.getByRole('list', { name: 'Danh sách file' });
+  await expect(list.getByText('mot.pdf')).toBeVisible();
+  await expect(list.getByText('hai.pdf')).toBeVisible();
 });

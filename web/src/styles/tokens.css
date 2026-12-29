@@ -9,6 +9,7 @@
   --pencil: 107 114 128;      /* #6B7280 chữ phụ trên giấy (4.8:1 trên trắng) */
   --pencil-deep: 75 85 99;    /* #4B5563 chữ phụ nằm trực tiếp trên bàn (5.6:1 trên desk) */
   --rule: 205 211 218;        /* #CDD3DA */
+  --rule-strong: 154 163 173; /* #9AA3AD viền ô nhập, công tắc (3:1 trên giấy) */
   --ink: 74 46 160;           /* #4A2EA0 mực tím (9.6:1 với chữ trắng) */
   --ink-hover: 59 35 132;     /* #3B2384 */
   --ink-tint: 238 234 248;    /* #EEEAF8 */
