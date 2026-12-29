@@ -66,7 +66,7 @@ def _action_bad(a, depth: int = 0) -> bool:
         return any(_action_bad(x, depth + 1) for x in a)
     if not isinstance(a, DictionaryObject):
         return False
-    if depth > 20 or a.get("/S") in BAD_ACTIONS or "/JS" in a or "/JavaScript" in a:
+    if depth > 20 or _obj(a.get("/S")) in BAD_ACTIONS or "/JS" in a or "/JavaScript" in a:
         return True
     return "/Next" in a and _action_bad(a["/Next"], depth + 1)
 
@@ -118,7 +118,12 @@ def sanitize(writer: PdfWriter) -> None:
         if isinstance(o, DictionaryObject) and "/First" in o:
             _walk_outlines(o["/First"], set())
     for page in writer.pages:
-        page.pop("/AA", None)
+        for k in ("/AA", "/AF"):
+            page.pop(k, None)
+        node, depth = _obj(page.get("/Parent")), 0
+        while isinstance(node, DictionaryObject) and depth < 64:  # /AA on /Pages tree nodes (non-standard, cheap to drop)
+            node.pop("/AA", None)
+            node, depth = _obj(node.get("/Parent")), depth + 1
         annots = _obj(page.get("/Annots"))
         if annots is None:
             continue
@@ -126,10 +131,11 @@ def sanitize(writer: PdfWriter) -> None:
         for ref in annots:
             a = _obj(ref)
             if isinstance(a, DictionaryObject):
-                if a.get("/Subtype") in BAD_ANNOTS or "/RichMediaContent" in a:
+                if _obj(a.get("/Subtype")) in BAD_ANNOTS or "/RichMediaContent" in a:
                     continue
                 _clean_holder(a)
-                a.pop("/EF", None)
+                for k in ("/EF", "/FS", "/AF"):
+                    a.pop(k, None)
             keep.append(ref)
         page[NameObject("/Annots")] = keep
     writer.compress_identical_objects(remove_duplicates=False, remove_unreferenced=True)  # drop the unlinked JS/file objects

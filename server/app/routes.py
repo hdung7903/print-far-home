@@ -814,7 +814,7 @@ async def share(request: Request, file: UploadFile | None = File(None), url: str
     if file is not None and file.filename:
         upload = await ingest_upload(file.filename, owner, _file_saver(file), sniff=True, source="share")
     else:
-        upload = await import_from_url(link, owner)
+        upload = await import_from_url(link, owner, source="share")
     ids = [upload["id"]] + [u["id"] for u in (upload.get("archive") or {}).get("uploads", [])]
     h = devicetokens.new_handoff(owner, t["role"], ",".join(ids), creator=t.get("created_by", ""))  # all unpacked files
     base = str(request.base_url).rstrip("/") if t["role"] == "admin" else (config.PUBLIC_URL or str(request.base_url).rstrip("/"))
@@ -894,7 +894,7 @@ async def set_upload_office(upload_id: str, body: OfficeBody, p: dict = Depends(
         uploads.make_room(r["size"] + 1024 * 1024, protect=upload_id)
         dest = await officeprep.rerender(upload_id, selected, body.scaling)
         try:
-            pages, orient = await convert.run_pdf(pdfwork.w_inspect, str(dest))
+            pages, orient = await convert.run_pdf(pdfwork.w_sanitize, str(dest))
         except HTTPException:
             dest.unlink(missing_ok=True)
             raise

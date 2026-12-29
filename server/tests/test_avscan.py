@@ -493,3 +493,42 @@ def test_upload_stores_sanitized_pdf():
         raw = Path(up["file_path"]).read_bytes()
         assert not any(k in raw for k in FORBIDDEN)
     assert config.UPLOADS_DIR.exists()
+
+
+def indirect_evil_pdf() -> bytes:
+    """Action type and annotation subtype given as indirect objects; page /AF and /AA on the /Pages node."""
+    from pypdf import PdfWriter
+    from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject, NumberObject, TextStringObject
+    w = PdfWriter()
+    w.add_blank_page(200, 300)
+    rect = ArrayObject([NumberObject(0), NumberObject(0), NumberObject(5), NumberObject(5)])
+    launch = DictionaryObject({NameObject("/S"): w._add_object(NameObject("/Launch")), NameObject("/F"): TextStringObject("calc.exe")})
+    link = DictionaryObject({NameObject("/Type"): NameObject("/Annot"), NameObject("/Subtype"): NameObject("/Link"),
+                             NameObject("/Rect"): rect, NameObject("/A"): launch})
+    ef = DecodedStreamObject()
+    ef.set_data(b"PFHEMBEDDEDBYTES")
+    fs = DictionaryObject({NameObject("/Type"): NameObject("/Filespec"), NameObject("/F"): TextStringObject("a.exe"),
+                           NameObject("/EF"): DictionaryObject({NameObject("/F"): w._add_object(ef)})})
+    att = DictionaryObject({NameObject("/Type"): NameObject("/Annot"), NameObject("/Subtype"): w._add_object(NameObject("/FileAttachment")),
+                            NameObject("/Rect"): rect, NameObject("/FS"): w._add_object(fs)})
+    page = w.pages[0]
+    page[NameObject("/Annots")] = ArrayObject([w._add_object(link), w._add_object(att)])
+    page[NameObject("/AF")] = ArrayObject([w._add_object(fs)])
+    page["/Parent"].get_object()[NameObject("/AA")] = DictionaryObject({NameObject("/O"): DictionaryObject({
+        NameObject("/S"): NameObject("/JavaScript"), NameObject("/JS"): TextStringObject("app.alert(2)")})})
+    b = io.BytesIO()
+    w.write(b)
+    return b.getvalue()
+
+
+def test_sanitize_resolves_indirect_names_and_page_level_files(tmp_path):
+    from app import pdfprep
+    raw0 = indirect_evil_pdf()
+    for k in (b"/Launch", b"PFHEMBEDDEDBYTES", b"/JS", b"/AF"):
+        assert k in raw0, k
+    p = tmp_path / "i.pdf"
+    p.write_bytes(raw0)
+    assert pdfprep.sanitize_file(p)[0] == 1
+    raw = p.read_bytes()
+    for k in (b"/Launch", b"calc.exe", b"PFHEMBEDDEDBYTES", b"/FileAttachment", b"/JS", b"/JavaScript", b"/AF", b"/AA"):
+        assert k not in raw, k

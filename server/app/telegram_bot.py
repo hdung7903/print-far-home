@@ -279,7 +279,7 @@ async def _ingest_url(chat_id: int, p: dict, url: str) -> None:
     if not devicetokens.rate_ok(p["owner"]):
         return await send(chat_id, "Bạn gửi quá nhanh (tối đa 10 lần mỗi phút), thử lại sau ít phút.")
     try:
-        up = await routes.import_from_url(url, p["owner"])
+        up = await routes.import_from_url(url, p["owner"], source="telegram")
     except Exception as e:
         if not isinstance(e, HTTPException):
             log.warning("telegram link import failed: %s", type(e).__name__)
