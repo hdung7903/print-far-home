@@ -134,6 +134,11 @@ def sanitize(writer: PdfWriter) -> None:
                 if _obj(a.get("/Subtype")) in BAD_ANNOTS or "/RichMediaContent" in a:
                     continue
                 _clean_holder(a)
+                par, depth, seen = _obj(a.get("/Parent")), 0, set()  # orphan widgets: parent fields need not be in /AcroForm
+                while isinstance(par, DictionaryObject) and depth < 64 and id(par) not in seen:
+                    seen.add(id(par))
+                    _clean_holder(par)
+                    par, depth = _obj(par.get("/Parent")), depth + 1
                 for k in ("/EF", "/FS", "/AF"):
                     a.pop(k, None)
             keep.append(ref)

@@ -1,4 +1,5 @@
 """Hub-side diagnostics appended to the local agent's report."""
+import datetime
 import importlib
 import os
 import platform
@@ -27,6 +28,15 @@ def _admin_access() -> dict:
                 "Đặt ADMIN_PORT=8081, hoặc cài Tailscale và để ADMIN_NETWORKS=tailscale")
 
 
+def _db_age_days(db_date: str) -> float | None:
+    """Age of the clamd signature database ("Mon Dec 28 06:25:39 2026", UTC), None when unparsable."""
+    try:
+        t = datetime.datetime.strptime(db_date.split()[0] + " " + " ".join(db_date.split()[1:]), "%a %b %d %H:%M:%S %Y")
+    except (ValueError, IndexError):
+        return None
+    return (datetime.datetime.utcnow() - t).total_seconds() / 86400
+
+
 def _antivirus() -> dict:
     st = avscan.status()
     if st["mode"] == "off":
@@ -35,8 +45,13 @@ def _antivirus() -> dict:
     label = "bắt buộc" if st["mode"] == "required" else "chỉ cảnh báo"
     if st["ok"]:
         extra = f", CSDL {st['db_date']}" if st["db_date"] else ""
-        sigs = f" ({st['signatures']} bản)" if st["signatures"] else ""
-        return _chk("antivirus", "Quét virus", "ok", f"Quét virus: bật ({label}) · {st['version']}{sigs}{extra}")
+        sigs = f", phiên bản CSDL {st['db_version']}" if st["db_version"] else ""
+        age = _db_age_days(st["db_date"])
+        detail = f"Quét virus: bật ({label}) · {st['version']}{sigs}{extra}"
+        if age is not None and age > 3:
+            return _chk("antivirus", "Quét virus", "warn", detail + f" — CSDL cũ {age:.0f} ngày",
+                        "Kiểm tra container clamav có chạy freshclam và ra được Internet")
+        return _chk("antivirus", "Quét virus", "ok", detail)
     return _chk("antivirus", "Quét virus", "fail" if st["mode"] == "required" else "warn",
                 f"Quét virus: bật ({label}) nhưng lỗi: {st['error']}",
                 "Kiểm tra container clamd đang chạy và CLAMD_HOST / CLAMD_PORT đúng")

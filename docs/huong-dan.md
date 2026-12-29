@@ -33,8 +33,14 @@ Hub không cài ClamAV trong image. ClamAV chạy ở một container riêng (`c
 1. Trong cùng project/environment với hub, thêm một resource mới: **Docker Image** `clamav/clamav:stable`, đặt tên dễ nhớ, ví dụ `clamav`. Không mở cổng ra ngoài (không gắn domain, không publish cổng 3310); hub và clamd phải ở **cùng mạng Docker** (cùng destination/network trong Coolify, chọn "Connect to Predefined Network" cho cả hai nếu cần).
 2. Thêm volume bền vững gắn vào `/var/lib/clamav` để khỏi tải lại cơ sở dữ liệu mẫu virus (khoảng 300 MB) mỗi lần khởi động lại.
 3. Cấp tối thiểu khoảng **1,2 GB RAM** cho container (clamd nạp toàn bộ cơ sở dữ liệu vào bộ nhớ; còn dư thì cập nhật cơ sở dữ liệu mượt hơn). Lần chạy đầu mất vài phút để tải mẫu và nạp, healthcheck xanh khi clamd sẵn sàng.
-4. Đặt biến môi trường cho container clamav: `CLAMD_CONF_StreamMaxLength=100M`, `CLAMD_CONF_MaxFileSize=100M`, `CLAMD_CONF_MaxScanSize=400M`, và nếu máy ít RAM thì `CLAMD_CONF_ConcurrentDatabaseReload=no` (khi cập nhật mẫu virus clamd không nạp bản thứ hai song song, đỡ gấp đôi RAM; đổi lại quét bị chờ vài giây lúc nạp). `StreamMaxLength` phải **lớn hơn hoặc bằng** `MAX_UPLOAD_MB` của hub (mặc định hub 50 MB, clamd mặc định 25 MB nên bắt buộc tăng); file vượt giới hạn này bị clamd từ chối và hub coi là **không quét được** (chặn, không bao giờ coi là sạch). Lưu ý: khi một file *bên trong* file nén vượt `MaxFileSize`/`MaxScanSize`, clamd vẫn trả "OK" mà không quét hết; hub bù lại bằng cách quét riêng từng file đã giải nén.
+4. Đặt biến môi trường cho container clamav: `CLAMD_CONF_StreamMaxLength=100M`, `CLAMD_CONF_MaxFileSize=100M`, `CLAMD_CONF_MaxScanSize=400M`, `CLAMD_CONF_AlertExceedsMax=yes` (clamd báo `Heuristics.Limits.Exceeded` thay vì trả "OK" khi file vượt giới hạn; hub coi đó là **không quét được**, không phải mã độc: 503 ở chế độ `required`, cho qua kèm cảnh báo `av_warn` ở `warn`), và nếu máy ít RAM thì `CLAMD_CONF_ConcurrentDatabaseReload=no` (khi cập nhật mẫu virus clamd không nạp bản thứ hai song song, đỡ gấp đôi RAM; đổi lại quét bị chờ vài giây lúc nạp). `StreamMaxLength` phải **lớn hơn hoặc bằng** `MAX_UPLOAD_MB` của hub (mặc định hub 50 MB, clamd mặc định 25 MB nên bắt buộc tăng); file vượt giới hạn này bị clamd từ chối và hub coi là **không quét được** (chặn, không bao giờ coi là sạch). Lưu ý: khi một file *bên trong* file nén vượt `MaxFileSize`/`MaxScanSize`, clamd vẫn trả "OK" mà không quét hết; hub bù lại bằng cách quét riêng từng file đã giải nén.
 5. Trong biến môi trường của **hub**, đặt `CLAMD_HOST` bằng tên container trong mạng Docker (xem tên nội bộ của resource trên Coolify, thường dạng `<uuid>` hoặc tên bạn đặt) và, nếu cần, `CLAMD_PORT=3310`, rồi triển khai lại hub.
+
+Lưu ý vận hành:
+- Lần khởi động đầu clamd cần vài phút để nạp mẫu virus; trong thời gian đó, ở chế độ `required`, mọi lần tải lên trả 503 "Chưa quét virus được, thử lại sau ít phút." cho tới khi clamd sẵn sàng.
+- Mỗi lần cập nhật mẫu, clamd mặc định nạp CSDL mới song song với bản cũ nên RAM tạm thời gấp đôi; đặt `CLAMD_CONF_ConcurrentDatabaseReload=no` nếu máy ít RAM.
+- Khi clamd không phản hồi, hub gửi cảnh báo "Máy quét virus không phản hồi: ..." cho quản trị (tối đa một lần mỗi 30 phút); chẩn đoán hub cảnh báo nếu CSDL mẫu cũ hơn 3 ngày.
+- File văn bản (.txt, .csv) bắt đầu bằng `MZ` hoặc `#!` bị từ chối vì trông như file chạy được.
 
 Tương đương bằng docker compose:
 
@@ -47,6 +53,7 @@ services:
       CLAMD_CONF_StreamMaxLength: 100M
       CLAMD_CONF_MaxFileSize: 100M
       CLAMD_CONF_MaxScanSize: 400M
+      CLAMD_CONF_AlertExceedsMax: "yes"
     volumes:
       - clamav-db:/var/lib/clamav
   hub:

@@ -3,6 +3,7 @@ import io
 import socket
 import struct
 import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -26,6 +27,7 @@ class FakeClamd:
 
     def __init__(self, limit: int = 1 << 30, behaviour: str = "normal"):
         self.limit, self.behaviour = limit, behaviour
+        self.reply = None
         self.scans = 0
         self.srv = socket.socket()
         self.srv.bind(("127.0.0.1", 0))
@@ -82,7 +84,14 @@ class FakeClamd:
                     if len(data) > self.limit:
                         c.sendall(b"INSTREAM size limit exceeded. ERROR\0")
                         return
-                if self.behaviour == "error":
+                if self.behaviour == "hang":
+                    time.sleep(30)
+                    return
+                if self.behaviour == "slow":
+                    time.sleep(1)
+                if self.reply:
+                    c.sendall(self.reply)
+                elif self.behaviour == "error":
                     c.sendall(b"stream: lstat() failed. ERROR\0")
                 elif EICAR in data:
                     c.sendall(f"stream: {SIG} FOUND\0".encode())
@@ -237,7 +246,7 @@ def test_warn_mode_still_blocks_infected(clamd, monkeypatch):
 
 def test_status_and_hubcheck(clamd, monkeypatch):
     st = avscan.status()
-    assert st["ok"] and st["version"] == "ClamAV 1.4.1" and st["signatures"] == 27500 and "2026" in st["db_date"]
+    assert st["ok"] and st["version"] == "ClamAV 1.4.1" and st["db_version"] == 27500 and "2026" in st["db_date"]
     from app import hubchecks
     c = hubchecks._antivirus()
     assert c["status"] == "ok" and "Quét virus: bật" in c["detail"] and "ClamAV 1.4.1" in c["detail"]
@@ -532,3 +541,129 @@ def test_sanitize_resolves_indirect_names_and_page_level_files(tmp_path):
     raw = p.read_bytes()
     for k in (b"/Launch", b"calc.exe", b"PFHEMBEDDEDBYTES", b"/FileAttachment", b"/JS", b"/JavaScript", b"/AF", b"/AA"):
         assert k not in raw, k
+
+
+def test_orphan_widget_parent_aa_stripped_without_acroform(tmp_path):
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject, TextStringObject
+    from app import pdfprep
+    w = PdfWriter()
+    w.add_blank_page(200, 300)
+    js = DictionaryObject({NameObject("/S"): NameObject("/JavaScript"), NameObject("/JS"): TextStringObject("app.alert(1)")})
+    parent = w._add_object(DictionaryObject({NameObject("/FT"): NameObject("/Tx"), NameObject("/T"): TextStringObject("f"),
+                                             NameObject("/AA"): DictionaryObject({NameObject("/U"): js})}))
+    widget = DictionaryObject({NameObject("/Type"): NameObject("/Annot"), NameObject("/Subtype"): NameObject("/Widget"),
+                               NameObject("/Rect"): ArrayObject([NumberObject(0), NumberObject(0), NumberObject(9), NumberObject(9)]),
+                               NameObject("/Parent"): parent})
+    w.pages[0][NameObject("/Annots")] = ArrayObject([w._add_object(widget)])
+    p = tmp_path / "w.pdf"
+    with p.open("wb") as f:
+        w.write(f)
+    assert b"/JavaScript" in p.read_bytes() and b"/AcroForm" not in p.read_bytes()
+    pdfprep.sanitize_file(p)
+    raw = p.read_bytes()
+    assert b"/JavaScript" not in raw and b"/AA" not in raw and b"/JS" not in raw
+    assert len(PdfReader(str(p)).pages) == 1
+
+
+# ---------------------------------------------------------------- round 2: limits, concurrency, alerts
+
+def test_parse_reply_strict_ok_and_limits():
+    assert avscan.parse_reply("stream: OK\0").status == "clean"
+    assert avscan.parse_reply("stream: OK\n\0").status == "clean"
+    assert avscan.parse_reply("xstream: OK").status == "error"
+    assert avscan.parse_reply("stream: NotOK").status == "error"
+    r = avscan.parse_reply("stream: Heuristics.Limits.Exceeded.MaxFileSize FOUND\0")
+    assert r.status == "error" and "Exceeded" in r.detail
+
+
+def test_limits_exceeded_required_503_warn_allows(clamd, monkeypatch):
+    clamd.reply = b"stream: Heuristics.Limits.Exceeded.MaxScanSize FOUND\0"
+    with admin() as a:
+        r = post(a, make_pdf())
+        assert r.status_code == 503 and db.q("SELECT * FROM uploads") == []
+        assert "av_error" in actions() and "av_block" not in actions()
+        monkeypatch.setenv("AV_MODE", "warn")
+        assert post(a, make_pdf()).status_code == 200
+        assert "av_warn" in actions()
+
+
+def test_empty_host_required_short_circuits(monkeypatch):
+    monkeypatch.setenv("AV_MODE", "required")
+    monkeypatch.delenv("CLAMD_HOST", raising=False)
+    monkeypatch.setattr(avscan.socket, "create_connection", lambda *a, **k: pytest.fail("must not connect"))
+    r = avscan.scan_path_blocking(Path(__file__))
+    assert r.status == "error"
+
+
+def test_hung_clamd_times_out_near_av_timeout(clamd, monkeypatch):
+    import time
+    clamd.behaviour = "hang"
+    monkeypatch.setenv("AV_TIMEOUT", "2")
+    t = time.monotonic()
+    with admin() as a:
+        assert post(a, make_pdf()).status_code == 503
+    assert time.monotonic() - t < 5
+
+
+def test_concurrency_one_deadline_starts_after_slot(clamd, monkeypatch):
+    import asyncio
+    clamd.behaviour = "slow"  # replies OK after 1 s
+    monkeypatch.setenv("AV_CONCURRENCY", "1")
+    monkeypatch.setenv("AV_TIMEOUT", "3")
+    d = Path(__file__).parent / "fixtures"
+    f = next(p for p in d.iterdir() if p.is_file())
+
+    async def go():
+        await asyncio.gather(*(avscan.scan(f, "x", "t", "o") for _ in range(3)))
+    asyncio.run(go())  # raises if any scan timed out while queueing
+    assert clamd.scans == 3
+
+
+def test_av_down_alert_rate_limited(clamd):
+    clamd.behaviour = "error"
+    with admin() as a:
+        for _ in range(3):
+            assert post(a, make_pdf()).status_code == 503
+    downs = [x for x in clamd.alerts if x[0] == "av_down"]
+    assert len(downs) == 3 and all("Máy quét virus không phản hồi" in x[2] for x in downs)
+    assert all(x[3] == "/#/devices" for x in downs)
+
+
+def test_av_down_dedupe_is_30_minutes():
+    assert avscan.AV_DOWN_DEDUPE == 1800
+
+
+def test_notify_av_down_dedupes_for_real():
+    from app import notify
+    notify.reset()
+    notify.emit("av_down", "av", "x", dedupe=avscan.AV_DOWN_DEDUPE)
+    assert ("av_down", "av") in notify._seen and notify._window[("av_down", "av")] == 1800
+    from app import webpush
+    assert "av_down" in webpush.ADMIN_KINDS and "malware" in webpush.ADMIN_KINDS
+
+
+def test_hubcheck_old_database_warns(clamd, monkeypatch):
+    import datetime
+    from app import hubchecks
+    old = (datetime.datetime.utcnow() - datetime.timedelta(days=5)).strftime("%a %b %d %H:%M:%S %Y")
+    monkeypatch.setattr(avscan, "status", lambda: {"mode": "required", "enabled": True, "ok": True, "version": "ClamAV 1.4.1",
+                                                   "db_version": 28224, "db_date": old, "error": ""})
+    c = hubchecks._antivirus()
+    assert c["status"] == "warn" and "CSDL cũ" in c["detail"] and "phiên bản CSDL 28224" in c["detail"]
+    fresh = datetime.datetime.utcnow().strftime("%a %b %d %H:%M:%S %Y")
+    monkeypatch.setattr(avscan, "status", lambda: {"mode": "required", "enabled": True, "ok": True, "version": "v",
+                                                   "db_version": 1, "db_date": fresh, "error": ""})
+    assert hubchecks._antivirus()["status"] == "ok"
+
+
+def test_sniff_rejects_exec_extension_before_sniffing(clamd):
+    from app.main import admin_app
+    from .test_v3 import tail
+    with admin() as a:
+        tok = a.post("/api/me/tokens", json={"label": "sn"}).json()["token"]
+        with tail(app=admin_app) as bare:
+            r = bare.post("/api/share", headers={"Authorization": f"Bearer {tok}"},
+                          files={"file": ("a.bat", make_pdf(), "application/pdf")})
+            assert r.status_code == 422 and "chạy được" in r.json()["detail"]
+    assert clamd.scans == 0

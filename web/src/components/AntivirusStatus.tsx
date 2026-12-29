@@ -24,7 +24,7 @@ export default function AntivirusStatus() {
         {!s.enabled && <p className="text-xs text-pencil">File tải lên chưa được quét mã độc. Đặt CLAMD_HOST để bật (xem hướng dẫn quét virus).</p>}
         {s.enabled && s.ok && (
           <p className="text-xs text-pencil">
-            {s.version}{s.signatures ? ` · ${s.signatures.toLocaleString("vi-VN")} mẫu` : ""}{s.db_date ? ` · cơ sở dữ liệu ${s.db_date}` : ""}
+            {s.version}{s.db_version ? ` · phiên bản CSDL ${s.db_version}` : ""}{s.db_date ? ` · cơ sở dữ liệu ${s.db_date}` : ""}
           </p>
         )}
         {bad && <p role="alert" className="text-xs text-err">{s.error || "Không kết nối được clamd"}</p>}

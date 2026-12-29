@@ -9,7 +9,6 @@ import os
 import re
 import socket
 import struct
-import threading
 import time
 from pathlib import Path
 
@@ -20,6 +19,7 @@ from . import audit, notify
 log = logging.getLogger("pfh.avscan")
 
 CHUNK = 64 * 1024
+AV_DOWN_DEDUPE = 30 * 60.0
 MSG_UNAVAILABLE = "Chưa quét virus được, thử lại sau ít phút."
 _SIG_BAD = re.compile(r"[^\w.\-/:+]")
 
@@ -46,21 +46,22 @@ def _timeout() -> float:
         return 120.0
 
 
-_sem: threading.Semaphore | None = None
-_sem_n = 0
-_sem_lock = threading.Lock()
+_sems: "dict[object, tuple[int, asyncio.Semaphore]]" = {}
 
 
-def _semaphore() -> threading.Semaphore:
-    global _sem, _sem_n
+def _semaphore() -> asyncio.Semaphore:
+    """One asyncio semaphore per event loop (waiters queue on the loop, no thread is parked)."""
     try:
         n = max(1, int(os.environ.get("AV_CONCURRENCY", "") or 4))
     except ValueError:
         n = 4
-    with _sem_lock:
-        if _sem is None or n != _sem_n:
-            _sem, _sem_n = threading.Semaphore(n), n
-        return _sem
+    loop = asyncio.get_running_loop()
+    for k in [k for k in _sems if k.is_closed()]:
+        del _sems[k]
+    cur = _sems.get(loop)
+    if cur is None or cur[0] != n:
+        cur = _sems[loop] = (n, asyncio.Semaphore(n))
+    return cur[1]
 
 
 class ScanResult:
@@ -78,15 +79,23 @@ def parse_reply(reply: str) -> ScanResult:
         sig = text[:-len(" FOUND")]
         if sig.startswith("stream:"):
             sig = sig[len("stream:"):]
-        return ScanResult("found", _SIG_BAD.sub("", sig.strip())[:80] or "unknown")
-    if text.endswith("OK") and text.startswith("stream:"):
+        sig = _SIG_BAD.sub("", sig.strip())[:80] or "unknown"
+        if sig.startswith("Heuristics.Limits.Exceeded"):  # AlertExceedsMax: clamd gave up on the file, it is NOT malware
+            return ScanResult("error", detail=f"clamd vượt giới hạn quét ({sig})")
+        return ScanResult("found", sig)
+    if reply.strip("\0\n ") == "stream: OK":
         return ScanResult("clean")
     return ScanResult("error", detail=text[:200] or "empty reply")
 
 
-def _read_reply(s: socket.socket) -> str:
+def _read_reply(s: socket.socket, deadline: float | None = None) -> str:
     buf = b""
     while b"\0" not in buf and len(buf) < 4096:
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("scan timeout")
+            s.settimeout(left)
         d = s.recv(4096)
         if not d:
             break
@@ -94,28 +103,36 @@ def _read_reply(s: socket.socket) -> str:
     return buf.decode("utf-8", "replace")
 
 
-def scan_path_blocking(path: Path) -> ScanResult:
-    """INSTREAM the file to clamd. Raises OSError (incl. timeouts / connection refused) when clamd is unreachable."""
+def scan_path_blocking(path: Path, deadline: float | None = None) -> ScanResult:
+    """INSTREAM the file to clamd. Every socket wait is capped by the time left until `deadline` (monotonic), so the
+    whole scan takes about AV_TIMEOUT at worst. Raises OSError (incl. timeouts / refused) when clamd is unreachable."""
     host, port = _addr()
-    tmo = _timeout()
-    deadline = time.monotonic() + tmo
-    with _semaphore():
-        with socket.create_connection((host, port), timeout=min(tmo, 10.0)) as s:
-            s.settimeout(tmo)
-            s.sendall(b"zINSTREAM\0")
-            try:
-                with open(path, "rb") as f:
-                    while True:
-                        chunk = f.read(CHUNK)
-                        if not chunk:
-                            break
-                        if time.monotonic() > deadline:
-                            raise TimeoutError("scan timeout")
-                        s.sendall(struct.pack("!I", len(chunk)) + chunk)
-                s.sendall(struct.pack("!I", 0))
-            except (BrokenPipeError, ConnectionResetError):
-                pass  # clamd gave up early (size limit): its reply is still readable
-            return parse_reply(_read_reply(s))
+    if not host:
+        return ScanResult("error", detail="CLAMD_HOST chưa đặt")
+    if deadline is None:
+        deadline = time.monotonic() + _timeout()
+
+    def left() -> float:
+        r = deadline - time.monotonic()
+        if r <= 0:
+            raise TimeoutError("scan timeout")
+        return r
+    with socket.create_connection((host, port), timeout=min(left(), 10.0)) as s:
+        s.settimeout(left())
+        s.sendall(b"zINSTREAM\0")
+        try:
+            with open(path, "rb") as f:
+                while True:
+                    chunk = f.read(CHUNK)
+                    if not chunk:
+                        break
+                    s.settimeout(left())
+                    s.sendall(struct.pack("!I", len(chunk)) + chunk)
+            s.settimeout(left())
+            s.sendall(struct.pack("!I", 0))
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # clamd gave up early (size limit): its reply is still readable
+        return parse_reply(_read_reply(s, deadline))
 
 
 def _command(cmd: bytes) -> str:
@@ -127,11 +144,11 @@ def _command(cmd: bytes) -> str:
 
 
 def status() -> dict:
-    """For the admin: {mode, enabled, host, ok, version, signatures, db_date, error}."""
+    """For the admin: {mode, enabled, host, ok, version, db_version, db_date, error}."""
     m = mode()
     host, port = _addr()
     out = {"mode": m, "enabled": m != "off", "host": f"{host}:{port}" if host else "", "ok": None, "version": "",
-           "signatures": None, "db_date": "", "error": ""}
+           "db_version": None, "db_date": "", "error": ""}
     if m == "off":
         return out
     if not host:
@@ -143,7 +160,7 @@ def status() -> dict:
         out["version"] = parts[0]
         if len(parts) == 3:
             try:
-                out["signatures"] = int(parts[1])
+                out["db_version"] = int(parts[1])
             except ValueError:
                 pass
             out["db_date"] = parts[2]
@@ -156,6 +173,7 @@ def status() -> dict:
 def _fail(path: Path, name: str, source: str, owner: str, detail: str) -> None:
     path.unlink(missing_ok=True)
     audit.log(owner, "av_error", name, f"{source}: {detail}")
+    notify.emit("av_down", "av", f"Print Far Home: Máy quét virus không phản hồi: {detail[:150]}", "/#/devices", dedupe=AV_DOWN_DEDUPE)
     log.warning("clamd scan failed (%s): %s", source, detail)
     raise HTTPException(503, MSG_UNAVAILABLE)
 
@@ -167,7 +185,9 @@ async def scan(path: Path, name: str = "", source: str = "upload", owner: str = 
     if m == "off":
         return
     try:
-        res = await asyncio.to_thread(scan_path_blocking, path)
+        async with _semaphore():  # the deadline only starts once we hold a slot
+            deadline = time.monotonic() + _timeout()
+            res = await asyncio.to_thread(scan_path_blocking, path, deadline)
     except (OSError, ValueError) as e:
         res = ScanResult("error", detail=f"{type(e).__name__}: {e}"[:200])
     if res.status == "clean":

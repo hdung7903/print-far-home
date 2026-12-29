@@ -616,8 +616,8 @@ const handler = (channel) => async (req, res) => {
   }
   // Antivirus (clamd) demo: admin status, and uploads named *eicar*/*virus* are "infected", *.exe/.bat/... are runnable files.
   if (p === "/api/settings/antivirus" && req.method === "GET") return send(res, 200, process.env.MOCK_AV === "off"
-    ? { mode: "off", enabled: false, host: "", ok: null, version: "", signatures: null, db_date: "", error: "" }
-    : { mode: "required", enabled: true, host: "clamav:3310", ok: true, version: "ClamAV 1.4.1", signatures: 27500, db_date: "Mon Dec 29 07:25:18 2026", error: "" });
+    ? { mode: "off", enabled: false, host: "", ok: null, version: "", db_version: null, db_date: "", error: "" }
+    : { mode: "required", enabled: true, host: "clamav:3310", ok: true, version: "ClamAV 1.4.1", db_version: 27500, db_date: "Mon Dec 29 07:25:18 2026", error: "" });
   if (p === "/api/uploads" && req.method === "POST") {
     const buf = await body(req);
     const txt = buf.toString("latin1");

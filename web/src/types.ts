@@ -114,7 +114,7 @@ export type OfficeInfo =
   | { kind: "presentation" | "document" };
 
 export type CheckStatus = "ok" | "warn" | "fail" | "info";
-export type AvStatus = { mode: "off" | "warn" | "required"; enabled: boolean; host: string; ok: boolean | null; version: string; signatures: number | null; db_date: string; error: string };
+export type AvStatus = { mode: "off" | "warn" | "required"; enabled: boolean; host: string; ok: boolean | null; version: string; db_version: number | null; db_date: string; error: string };
 export type Check = { id: string; title: string; status: CheckStatus; detail: string; fix?: string; printer_id?: string };
 export type UsbDevice = {
   vendor_id: string; product_id: string; manufacturer: string; product: string; serial: string;

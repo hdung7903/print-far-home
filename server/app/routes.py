@@ -585,6 +585,8 @@ async def ingest_upload(filename: str | None, owner: str, save, spp: bool = Fals
     ext = Path(filename).suffix.lower()
     if not sniff:
         _check_ext(ext)
+    elif ext in archivework.EXEC_EXTS:  # sniffing must never launder a runnable name
+        raise HTTPException(422, archivework.MSG_EXEC)
     upload_id = uuid.uuid4().hex[:16]
     part = config.TMP_DIR / f"{upload_id}.part"
     tmp = part
