@@ -74,7 +74,13 @@ export function isStandalone(): boolean {
 /** First http(s) URL inside arbitrary text, or "". */
 export function firstUrl(text: string): string {
   const m = text.match(/https?:\/\/[^\s<>"']+/i);
-  return m ? m[0] : "";
+  if (!m) return "";
+  let u = m[0].replace(/[.,;:!?]+$/, "");
+  // drop a closing bracket only when it has no opening partner inside the URL: "(xem https://a/b.pdf)"
+  for (const [o, c] of [["(", ")"], ["[", "]"], ["{", "}"]]) {
+    while (u.endsWith(c) && u.split(o).length < u.split(c).length) u = u.slice(0, -1).replace(/[.,;:!?]+$/, "");
+  }
+  return u;
 }
 
 export function looksLikeUrl(text: string): boolean {

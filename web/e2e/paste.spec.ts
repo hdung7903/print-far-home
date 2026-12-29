@@ -39,3 +39,13 @@ test('Dán: an over-length link is rejected without fetching', async ({ page }) 
   await expect(page.getByLabel(/Dán link/)).toHaveValue('');
   expect(fetched).toBe(false);
 });
+
+test('Dán: trailing punctuation and brackets are not part of the link', async ({ page }) => {
+  await open(page, '(xem https://example.com/de-cuong.pdf).');
+  let sent = '';
+  await page.route('**/api/uploads/url', (route) => { sent = route.request().postData() || ''; return route.continue(); });
+  await page.getByRole('button', { name: 'Dán từ bộ nhớ tạm' }).click();
+  await expect(list(page).getByText('de-cuong.pdf')).toBeVisible();
+  expect(sent).toContain('https://example.com/de-cuong.pdf');
+  expect(sent).not.toContain('pdf)');
+});
