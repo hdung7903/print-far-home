@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ClipboardPaste, Plus, Smartphone } from "lucide-react";
+import { ClipboardPaste, FileUp, Smartphone } from "lucide-react";
 import { cn, detectPlatform, isLocalUrl, looksLikeUrl } from "../util";
 import { useMedia } from "../hooks";
 import { Spinner } from "./ui";
@@ -14,23 +14,24 @@ export function DropSheet({ onPick, onFiles, maxMb, exts, officeSupported }: {
   const [drag, setDrag] = useState(false);
   const coarse = useCoarse();
   const accepted = `PDF, Word, Excel, ảnh${exts.includes(".zip") ? ", file nén" : ""}. Tối đa ${maxMb} MB`;
+  const glow = " [text-shadow:0_0_8px_#fff,0_0_8px_#fff,0_0_3px_#fff]";
   return (
     <div
       onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
       onDragLeave={() => setDrag(false)}
       onDrop={(e) => { e.preventDefault(); setDrag(false); onFiles(Array.from(e.dataTransfer.files)); }}
-      className={cn("sheet-paper sheet-container relative mx-auto w-[78%] max-w-[420px] overflow-hidden transition-shadow lg:w-full lg:max-w-[min(480px,calc((100dvh-var(--bar-h)-120px)/1.414))]", drag && "ring-2 ring-ink")}
+      className="sheet-paper sheet-container group relative mx-auto w-[78%] max-w-[420px] overflow-hidden lg:w-full lg:max-w-[min(480px,calc((100dvh-var(--bar-h)-120px)/1.414))]"
       style={{ aspectRatio: "1 / 1.414" }}
     >
-      <div className="grid-paper absolute inset-0" aria-hidden />
+      <div className={cn("grid-paper absolute inset-0 transition-colors", drag ? "bg-ink-tint" : "lg:group-hover:bg-ink-tint/50")} aria-hidden />
+      {drag && <div className="pointer-events-none absolute inset-0 border-2 border-dashed border-ink" aria-hidden />}
       <div className="relative flex h-full flex-col items-center justify-center px-[10cqw] text-center">
-        <span className="flex h-[16cqw] w-[16cqw] items-center justify-center rounded-full bg-ink text-on-ink shadow-sheet" aria-hidden>
-          <Plus className="h-[45%] w-[45%]" strokeWidth={2} />
-        </span>
-        <h1 className="mt-[5cqw] text-lg leading-snug lg:text-xl [text-shadow:0_0_8px_#fff,0_0_8px_#fff,0_0_3px_#fff]">{drag ? "Thả file vào đây" : "Chọn file để in"}</h1>
-        <p className="mt-[2cqw] text-sm text-pencil-deep [text-shadow:0_0_8px_#fff,0_0_8px_#fff,0_0_3px_#fff]">{accepted}</p>
-        {!coarse && <p className="mt-[1cqw] text-sm text-pencil-deep [text-shadow:0_0_8px_#fff,0_0_8px_#fff,0_0_3px_#fff]">Hoặc kéo file vào đây, hoặc nhấn Ctrl+V</p>}
-        {!officeSupported && <p className="mt-2 text-sm text-warn-text [text-shadow:0_0_8px_#fff,0_0_8px_#fff,0_0_3px_#fff]">Máy chủ chưa chuyển đổi được file Office.</p>}
+        <FileUp className="hidden h-12 w-12 text-graphite lg:block" strokeWidth={1.25} aria-hidden />
+        <h1 className={"text-lg leading-snug lg:mt-4 lg:text-xl" + glow}>{drag ? "Thả file vào đây" : "Chọn file để in"}</h1>
+        <p className={"mt-[2cqw] text-sm text-pencil-deep" + glow}>{accepted}</p>
+        {!coarse && <p className={"mt-[1cqw] text-sm text-pencil-deep" + glow}>Hoặc kéo file vào đây, hoặc nhấn Ctrl+V</p>}
+        {!officeSupported && <p className={"mt-2 text-sm text-warn-text" + glow}>Máy chủ chưa chuyển đổi được file Office.</p>}
+        <span className="btn-primary mt-[6cqw] min-h-[52px] px-8 text-base lg:hidden" aria-hidden>Chọn file</span>
       </div>
       <button type="button" onClick={onPick} aria-label="Chọn file để in" className="absolute inset-0 rounded-paper focus-visible:outline-offset-[-3px]" />
     </div>
@@ -56,34 +57,38 @@ export function LinkRow({ onLink, linkBusy, linkError, clearLinkError, linkValue
   const paste = async () => {
     try {
       const t = (await navigator.clipboard.readText()).trim();
-      if (t) { setLinkValue(t); if (linkError) clearLinkError(); }
+      if (!t) return;
+      setLinkValue(t);
+      if (linkError) clearLinkError();
+      // One tap from Zalo to file: a link on the clipboard is fetched straight away.
+      if (looksLikeUrl(t) && !linkBusy) void onLink(t);
     } catch {
-      setCanPaste(false);  // denied: hide the button, the field still takes a normal paste
+      setCanPaste(false);  // denied: the button becomes "Lấy file", the field still takes a normal paste
     }
   };
+  const pasteMode = canPaste && !linkValue.trim() && !linkBusy;
 
   return (
     <form onSubmit={submit} className={cn("space-y-2", className)} aria-busy={linkBusy}>
       <label htmlFor="link-in" className="sr-only">Dán link</label>
-      <div className="flex gap-2">
-        <div className="relative min-w-0 flex-1">
-          <input
-            id="link-in" type="url" inputMode="url" autoComplete="off" autoCapitalize="off" spellCheck={false}
-            className={cn("input", canPaste && "!pr-[76px]", (linkError || invalid) && "!border-err")}
-            placeholder="Dán link Drive, Zalo, Dropbox..." value={linkValue} disabled={linkBusy}
-            aria-invalid={!!linkError || invalid} aria-describedby={linkError ? "link-hint link-err" : "link-hint"}
-            onChange={(e) => { setLinkValue(e.target.value); if (linkError) clearLinkError(); }}
-          />
-          {canPaste && !linkValue && !linkBusy && (
-            <button type="button" onClick={() => void paste()} aria-label="Dán từ bộ nhớ tạm"
-              className="absolute right-1 top-1/2 flex min-h-[36px] -translate-y-1/2 items-center gap-1 rounded px-2 text-sm font-medium text-graphite hover:bg-sunken">
-              <ClipboardPaste className="h-4 w-4" aria-hidden strokeWidth={1.75} />Dán
-            </button>
-          )}
-        </div>
-        <button className="btn-ghost shrink-0" disabled={linkBusy || !linkValue.trim() || invalid}>
-          {linkBusy ? <><Spinner /> Đang tải</> : "Lấy file"}
-        </button>
+      <div className={cn("flex items-center rounded border bg-paper focus-within:ring-2 focus-within:ring-ink", (linkError || invalid) ? "border-err" : "border-rule")}>
+        <input
+          id="link-in" type="url" inputMode="url" autoComplete="off" autoCapitalize="off" spellCheck={false}
+          className="input !min-h-[48px] min-w-0 flex-1 !border-0 bg-transparent focus-visible:!outline-none"
+          placeholder="Dán link file" value={linkValue} disabled={linkBusy}
+          aria-invalid={!!linkError || invalid} aria-describedby={linkError ? "link-hint link-err" : "link-hint"}
+          onChange={(e) => { setLinkValue(e.target.value); if (linkError) clearLinkError(); }}
+        />
+        {pasteMode ? (
+          <button type="button" onClick={() => void paste()} aria-label="Dán từ bộ nhớ tạm"
+            className="m-1 flex min-h-[40px] shrink-0 items-center gap-1.5 rounded bg-sunken px-3 text-sm font-semibold text-graphite hover:bg-rule/60">
+            <ClipboardPaste className="h-4 w-4" aria-hidden strokeWidth={1.75} />Dán
+          </button>
+        ) : (
+          <button className="m-1 flex min-h-[40px] shrink-0 items-center gap-1.5 rounded bg-sunken px-3 text-sm font-semibold text-graphite hover:bg-rule/60 disabled:cursor-not-allowed disabled:opacity-45" disabled={linkBusy || !linkValue.trim() || invalid}>
+            {linkBusy ? <><Spinner /> Đang tải</> : "Lấy file"}
+          </button>
+        )}
       </div>
       <p id="link-hint" className="text-sm text-pencil-deep lg:sr-only">Drive, Dropbox, OneDrive, Zalo, Telegram hoặc link tải trực tiếp.</p>
       {linkBusy && <p className="text-sm text-pencil" role="status">Đang tải file từ link, có thể mất vài giây...</p>}

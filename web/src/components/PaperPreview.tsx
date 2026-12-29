@@ -64,9 +64,9 @@ export default function PaperPreview({ upload, opts, leaving }: { upload: Upload
   const caption = `${opts.media}, giấy ${orient === "portrait" ? "dọc" : "ngang"}${pps > 1 ? `, ${pps} trang trên 1 mặt` : ""}`;
 
   return (
-    <div className="relative flex min-w-0 flex-col items-center gap-3" onKeyDown={(e) => { if (e.key === "ArrowLeft") go(-1); if (e.key === "ArrowRight") go(1); }}>
+    <div className="flex w-full min-w-0 justify-center gap-4 [--ph:max(240px,calc(100dvh-405px))] lg:[--ph:calc(100dvh-var(--bar-h)-185px)]" onKeyDown={(e) => { if (e.key === "ArrowLeft") go(-1); if (e.key === "ArrowRight") go(1); }}>
       {desktop && sheets.length > 1 && (
-        <ul aria-label="Các tờ" className="absolute left-0 top-0 flex max-h-[calc(100dvh-var(--bar-h)-185px)] w-[76px] flex-col gap-3 overflow-y-auto pb-2 pr-1 [scrollbar-width:thin]">
+        <ul aria-label="Các tờ" className="flex shrink-0 max-h-[calc(100dvh-var(--bar-h)-185px)] w-[76px] flex-col gap-3 overflow-y-auto pb-2 pr-1 [scrollbar-width:thin]">
           {sheets.map((sh, i) => {
             const n = sheet0(sh);
             return (
@@ -81,8 +81,9 @@ export default function PaperPreview({ upload, opts, leaving }: { upload: Upload
           })}
         </ul>
       )}
+      <div className="flex w-full min-w-0 flex-col items-center gap-3 lg:w-auto" style={desktop ? { flex: `0 1 max(320px, calc(var(--ph) * ${ratio}))` } : undefined}>
       <div
-        className="sheet-container flex w-full min-h-[200px] touch-pan-y select-none justify-center [--ph:max(240px,calc(100dvh-405px))] lg:[--ph:calc(100dvh-var(--bar-h)-185px)]"
+        className="sheet-container flex w-full min-h-[200px] touch-pan-y select-none justify-center"
         onPointerDown={onDown} onPointerUp={onUp} onPointerCancel={() => { start.current = null; }}
         role="group" aria-roledescription="carousel" aria-label={`Tờ ${idx + 1} trên ${sheets.length}`}
       >
@@ -141,6 +142,7 @@ export default function PaperPreview({ upload, opts, leaving }: { upload: Upload
           Mở PDF <ExternalLink className="h-3.5 w-3.5" aria-hidden strokeWidth={1.75} />
         </a>
       </p>
+      </div>
     </div>
   );
 }

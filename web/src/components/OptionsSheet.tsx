@@ -43,11 +43,20 @@ export function OptionsForm({ opts, set, patch, printer, current, policy, onOffi
 
   return (
     <div className={inline ? "space-y-4" : "space-y-5"}>
-      <div className="flex flex-wrap gap-2" aria-label="Mẫu nhanh">
-        {PRESETS.map((p) => (
-          <button key={p.id} type="button" className="btn-ghost btn-sm" onClick={() => patch(p.patch)}>{p.label}</button>
+      {inline ? (
+        <Field label="Kiểu in">
+          <select className="input" aria-label="Kiểu in" value="" onChange={(e) => { const p = PRESETS.find((x) => x.id === e.target.value); if (p) patch(p.patch); }}>
+            <option value="">Chọn kiểu in nhanh</option>
+            {PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+          </select>
+        </Field>
+      ) : (
+        <div className="flex flex-wrap gap-2" aria-label="Mẫu nhanh">
+          {PRESETS.map((p) => (
+            <button key={p.id} type="button" className="btn-ghost btn-sm" onClick={() => patch(p.patch)}>{p.label}</button>
         ))}
       </div>
+      )}
 
       {office?.kind === "spreadsheet" && office.sheets.length > 0 && current && onOffice && (
         <SheetPanel key={current.id} info={office} onApply={onOffice} />

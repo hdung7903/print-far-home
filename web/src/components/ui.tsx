@@ -57,14 +57,14 @@ export function Seg<T extends string | number>({ value, onChange, options, label
   options: { v: T; label: ReactNode; disabled?: boolean; title?: string }[];
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="flex gap-0.5 rounded border border-rule bg-sunken p-0.5">
+    <div role="radiogroup" aria-label={label} className="flex gap-0.5 rounded bg-rule/50 p-0.5">
       {options.map((o) => (
         <button
           key={String(o.v)} type="button" role="radio" aria-checked={value === o.v}
           disabled={disabled || o.disabled} title={o.title} onClick={() => onChange(o.v)}
           className={cn(
             "flex min-h-[40px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[4px] px-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40",
-            value === o.v ? "bg-ink text-on-ink" : "text-pencil hover:text-graphite",
+            value === o.v ? "bg-paper font-semibold text-graphite shadow-[0_1px_2px_rgba(35,39,46,.18)]" : "text-pencil-deep hover:text-graphite",
           )}
         >{o.label}</button>
       ))}

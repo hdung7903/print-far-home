@@ -334,7 +334,7 @@ export default function PrintPage({ me, ps }: { me: Me; ps: PrinterSelection }) 
   const printDisabled = busy || uploading || !selected || !ready.length || blocked;
   const summaryText = uploading ? "Đang chuẩn bị file..." : summary || "Chưa có file nào sẵn sàng";
   const quotaInline = !blocked && !needsApproval && remaining !== null && ready.length > 0
-    ? `Dùng ${estimate} trang, còn ${remaining} hôm nay` : "";
+    ? `Dùng ${estimate} trên ${remaining} trang còn lại` : "";
 
   const printButton = (
     <button className="btn-primary min-h-12 min-w-[112px] !px-8 text-lg" disabled={printDisabled} onClick={submit}>
@@ -547,8 +547,8 @@ export default function PrintPage({ me, ps }: { me: Me; ps: PrinterSelection }) 
             {notes}
             <div className="flex items-center gap-2">
               <div className="min-w-0 flex-1">
-                <p className="line-clamp-2 text-sm font-medium leading-snug" aria-live="polite">{summaryText}</p>
-                {quotaInline && <p className="truncate text-sm text-pencil max-[359px]:hidden">{quotaInline}</p>}
+                <p className="text-sm font-medium leading-snug" aria-live="polite">{summaryText}</p>
+                {quotaInline && <p className="text-sm text-pencil max-[359px]:hidden">{quotaInline}</p>}
               </div>
               <button className="btn-ghost shrink-0 !px-3" onClick={() => setOptsOpen(true)} aria-haspopup="dialog" aria-label="Tùy chọn in">
                 <SlidersHorizontal className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} />
