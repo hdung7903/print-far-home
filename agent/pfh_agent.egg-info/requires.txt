@@ -1,0 +1,11 @@
+websockets>=12
+httpx
+pillow<13,>=10
+
+[:sys_platform == "win32"]
+pywin32
+
+[test]
+pytest
+cryptography
+pyyaml

@@ -1,5 +1,8 @@
 # Changelog
 
+## Chưa phát hành
+- **Bảo mật công cụ build agent**: nâng setuptools 84.2.1, wheel 0.48.0 (vá 3 cảnh báo Dependabot: wheel unpack path traversal, setuptools sdist/namespace_packages), ghim thêm packaging 26.4 (wheel mới cần). Agent lên 1.2.6 (mã agent không đổi, chỉ byte wheel đổi) nên các máy tự cập nhật.
+
 ## v2.11.0
 - **Giao diện mới "tờ giấy là nhân vật chính"**: nền bàn xám lạnh, tờ giấy trắng bo 2 px có bóng, mực tím làm màu nhấn duy nhất (nút In, mục đang chọn, vòng focus), font Be Vietnam Pro (400/500/600) tự host (chỉ latin + vietnamese, woff2) và thang chữ 14/16/18/22/28/36. Trang In: chưa có file thì cả một tờ A4 giấy ô ly là nút chọn/thả file, dưới có ô dán link (nút Dán đọc bộ nhớ tạm khi trình duyệt cho phép) và dòng hạn mức còn lại; có file thì tờ xem trước lớn là chính, file là các tab cuộn ngang, thanh In cố định nằm liền trên thanh điều hướng, không còn đè nhau. Desktop: thanh trên thay cho cột icon, bên trái là bàn với tờ xem trước (có dải tờ nhỏ để chuyển nhanh), bên phải bảng 380 px có danh sách file, tùy chọn in hiện sẵn (không cần mở khung), tóm tắt và nút In dính đáy. Sau khi bấm In, tờ giấy trượt xuống rồi hiện màn theo dõi lệnh (bỏ trượt nếu máy bật giảm chuyển động). Màn đăng nhập là một tờ giấy giữa bàn; các trang quản trị chỉ đổi màu, font, bo góc và thanh điều hướng. Tóm tắt in viết dạng "4 tờ, in 2 mặt, đen trắng". Chữ trạng thái xanh/vàng đậm hơn để đạt độ tương phản AA. Chế độ tối tạm thời bị bỏ (chỉ còn giao diện sáng); viền ô nhập đậm hơn để đạt 3:1; nút Dán đọc bộ nhớ tạm và lấy luôn link (kể cả khi link nằm trong đoạn chữ), hiện gợi ý thay vì ẩn nút khi bị từ chối.
 

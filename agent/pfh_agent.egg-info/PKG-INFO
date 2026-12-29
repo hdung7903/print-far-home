@@ -1,0 +1,13 @@
+Metadata-Version: 2.4
+Name: pfh-agent
+Version: 1.2.6
+Summary: Print Far Home agent: connects a local Brother printer to the hub
+Requires-Python: >=3.9
+Requires-Dist: websockets>=12
+Requires-Dist: httpx
+Requires-Dist: pillow<13,>=10
+Requires-Dist: pywin32; sys_platform == "win32"
+Provides-Extra: test
+Requires-Dist: pytest; extra == "test"
+Requires-Dist: cryptography; extra == "test"
+Requires-Dist: pyyaml; extra == "test"
