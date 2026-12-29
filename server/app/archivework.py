@@ -24,6 +24,9 @@ MSG_ENCRYPTED = "File nén có mật khẩu, hãy giải nén trên máy rồi g
 MSG_BAD = "Không đọc được file nén (file hỏng hoặc định dạng không được hỗ trợ)"
 MSG_FORMAT = "File nén không hợp lệ hoặc không hỗ trợ (chỉ ZIP, RAR, 7z)"
 MSG_TOO_BIG = "File nén quá lớn để giải nén trên máy chủ"
+MSG_SFX = "File nén tự giải nén (.exe) không hỗ trợ, hãy nén lại bằng ZIP/RAR/7z thường"
+MSG_REST_SKIPPED = "file nén quá lớn, phần còn lại bị bỏ qua"
+MSG_NAME_BAD = "tên file không đọc được"
 MSG_TIMEOUT = "Giải nén quá lâu (file nén quá lớn hoặc quá phức tạp)"
 MSG_NO_TOOL = "Server chưa cài công cụ giải nén (bsdtar)"
 MSG_TOO_MANY_OFFICE = "quá nhiều file Word/Excel trong một lần"
@@ -182,6 +185,17 @@ def _tar_checksum_ok(block: bytes) -> bool:
     return chk in (unsigned, signed)
 
 
+def archive_problem(path: str) -> str | None:
+    """Vietnamese reason when `path` is not a plain ZIP/RAR/7z, else None."""
+    try:
+        with open(path, "rb") as f:
+            if f.read(2) == b"MZ":
+                return MSG_SFX
+    except OSError:
+        pass
+    return None if has_archive_magic(path) else MSG_FORMAT
+
+
 def has_archive_magic(path: str) -> bool:
     """True only for real ZIP / RAR / 7z: the magic bytes, plus (ZIP) an end-of-central-directory record, and no sign of
     a tar header or an ISO 9660 volume descriptor (polyglots that would make bsdtar read another format)."""
@@ -243,6 +257,10 @@ def list_members(bsdtar: str, src: str, max_entries: int, deadline: float) -> tu
     return out, seen + (1 if truncated else 0)
 
 
+class Budget(Exception):
+    """The stream budget (every byte read from the tar stream) is used up."""
+
+
 class _CappedReader:
     """File-like over the child's stdout: counts bytes and refuses to read past `cap` (a bomb hidden in members we did
     not ask for cannot be skipped for free)."""
@@ -256,7 +274,7 @@ class _CappedReader:
         chunk = self.f.read(min(size, 1 << 20))
         self.n += len(chunk)
         if self.n > self.cap:
-            raise Abort(MSG_TOO_BIG)
+            raise Budget()
         return chunk
 
 
@@ -280,34 +298,42 @@ def _copy_member(tf: tarfile.TarFile, ti: tarfile.TarInfo, dest: Path) -> bool:
     return True
 
 
-def _extract_one(bsdtar: str, src: str, w: dict, dest: Path, per_file: int, deadline: float) -> bool:
-    """Fallback: one member to a generated file with `bsdtar -xOf` (works on solid 7z/RAR where the tar pass fails)."""
-    p = _Proc([bsdtar, "--passphrase", "x", "-xOf", src, "--", _escape(w["raw"])], deadline)
-    n = 0
-    ok = False
+def _extract_many(bsdtar: str, src: str, missing: list[dict], outdir: Path, per_file: int, deadline: float,
+                  budget: int) -> dict[int, dict]:
+    """Fallback, at most ONE run: `bsdtar -xOf src -- p1 p2 ...`; stdout is split by the listed sizes in archive order.
+    Counts every byte against the remaining stream `budget`; stops at the first mismatch or failure."""
+    got: dict[int, dict] = {}
+    missing = sorted(missing, key=lambda w: w["i"])
+    p = _Proc([bsdtar, "--passphrase", "x", "-xOf", src, "--"] + [_escape(w["raw"]) for w in missing], deadline)
+    used = 0
     try:
-        with dest.open("wb") as f:
-            while True:
-                chunk = p.proc.stdout.read(1 << 20)
-                if not chunk:
-                    break
-                n += len(chunk)
-                if n > w["size"] or n > per_file:
-                    break
-                f.write(chunk)
-        p.proc.wait(timeout=max(1.0, deadline - time.monotonic()))
+        for w in missing:
+            if w["size"] > per_file or used + w["size"] > budget:
+                break
+            dest = outdir / f"f{w['i']:04d}{w['ext']}"
+            n = 0
+            with dest.open("wb") as f:
+                while n < w["size"]:
+                    chunk = p.proc.stdout.read(min(1 << 20, w["size"] - n))
+                    if not chunk:
+                        break
+                    n += len(chunk)
+                    f.write(chunk)
+            used += n
+            if n != w["size"]:
+                dest.unlink(missing_ok=True)
+                break
+            got[w["i"]] = {"path": str(dest), "name": w["name"], "size": n}
         p.check()
-        ok = n == w["size"] and p.proc.returncode == 0
-    except subprocess.TimeoutExpired:
-        raise Abort(MSG_TIMEOUT)
+    except Abort as e:
+        if e.detail == MSG_ENCRYPTED:
+            raise
+        # sub-deadline hit: keep what was read
     finally:
         p.close()
     if p.crypt:
-        dest.unlink(missing_ok=True)
         raise Abort(MSG_ENCRYPTED)
-    if not ok:
-        dest.unlink(missing_ok=True)
-    return ok
+    return got
 
 
 def run(src: str, outdir: Path, allowed: set[str], max_entries: int, max_files: int, per_file: int, total_cap: int,
@@ -316,8 +342,10 @@ def run(src: str, outdir: Path, allowed: set[str], max_entries: int, max_files: 
     bsdtar = shutil.which("bsdtar")
     if not bsdtar:
         raise Abort(MSG_NO_TOOL)
-    if check_magic and not has_archive_magic(src):
-        raise Abort(MSG_FORMAT)
+    if check_magic:
+        bad = archive_problem(src)
+        if bad:
+            raise Abort(bad)
     office_ext = office_ext or set()
     deadline = time.monotonic() + timeout
     members, seen = list_members(bsdtar, src, max_entries, deadline)
@@ -379,6 +407,7 @@ def run(src: str, outdir: Path, allowed: set[str], max_entries: int, max_files: 
         argv = [bsdtar, "-cf", "-", "--format", "pax", "@" + src]  # every entry: --include breaks solid 7z in libarchive
         p = _Proc(argv, deadline)
         got: dict[int, dict] = {}
+        over = False
         try:
             reader = _CappedReader(p.proc.stdout, stream_cap or total_cap * 4)  # budget for EVERY streamed byte, skipped members too
             try:
@@ -394,25 +423,35 @@ def run(src: str, outdir: Path, allowed: set[str], max_entries: int, max_files: 
                             got[w["i"]] = {"path": str(dest), "name": w["name"], "size": ti.size}
                             if len(got) == len(wanted):
                                 break
+            except Budget:
+                over = True  # keep the files already copied, stop the stream
             except (tarfile.TarError, OSError, EOFError):
                 pass  # a truncated stream (bsdtar died): keep what was read
-            if not p.crypt and len(got) < len(wanted):
+            if not p.crypt and not over and len(got) < len(wanted):
                 time.sleep(0.05)  # let the stderr thread catch up before judging
-            p.check()
+            if not over:
+                p.check()
             stderr_seen = bool(p.buf.strip())
+            name_bad = "cannot be converted" in p.buf
+            streamed = reader.n
         finally:
             p.close()
         if p.crypt or (not got and _CRYPT.search(p.buf)):
             raise Abort(MSG_ENCRYPTED)
-        if len(got) < len(wanted) and stderr_seen:  # the whole-archive pass failed: per-member fallback, same deadline
-            for w in wanted:
-                if w["i"] not in got and time.monotonic() < deadline:
-                    dest = outdir / f"f{w['i']:04d}{w['ext']}"
-                    if _extract_one(bsdtar, src, w, dest, per_file, deadline):
-                        got[w["i"]] = {"path": str(dest), "name": w["name"], "size": w["size"]}
+        if over and not got:
+            raise Abort(MSG_TOO_BIG)
+        if not over and not name_bad and len(got) < len(wanted) and stderr_seen:
+            # the whole-archive pass failed: ONE per-member run under the remaining budget and a 5 s sub-deadline
+            missing = [w for w in wanted if w["i"] not in got]
+            got.update(_extract_many(bsdtar, src, missing, outdir, per_file, min(deadline, time.monotonic() + 5),
+                                     max(0, (stream_cap or total_cap * 4) - streamed)))
         for w in wanted:  # natural order
             if w["i"] in got:
                 files.append(got[w["i"]])
+            elif over:
+                skipped.append({"name": w["name"], "reason": MSG_REST_SKIPPED})
+            elif name_bad:
+                skipped.append({"name": w["name"], "reason": MSG_NAME_BAD})
             else:
                 skipped.append({"name": w["name"], "reason": "không đọc được"})
     return {"ok": 1, "files": files, "skipped": skipped, "entries": seen}
@@ -449,11 +488,14 @@ def _die_with_parent(orig_ppid: int) -> None:
 
 
 def main(argv: list[str]) -> int:
-    orig_ppid = os.getppid()
+    try:
+        orig_ppid = int(json.loads(argv[1])[11])  # the parent's pid, as the parent saw it
+    except Exception:
+        orig_ppid = os.getppid()
     _limit_resources()
     _die_with_parent(orig_ppid)
     try:
-        src, outdir, allowed, max_entries, max_files, per_file, total_cap, timeout, office_ext, max_office, stream_cap = json.loads(argv[1])
+        src, outdir, allowed, max_entries, max_files, per_file, total_cap, timeout, office_ext, max_office, stream_cap, _parent = json.loads(argv[1])
         res = run(src, Path(outdir), set(allowed), int(max_entries), int(max_files), int(per_file), int(total_cap),
                   float(timeout), set(office_ext), int(max_office), stream_cap=int(stream_cap))
     except Abort as e:

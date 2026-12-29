@@ -32,7 +32,7 @@ WORKER_MEM_MB = int(os.environ.get("ARCHIVE_MAX_MEM_MB", "2048"))
 def _cmd(src: Path, outdir: Path, allowed: list[str]) -> list[str]:
     """Worker command (a separate function so tests can substitute a slow one)."""
     args = [str(src), str(outdir), allowed, MAX_ENTRIES, MAX_FILES, config.MAX_UPLOAD_MB << 20, MAX_TOTAL_MB << 20, TIMEOUT,
-            sorted(convert.OFFICE_EXT), MAX_OFFICE, MAX_STREAM_MB << 20]
+            sorted(convert.OFFICE_EXT), MAX_OFFICE, MAX_STREAM_MB << 20, os.getpid()]
     return (net_isolation() + limit_prefix(WORKER_MEM_MB, config.MAX_UPLOAD_MB + 16)
             + [sys.executable, "-m", "app.archivework", json.dumps(args)])
 
@@ -40,8 +40,9 @@ def _cmd(src: Path, outdir: Path, allowed: list[str]) -> list[str]:
 def extract(src: Path, outdir: Path, allowed: list[str]) -> dict:
     """{"files": [{"path","name","size"}], "skipped": [{"name","reason"}]}; HTTPException(400, Vietnamese) on failure.
     Blocking: call through a thread."""
-    if not archivework.has_archive_magic(str(src)):
-        raise HTTPException(400, archivework.MSG_FORMAT)
+    bad = archivework.archive_problem(str(src))
+    if bad:
+        raise HTTPException(400, bad)
     if shutil.disk_usage(outdir).free < (MAX_TOTAL_MB + DISK_MARGIN_MB) << 20:
         raise HTTPException(507, "Máy chủ hết chỗ trống để giải nén file này, hãy thử lại sau hoặc liên hệ quản trị")
     env = safe_env({"PYTHONPATH": str(_APP_ROOT), "ARCHIVE_WORKER_MEM_MB": str(WORKER_MEM_MB),
@@ -88,9 +89,19 @@ async def extract_async(src: Path, outdir: Path, allowed: list[str], owner: str)
         raise HTTPException(429, "Đang giải nén một file khác, thử lại sau")
     if len(_busy) >= 1 + MAX_WAITING:  # one running + a short queue
         raise HTTPException(429, "Máy chủ đang giải nén nhiều file, thử lại sau ít phút")
+    sem = _sems.setdefault(loop, asyncio.Semaphore(1))
     _busy.add(owner)
     try:
-        async with _sems.setdefault(loop, asyncio.Semaphore(1)):
-            return await asyncio.to_thread(extract, src, outdir, allowed)
-    finally:
+        await sem.acquire()
+    except BaseException:
         _busy.discard(owner)
+        raise
+    fut = asyncio.ensure_future(asyncio.to_thread(extract, src, outdir, allowed))
+
+    def release(f: "asyncio.Future") -> None:  # only when the thread really finished, even if the request was cancelled
+        if not f.cancelled():
+            f.exception()  # mark retrieved
+        sem.release()
+        _busy.discard(owner)
+    fut.add_done_callback(release)
+    return await asyncio.shield(fut)

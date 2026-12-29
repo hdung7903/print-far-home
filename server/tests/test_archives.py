@@ -227,7 +227,11 @@ def test_lying_declared_size_is_dropped(tmp_path):
     raw[i + 24:i + 28] = struct.pack("<I", 10)
     z.write_bytes(bytes(raw))
     res = extract(z, tmp_path)
-    assert res["files"] == [] and list((tmp_path / "out").iterdir()) == []
+    # libarchive flags the mismatch itself (stderr) and reports the local-header size; whatever is kept must be exactly
+    # that many real bytes, never the lie (10) and never more than the caps
+    for f in res["files"]:
+        assert Path(f["path"]).stat().st_size == f["size"] == 5009 and Path(f["path"]).read_bytes().startswith(b"%PDF-1.4 ")
+    assert len(list((tmp_path / "out").iterdir())) == len(res["files"])
 
 
 @needs_bsdtar
@@ -503,10 +507,15 @@ def test_telegram_offers_every_unpacked_file(monkeypatch):
     monkeypatch.setattr(telegram_bot, "send", fake_send)
     monkeypatch.setattr(telegram_bot, "_offer", fake_offer)
     up = {"id": "u1", "archive": {"name": "bai.zip", "added": 2, "skipped": [], "skipped_total": 1, "uploads": [{"id": "u2"}]}}
-    asyncio.run(telegram_bot._offer_all(1, {}, up))
+    monkeypatch.setattr(telegram_bot, "OFFER_DELAY", 0.0)
+
+    async def go(u):
+        await telegram_bot._offer_all(1, {}, u)
+        await asyncio.gather(*telegram_bot._bg)
+    asyncio.run(go(up))
     assert offered == ["u1", "u2"] and "bỏ qua 1" in sent[0] and "bai.zip" in sent[0]
     offered.clear()
-    asyncio.run(telegram_bot._offer_all(1, {}, {"id": "solo"}))
+    asyncio.run(go({"id": "solo"}))
     assert offered == ["solo"]
 
 
@@ -546,7 +555,7 @@ def test_fallback_to_per_member_extraction_when_the_tar_pass_fails(tmp_path, mon
     z = mkzip(tmp_path / "f.zip", {"a.pdf": b"%PDF-1.4 a", "b.pdf": b"%PDF-1.4 b", "big.bin": b"\0" * 1000})
     res = extract(z, tmp_path)
     assert sorted(names(res)) == ["a.pdf", "b.pdf"]
-    assert sum("-xOf" in c for c in log.read_text().splitlines()) == 2
+    assert sum("-xOf" in c for c in log.read_text().splitlines()) == 1  # ONE run for all missing members
 
 
 @needs_bsdtar
@@ -644,8 +653,9 @@ def test_worker_and_bsdtar_die_with_their_parent(tmp_path):
     z = mkzip(tmp_path / "p.zip", {"a.pdf": b"%PDF-1.4 a"})
     args = json_args = __import__("json").dumps([str(z), str(tmp_path), [".pdf"], 10, 10, 1 << 20, 1 << 20, 120, [], 20, 1 << 22])
     parent = tmp_path / "parent.py"
-    parent.write_text("import subprocess,sys,time\n"
-                      f"p=subprocess.Popen([sys.executable,'-m','app.archivework',{args!r}],cwd={str(Path(archives._APP_ROOT))!r})\n"
+    parent.write_text("import subprocess,sys,time,os,json\n"
+                      f"a=json.loads({args!r}); a.append(os.getpid())\n"
+                      f"p=subprocess.Popen([sys.executable,'-m','app.archivework',json.dumps(a)],cwd={str(Path(archives._APP_ROOT))!r})\n"
                       "print(p.pid,flush=True)\ntime.sleep(300)\n")
     env = {**os.environ, "PATH": f"{shim}:{os.environ['PATH']}", "PYTHONPATH": str(archives._APP_ROOT)}
     par = subprocess.Popen([sys.executable if (sys := __import__("sys")) else "", str(parent)], stdout=subprocess.PIPE, env=env, text=True)
@@ -671,3 +681,73 @@ def _ppid(proc: Path) -> int:
         return int((proc / "stat").read_text().rsplit(")", 1)[1].split()[1])
     except (OSError, ValueError, IndexError):
         return -1
+
+
+@needs_bsdtar
+def test_fallback_is_one_run_and_respects_the_stream_budget(tmp_path, monkeypatch):
+    shim = _shim(tmp_path, 'echo "$@" >> ' + str(tmp_path / "calls.log") + '\ncase "$*" in *"-cf -"*) echo "bsdtar: (null)" >&2; exit 1;; esac')
+    monkeypatch.setenv("PATH", f"{shim}:{os.environ['PATH']}")
+    z = mkzip(tmp_path / "b.zip", {f"{i}.pdf": b"%PDF-1.4" + bytes([65 + i]) * 2 for i in range(6)})  # 10 bytes each
+    out = tmp_path / "o"
+    out.mkdir()
+    res = archivework.run(str(z), out, {".pdf"}, 1000, 30, 1 << 20, 1 << 24, 20, stream_cap=25)
+    assert len(res["files"]) == 2  # 25-byte budget: only two 10-byte members
+    assert sum("-xOf" in c for c in (tmp_path / "calls.log").read_text().splitlines()) == 1
+
+
+@needs_bsdtar
+def test_pathname_conversion_error_does_not_fall_back(tmp_path, monkeypatch):
+    shim = _shim(tmp_path, 'echo "$@" >> ' + str(tmp_path / "calls.log") + '\ncase "$*" in *"-cf -"*) echo "bsdtar: Pathname cannot be converted from UTF-16 to current locale." >&2; exit 1;; esac')
+    monkeypatch.setenv("PATH", f"{shim}:{os.environ['PATH']}")
+    z = mkzip(tmp_path / "c.zip", {"a.pdf": b"%PDF-1.4 a"})
+    res = extract(z, tmp_path)
+    assert res["files"] == [] and reasons(res) == {"a.pdf": "tên file không đọc được"}
+    assert "-xOf" not in (tmp_path / "calls.log").read_text()
+
+
+@needs_bsdtar
+def test_stream_budget_keeps_files_already_copied(tmp_path, monkeypatch):
+    monkeypatch.setattr(archives, "MAX_STREAM_MB", 5)
+    with zipfile.ZipFile(tmp_path / "p.zip", "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("a.pdf", b"%PDF-1.4 first")
+        with z.open("big.bin", "w", force_zip64=True) as f:
+            for _ in range(40):
+                f.write(bytes(1 << 20))
+        z.writestr("c.pdf", b"%PDF-1.4 later")
+    res = extract(tmp_path / "p.zip", tmp_path)
+    assert names(res) == ["a.pdf"] and reasons(res)["c.pdf"] == "file nén quá lớn, phần còn lại bị bỏ qua"
+
+
+def test_cancelled_request_keeps_the_slot_until_the_thread_finishes(tmp_path, monkeypatch):
+    import asyncio
+    state = {}
+
+    def slow(src, outdir, allowed):
+        time.sleep(0.8)
+        state["done"] = time.time()
+        return {"ok": 1, "files": [], "skipped": []}
+    monkeypatch.setattr(archives, "extract", slow)
+
+    async def go():
+        t = asyncio.create_task(archives.extract_async(tmp_path / "x.zip", tmp_path, [".pdf"], "o9"))
+        await asyncio.sleep(0.2)
+        t.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t
+        assert "o9" in archives._busy and next(iter(archives._sems.values())).locked()  # still running in its thread
+        await asyncio.sleep(1.0)
+        assert "done" in state and "o9" not in archives._busy and not next(iter(archives._sems.values())).locked()
+    asyncio.run(go())
+
+
+@needs_bsdtar
+def test_self_extracting_zip_gets_its_own_message(tmp_path):
+    z = mkzip(tmp_path / "ok.zip", {"a.pdf": b"%PDF-1.4"})
+    sfx = tmp_path / "setup.zip"
+    sfx.write_bytes(b"MZ" + b"\x90" * 200 + z.read_bytes())
+    with pytest.raises(HTTPException) as e:
+        extract(sfx, tmp_path)
+    assert e.value.detail == "File nén tự giải nén (.exe) không hỗ trợ, hãy nén lại bằng ZIP/RAR/7z thường"
+    with pytest.raises(archivework.Abort) as e2:
+        archivework.run(str(sfx), tmp_path, {".pdf"}, 10, 10, 1 << 20, 1 << 20, 5)
+    assert e2.value.detail == archivework.MSG_SFX
