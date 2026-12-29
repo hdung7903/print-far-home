@@ -1,6 +1,7 @@
 """Import a file from a share link (docs/CONTRACT-v4.md s.1): link rewriting, SSRF-safe download, name/type detection."""
 import asyncio
 import base64
+import json
 from html.parser import HTMLParser
 import ipaddress
 import re
@@ -49,6 +50,11 @@ MSG_TG_LOGIN = ("Link Telegram này cần đăng nhập Telegram (nhóm/chat ri�
 TG_EMBED_CAP = 512 * 1024  # real embed pages are ~20-60 KB
 TG_EMBED_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 MSG_HTML = "Link này là trang web, không phải file. Hãy dùng link tải trực tiếp."
+MSG_OPENLIST = ("Link trang OpenList này cần đăng nhập nên máy in không tải được. Trong OpenList, nhấn giữ / chuột phải "
+                "vào file → 'Sao chép liên kết' (link có dạng /d/...?sign=...) rồi dán link đó. "
+                "Link 'Chia sẻ' (dạng /@s/...) của file cũng dùng được.")
+MSG_OPENLIST_FOLDER = "Link OpenList này là thư mục. Hãy chia sẻ hoặc sao chép liên kết của từng file rồi dán lại."
+MSG_OPENLIST_PASSWORD = "Link chia sẻ OpenList này có mật khẩu. Hãy tạo link chia sẻ không đặt mật khẩu rồi dán lại."
 MSG_INTERNAL = "Link trỏ tới địa chỉ nội bộ, không được phép"
 
 
@@ -285,6 +291,53 @@ def check_url(url: str) -> httpx.URL:
         raise HTTPException(400, "Link không hợp lệ")
 
 
+# ---------------------------------------------------------------- OpenList / AList
+
+_OL_SHARE = re.compile(r"^/@s/([A-Za-z0-9_-]{1,64})/?$")
+_OL_MARK = re.compile(rb"OPENLIST_CONFIG|window\.ALIST\s*=|name=[\"']generator[\"']\s+content=[\"'](?:OpenList|AList)", re.I)
+OL_API_CAP = 64 * 1024
+
+
+def is_openlist_html(path: Path) -> bool:
+    with path.open("rb") as f:
+        return _OL_MARK.search(f.read(256 * 1024)) is not None
+
+
+async def _openlist_raw_url(page_url: str, api_path: str) -> str | None:
+    """POST <origin>/api/fs/get (public, no login) through the SSRF-safe client, no redirects, small body.
+    Returns the file's raw_url; None when the API says no (login needed, not OpenList, error); raises for folders
+    and password-protected shares."""
+    u = urlparse(page_url)
+    api = f"{u.scheme}://{u.netloc}/api/fs/get"
+    check_url(api)
+    try:
+        async with _client(httpx.Timeout(10.0, connect=5.0)) as client:
+            async with client.stream("POST", api, json={"path": api_path, "password": ""}) as r:
+                if r.status_code != 200:
+                    return None
+                buf = bytearray()
+                async for chunk in r.aiter_raw():
+                    buf += chunk
+                    if len(buf) > OL_API_CAP:
+                        return None
+        body = json.loads(bytes(buf))
+    except (httpx.HTTPError, ValueError, RecursionError):
+        return None
+    if not isinstance(body, dict):
+        return None
+    data = body.get("data")
+    if body.get("code") == 200 and isinstance(data, dict):
+        if data.get("is_dir"):
+            raise HTTPException(400, MSG_OPENLIST_FOLDER)
+        raw = data.get("raw_url")
+        if isinstance(raw, str) and raw.strip():
+            return urljoin(page_url, raw.strip())
+        return None
+    if re.search(r"password", str(body.get("message", "")), re.I):
+        raise HTTPException(400, MSG_OPENLIST_PASSWORD)
+    return None
+
+
 # ---------------------------------------------------------------- name & type detection
 
 CT_EXT = {
@@ -297,10 +350,12 @@ CT_EXT = {
     "application/vnd.oasis.opendocument.text": ".odt", "application/vnd.oasis.opendocument.spreadsheet": ".ods",
     "application/vnd.oasis.opendocument.presentation": ".odp", "application/rtf": ".rtf", "text/rtf": ".rtf",
     "text/plain": ".txt", "text/csv": ".csv",
+    "application/zip": ".zip", "application/x-zip-compressed": ".zip", "application/vnd.rar": ".rar",
+    "application/x-rar-compressed": ".rar", "application/x-7z-compressed": ".7z",
 }
 ODF_MIME = {"application/vnd.oasis.opendocument.text": ".odt", "application/vnd.oasis.opendocument.spreadsheet": ".ods",
             "application/vnd.oasis.opendocument.presentation": ".odp"}
-KNOWN_EXT = set(CT_EXT.values()) | {".jpeg", ".tiff", ".heif"}
+KNOWN_EXT = set(CT_EXT.values()) | {".jpeg", ".tiff", ".heif", ".zip", ".rar", ".7z"}
 HEIF_BRANDS = {b"heic", b"heix", b"hevc", b"heim", b"heis", b"hevm", b"hevs", b"mif1", b"msf1"}
 
 
@@ -350,6 +405,10 @@ def sniff_ext(path: Path) -> str | None:
         return ".heic"
     if head.startswith(b"{\\rtf"):
         return ".rtf"
+    if head.startswith(b"Rar!\x1a\x07"):
+        return ".rar"
+    if head.startswith(b"7z\xbc\xaf\x27\x1c"):
+        return ".7z"
     if head.startswith(b"PK"):
         try:
             with zipfile.ZipFile(path) as z:
@@ -361,7 +420,10 @@ def sniff_ext(path: Path) -> str | None:
                         if marker in ct:
                             return ext
                 if "mimetype" in names:
-                    return ODF_MIME.get(z.open("mimetype").read(200).decode("ascii", "ignore").strip())
+                    odf = ODF_MIME.get(z.open("mimetype").read(200).decode("ascii", "ignore").strip())
+                    if odf:
+                        return odf
+                return ".zip"
         except (zipfile.BadZipFile, OSError, KeyError, RuntimeError, ValueError):
             return None
     return None
@@ -449,7 +511,7 @@ async def _telegram_media(url: str) -> str:
     return media
 
 
-async def _download(url: str, dest: Path) -> Fetched:
+async def _download(url: str, dest: Path, _openlist: bool = False) -> Fetched:
     limit = config.MAX_UPLOAD_MB * 1024 * 1024
     too_big = HTTPException(413, f"File vượt quá {config.MAX_UPLOAD_MB} MB")
     cur, hint = resolve(url)
@@ -459,6 +521,11 @@ async def _download(url: str, dest: Path) -> Fetched:
         raise HTTPException(400, reason)
     if hint == "telegram":
         cur = await _telegram_media(cur)
+    share = _OL_SHARE.match(urlparse(cur).path) if hint == "direct" and not _openlist else None
+    if share:  # OpenList share link: the public API answers without login
+        raw = await _openlist_raw_url(cur, "/@s/" + share.group(1))
+        if raw:
+            return await _download(raw, dest, True)
     async with _client(httpx.Timeout(20.0, connect=10.0)) as client:
         for _ in range(MAX_REDIRECTS + 1):
             check_url(cur)
@@ -491,6 +558,11 @@ async def _download(url: str, dest: Path) -> Fetched:
     if size == 0:
         raise HTTPException(400, "File rỗng")
     if looks_like_html(dest, ctype):
+        if hint == "direct" and not _openlist and is_openlist_html(dest):
+            raw = None if share else await _openlist_raw_url(cur, unquote(urlparse(cur).path))
+            if raw:
+                return await _download(raw, dest, True)
+            raise HTTPException(400, MSG_OPENLIST)
         raise HTTPException(400, MSG_GOOGLE if hint in ("gdrive", "gdocs") else MSG_HTML)
     if hint == "telegram" and sniff_ext(dest) not in (".jpg", ".png", ".webp"):
         raise HTTPException(400, MSG_TG_NO_MEDIA)

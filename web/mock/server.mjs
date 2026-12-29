@@ -262,7 +262,7 @@ const handler = (channel) => async (req, res) => {
   }
   if (p === "/api/settings/share-password" && req.method === "DELETE") { sharePw = ""; userGen++; userSessions = 0; return send(res, 200, { ok: true }); }
   if (p === "/api/settings/revoke-users" && req.method === "POST") { const n = userSessions; userGen++; userSessions = 0; return send(res, 200, { ok: true, revoked: n }); }
-  if (p === "/api/me") return send(res, 200, { ok: true, role, max_upload_mb: 50, office_supported: true, extensions: [".pdf", ".png", ".jpg", ".jpeg", ".txt", ".docx", ".xlsx", ".pptx"], shortcut_url: shortcutUrl, shortcut_link_url: shortcutLinkUrl, public_url: "https://print.example.com",
+  if (p === "/api/me") return send(res, 200, { ok: true, role, max_upload_mb: 50, office_supported: true, extensions: [".pdf", ".png", ".jpg", ".jpeg", ".txt", ".docx", ".xlsx", ".pptx", ".zip", ".rar", ".7z"], shortcut_url: shortcutUrl, shortcut_link_url: shortcutLinkUrl, public_url: "https://print.example.com",
     telegram_bot: !!telegram.token, ...(role === "user" ? (() => { const pr = personOf(req); const pol = { force_monochrome: policy.force_monochrome, default_duplex: policy.default_duplex, max_copies: policy.max_copies, max_pages_per_job: policy.max_pages_per_job, approval_over_pages: policy.approval_over_pages, allowed_hours: policy.allowed_hours, guest_daily_page_limit: policy.guest_daily_page_limit };
       return { telegram_linked: !!pr && tgLinked.has(pr.id), person: pr ? { id: pr.id, name: pr.name } : null, limits: { daily_page_limit: pr ? pr.daily_page_limit : policy.guest_daily_page_limit, pages_today: pagesNow(pr ? pr.id : "guest") }, policy: pol }; })()
       : { person: null, limits: { daily_page_limit: null, pages_today: 0 }, policy: {} }) });
@@ -621,6 +621,12 @@ const handler = (channel) => async (req, res) => {
     const single = /name="single_page_sheets"\r\n\r\ntrue/.test(txt);
     await new Promise((r) => setTimeout(r, 800));
     const up = mkUpload(fn, buf.length);
+    if (/\.(zip|rar|7z)$/i.test(fn)) {  // archive: first file + the rest, like the real hub
+      const first = mkUpload("Bai-tap-1.pdf", 2048);
+      first.archive = { name: fn, added: 3, skipped: [{ name: "a.exe", reason: "không in được" }, { name: "b.dll", reason: "không in được" }],
+        skipped_total: 2, uploads: [mkUpload("Bai-tap-2.pdf", 2048), mkUpload("Bai-tap-3.pdf", 2048)] };
+      return send(res, 200, { upload: first });
+    }
     const fext = fn.slice(fn.lastIndexOf(".")).toLowerCase();
     if ([".xls", ".xlsx", ".ods", ".csv"].includes(fext)) {
       up.office = { kind: "spreadsheet", scaling: "original", has_drawings: true, note: "", selected: ["Doanh thu", "Chi phí"],

@@ -20,6 +20,7 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: server/requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libarchive-tools
       - run: pip install -r server/requirements.txt pytest
       - run: cd server && pytest -q
         env:

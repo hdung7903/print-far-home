@@ -15,7 +15,7 @@ from pathlib import Path
 from fastapi import HTTPException, UploadFile
 from PIL import Image
 
-from . import config, imagework, pdfwork
+from . import archivework, config, imagework, pdfwork
 from .safe_env import safe_env
 
 log = logging.getLogger("pfh.convert")
@@ -36,10 +36,25 @@ def _slots() -> asyncio.Semaphore:
     return sem
 
 
+ARCHIVE_EXT = archivework.ARCHIVE_EXT
+
+
+_bsdtar: bool | None = None
+
+
+def archives_supported() -> bool:
+    global _bsdtar
+    if _bsdtar is None:
+        _bsdtar = shutil.which("bsdtar") is not None
+    return _bsdtar
+
+
 def allowed_extensions() -> list[str]:
     s = {".pdf"} | IMAGE_EXT
     if config.SOFFICE:
         s |= OFFICE_EXT
+    if archives_supported():
+        s |= ARCHIVE_EXT
     return sorted(s)
 
 
@@ -184,7 +199,7 @@ def net_isolation() -> list[str]:
         return _net_prefix
     _net_prefix = []
     if os.name == "posix":
-        for cand in (["unshare", "-rn", "--"], ["bwrap", "--unshare-net", "--dev-bind", "/", "/", "--"]):
+        for cand in (["unshare", "-rn", "--"], ["bwrap", "--unshare-net", "--die-with-parent", "--dev-bind", "/", "/", "--"]):
             if not shutil.which(cand[0]):
                 continue
             try:

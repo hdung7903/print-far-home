@@ -97,7 +97,7 @@ export default function IntakeZone({ onFiles, onLink, maxMb, exts, officeSupport
     );
   }
 
-  const sub = `PDF, ảnh, Word, Excel, PowerPoint. Tối đa ${maxMb} MB mỗi file, chọn được nhiều file.`;
+  const sub = `PDF, ảnh, Word, Excel, PowerPoint${exts.includes(".zip") ? ", file nén ZIP/RAR/7z" : ""}. Tối đa ${maxMb} MB mỗi file, chọn được nhiều file.`;
   const noOffice = !officeSupported && " Máy chủ chưa chuyển đổi được file Office.";
 
   return (

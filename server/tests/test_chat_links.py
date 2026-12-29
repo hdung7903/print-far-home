@@ -255,3 +255,89 @@ def test_redirect_to_facebook_gets_fb_message(net, tmp_path):
     net.routes["https://example.com/r"] = httpx.Response(302, headers={"location": "https://www.facebook.com/login"})
     assert err("https://example.com/r", tmp_path) == li.MSG_FB_PAGE
     assert net.log == ["https://example.com/r"]
+
+
+# ---------------------------------------------------------------- OpenList / AList
+
+OL_HTML = b'<!doctype html><html><head><meta name="generator" content="OpenList" ><script>window.OPENLIST_CONFIG = {}</script></head><body></body></html>'
+OL_PAGE = "https://ol.example.com/Files/a/H%E1%BB%93%20s%C6%A1/file.pdf"
+PDF = b"%PDF-1.4 " + b"x" * 40
+
+
+def _api(net, body, status=200):
+    import json
+    net.routes["https://ol.example.com/api/fs/get"] = httpx.Response(status, content=json.dumps(body).encode())
+
+
+def test_openlist_guest_api_success_downloads_raw_url(net, tmp_path):
+    net.routes[OL_PAGE] = httpx.Response(200, content=OL_HTML, headers={"content-type": "text/html"})
+    _api(net, {"code": 200, "data": {"is_dir": False, "raw_url": "https://cdn.example.org/raw/file.pdf"}})
+    net.routes["https://cdn.example.org/raw/file.pdf"] = httpx.Response(200, content=PDF, headers={"content-type": "application/pdf"})
+    f = run(OL_PAGE, tmp_path)
+    assert f.filename == "file.pdf" and f.size == len(PDF)
+    assert "https://cdn.example.org/raw/file.pdf" in net.log
+
+
+def test_openlist_guest_disabled_gives_login_message(net, tmp_path):
+    net.routes[OL_PAGE] = httpx.Response(200, content=OL_HTML, headers={"content-type": "text/html"})
+    _api(net, {"code": 401, "message": "Guest user is disabled, login please"})
+    assert err(OL_PAGE, tmp_path) == li.MSG_OPENLIST
+    assert "Sao chép liên kết" in li.MSG_OPENLIST and "/@s/" in li.MSG_OPENLIST
+
+
+def test_openlist_request_body_unquoted_nfd_and_private_raw_url_refused(monkeypatch, tmp_path):
+    import json, unicodedata, urllib.parse
+    bodies = []
+
+    def handler(req):
+        if req.url.path == "/api/fs/get":
+            bodies.append(json.loads(req.content))
+            data = json.dumps({"code": 200, "data": {"is_dir": False, "raw_url": "http://127.0.0.1/d/x"}}).encode()
+            return httpx.Response(200, stream=httpx.ByteStream(data))
+        return httpx.Response(200, stream=httpx.ByteStream(OL_HTML), headers={"content-type": "text/html"})
+    monkeypatch.setattr(li, "_transport", lambda: httpx.MockTransport(handler))
+    q = urllib.parse.quote(unicodedata.normalize("NFD", "Hồ sơ"))
+    with pytest.raises(HTTPException) as e:
+        run(f"https://ol.example.com/Files/{q}/a.pdf", tmp_path)
+    assert bodies == [{"path": unicodedata.normalize("NFD", "/Files/Hồ sơ/a.pdf"), "password": ""}]
+    assert e.value.status_code == 400  # a raw_url on a private address is never fetched
+
+
+def test_openlist_share_link_resolves_without_page(net, tmp_path):
+    _api(net, {"code": 200, "data": {"name": "x.pdf", "is_dir": False, "raw_url": "https://ol.example.com/sd/9h7QLmei/"}})
+    net.routes["https://ol.example.com/sd/9h7QLmei/"] = httpx.Response(
+        200, content=PDF, headers={"content-type": "application/octet-stream",
+                                   "content-disposition": "attachment; filename*=utf-8''H%E1%BB%93%20s%C6%A1.pdf"})
+    f = run("https://ol.example.com/@s/9h7QLmei", tmp_path)
+    assert f.filename == "Hồ sơ.pdf" and f.size == len(PDF)
+    assert not any("/@s/" in u for u in net.log)  # the SPA page was never fetched
+
+
+def test_openlist_share_folder_and_password(net, tmp_path):
+    _api(net, {"code": 200, "data": {"is_dir": True}})
+    assert err("https://ol.example.com/@s/abc", tmp_path) == li.MSG_OPENLIST_FOLDER
+    _api(net, {"code": 403, "message": "wrong password"})
+    assert err("https://ol.example.com/@s/abc", tmp_path) == li.MSG_OPENLIST_PASSWORD
+
+
+def test_non_openlist_html_and_d_link_unchanged(net, tmp_path):
+    net.routes["https://example.com/page"] = httpx.Response(200, content=b"<!doctype html><html><body>hi</body></html>",
+                                                           headers={"content-type": "text/html"})
+    assert err("https://example.com/page", tmp_path) == li.MSG_HTML
+    assert not any("/api/fs/get" in u for u in net.log)
+    net.routes["https://ol.example.com/d/a/b.pdf?sign=abc"] = httpx.Response(200, content=PDF, headers={"content-type": "application/pdf"})
+    f = run("https://ol.example.com/d/a/b.pdf?sign=abc", tmp_path)
+    assert f.filename == "b.pdf" and not any("/api/fs/get" in u for u in net.log)
+
+
+@pytest.mark.parametrize("body,status,expected", [
+    (b"[" * 100000, 200, "MSG_OPENLIST"),  # deeply nested JSON: RecursionError must not escape
+    (b'{"code":200,"data":{"is_dir":false,"raw_url":"https://x.example/' + b"a" * 70000 + b'"}}', 200, "MSG_OPENLIST"),  # > 64 KB
+    (b'{"code":200,"data":{"is_dir":false,"raw_url":"file:///etc/passwd"}}', 200, "MSG_LOCAL_URL"),
+    (b'{"code":200,"data":{"is_dir":false,"raw_url":"https://cdn.example.org/f.pdf"}}', 500, "MSG_OPENLIST"),
+    (b'{"code":200,"data":{"is_dir":false,"raw_url":"https://cdn.example.org/f.pdf"}}', 302, "MSG_OPENLIST"),
+])
+def test_openlist_api_hostile_or_failing_answers(net, tmp_path, body, status, expected):
+    net.routes[OL_PAGE] = httpx.Response(200, content=OL_HTML, headers={"content-type": "text/html"})
+    net.routes["https://ol.example.com/api/fs/get"] = httpx.Response(status, content=body)
+    assert err(OL_PAGE, tmp_path) == getattr(li, expected)

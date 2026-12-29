@@ -111,3 +111,12 @@ test('iPhone page: self-build shortcut guide when no iCloud link is set', async 
   await expect(page.getByText(`Bearer ${token}`)).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Dùng thử' })).toBeVisible();
 });
+
+test('archive upload: unpacked files become items and a toast reports skips', async ({ page }) => {
+  await login(page);
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'bai-tap.rar', mimeType: 'application/octet-stream', buffer: Buffer.from('Rar!\x1a\x07\x01\x00fake') });
+  await expect(page.getByText('Đã giải nén 3 file từ bai-tap.rar, bỏ qua 2 (không in được)')).toBeVisible();
+  const list = page.getByRole('list', { name: 'Danh sách file' });
+  await expect(list.getByText('Bai-tap-1.pdf')).toBeVisible();
+  await expect(list.getByText('Bai-tap-3.pdf')).toBeVisible();
+});

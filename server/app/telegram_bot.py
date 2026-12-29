@@ -213,6 +213,37 @@ def _err_text(e: Exception) -> str:
     return "Không xử lý được file này, hãy thử lại hoặc gửi PDF."
 
 
+OFFER_DELAY = 1.0
+
+
+async def _offer_all(chat_id: int, p: dict, up: dict) -> None:
+    """A ZIP/RAR/7z becomes several uploads: say what was unpacked, then offer each one like a single file."""
+    ar = up.get("archive")
+    if not ar:
+        return await _offer(chat_id, p, up)
+    skipped = ar.get("skipped_total", len(ar.get("skipped", [])))
+    await send(chat_id, f"Đã giải nén {ar['added']} file từ {notify.safe_name(ar['name'])}"
+                        + (f", bỏ qua {skipped} (không in được)." if skipped else "."))
+    await _offer(chat_id, p, up)
+    rest = list(ar.get("uploads", []))
+    if rest:  # ~1 message/second: in the background so the update poller is not blocked
+        t = asyncio.create_task(_offer_rest(chat_id, p, rest))
+        _bg.add(t)
+        t.add_done_callback(_bg.discard)
+
+
+_bg: set = set()
+
+
+async def _offer_rest(chat_id: int, p: dict, ups: list) -> None:
+    try:
+        for u in ups:
+            await asyncio.sleep(OFFER_DELAY)  # Telegram allows about 1 message per second per chat
+            await _offer(chat_id, p, u)
+    except Exception as e:  # noqa: BLE001
+        log.warning("telegram archive offers failed: %s", type(e).__name__)
+
+
 async def _ingest(chat_id: int, p: dict, name: str, save) -> None:
     from . import routes
     if not devicetokens.rate_ok(p["owner"]):
@@ -223,7 +254,7 @@ async def _ingest(chat_id: int, p: dict, name: str, save) -> None:
         if not isinstance(e, (HTTPException, TooBig, TgError)):
             log.warning("telegram ingest failed: %s", type(e).__name__)
         return await send(chat_id, _err_text(e))
-    await _offer(chat_id, p, up)
+    await _offer_all(chat_id, p, up)
 
 
 async def _ingest_file(chat_id: int, p: dict, tok: str, file_id: str, name: str, size) -> None:
@@ -253,7 +284,7 @@ async def _ingest_url(chat_id: int, p: dict, url: str) -> None:
         if not isinstance(e, HTTPException):
             log.warning("telegram link import failed: %s", type(e).__name__)
         return await send(chat_id, _err_text(e))
-    await _offer(chat_id, p, up)
+    await _offer_all(chat_id, p, up)
 
 
 def _largest_photo(sizes) -> dict | None:
