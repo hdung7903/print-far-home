@@ -328,3 +328,16 @@ def test_non_openlist_html_and_d_link_unchanged(net, tmp_path):
     net.routes["https://ol.example.com/d/a/b.pdf?sign=abc"] = httpx.Response(200, content=PDF, headers={"content-type": "application/pdf"})
     f = run("https://ol.example.com/d/a/b.pdf?sign=abc", tmp_path)
     assert f.filename == "b.pdf" and not any("/api/fs/get" in u for u in net.log)
+
+
+@pytest.mark.parametrize("body,status,expected", [
+    (b"[" * 100000, 200, "MSG_OPENLIST"),  # deeply nested JSON: RecursionError must not escape
+    (b'{"code":200,"data":{"is_dir":false,"raw_url":"https://x.example/' + b"a" * 70000 + b'"}}', 200, "MSG_OPENLIST"),  # > 64 KB
+    (b'{"code":200,"data":{"is_dir":false,"raw_url":"file:///etc/passwd"}}', 200, "MSG_LOCAL_URL"),
+    (b'{"code":200,"data":{"is_dir":false,"raw_url":"https://cdn.example.org/f.pdf"}}', 500, "MSG_OPENLIST"),
+    (b'{"code":200,"data":{"is_dir":false,"raw_url":"https://cdn.example.org/f.pdf"}}', 302, "MSG_OPENLIST"),
+])
+def test_openlist_api_hostile_or_failing_answers(net, tmp_path, body, status, expected):
+    net.routes[OL_PAGE] = httpx.Response(200, content=OL_HTML, headers={"content-type": "text/html"})
+    net.routes["https://ol.example.com/api/fs/get"] = httpx.Response(status, content=body)
+    assert err(OL_PAGE, tmp_path) == getattr(li, expected)

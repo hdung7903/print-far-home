@@ -39,8 +39,14 @@ def _slots() -> asyncio.Semaphore:
 ARCHIVE_EXT = archivework.ARCHIVE_EXT
 
 
+_bsdtar: bool | None = None
+
+
 def archives_supported() -> bool:
-    return shutil.which("bsdtar") is not None
+    global _bsdtar
+    if _bsdtar is None:
+        _bsdtar = shutil.which("bsdtar") is not None
+    return _bsdtar
 
 
 def allowed_extensions() -> list[str]:

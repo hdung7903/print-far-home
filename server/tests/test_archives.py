@@ -15,12 +15,46 @@ from fastapi import HTTPException
 
 from .test_flow import make_pdf  # noqa: E402  (sets the test env before app.config is imported)
 from .test_v4 import admin, png_bytes  # noqa: E402,F401
-from app import archives, config, convert, linkimport  # noqa: E402
+from app import archivework, archives, config, convert, devicetokens, linkimport  # noqa: E402
 
 FIX = Path(__file__).parent / "fixtures"
 # Needs libarchive's bsdtar (Debian: libarchive-tools); CI installs it.
 needs_bsdtar = pytest.mark.skipif(shutil.which("bsdtar") is None, reason="bsdtar (libarchive-tools) is not installed")
 ALLOWED = [".pdf", ".png", ".txt"]
+
+
+def _stray() -> list[str]:
+    out = []
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit() or int(d.name) == os.getpid():
+            continue
+        try:
+            cmd = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+            comm = (d / "comm").read_text().strip()
+            state = (d / "stat").read_text().rsplit(")", 1)[1].split()[0]
+        except OSError:
+            continue
+        if state != "Z" and ("app.archivework" in cmd or comm == "bsdtar"):
+            out.append(f"{d.name}: {cmd[:100]}")
+    return out
+
+
+@pytest.fixture(autouse=True)
+def no_orphans():
+    """Every test that spawns the worker must leave no archivework / bsdtar process behind."""
+    yield
+    for _ in range(30):
+        left = _stray()
+        if not left:
+            return
+        time.sleep(0.1)
+    pytest.fail("leftover archive processes: " + "; ".join(left))
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate():
+    devicetokens._hits.clear()
+    yield
 
 
 def mkzip(path: Path, members: dict) -> Path:
@@ -91,12 +125,12 @@ def test_path_traversal_and_absolute_names_never_escape(tmp_path):
     for f in res["files"]:
         assert Path(f["path"]).parent == tmp_path / "out"
     assert not (tmp_path.parent / "x.pdf").exists() and not (tmp_path / "x.pdf").exists()
-    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["f000.pdf", "f001.pdf", "f002.pdf"]
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["f0000.pdf", "f0001.pdf", "f0002.pdf"]
 
 
 @needs_bsdtar
 def test_symlink_hardlink_and_dirs_ignored(tmp_path):
-    t = tmp_path / "l.tar"
+    t = tmp_path / "l.tar"  # a tar is not accepted as an upload (magic bytes); drive the worker directly
     with tarfile.open(t, "w") as tf:
         def add(name, typ, data=b"", link=""):
             ti = tarfile.TarInfo(name)
@@ -107,8 +141,11 @@ def test_symlink_hardlink_and_dirs_ignored(tmp_path):
         add("hard.pdf", tarfile.LNKTYPE, link="real.pdf")
         add("dir.pdf", tarfile.DIRTYPE)
         add("dev.pdf", tarfile.CHRTYPE)
-    res = extract(t, tmp_path)
-    assert names(res) == ["real.pdf"] and res["skipped"] == []
+    out = tmp_path / "o"
+    out.mkdir()
+    res = archivework.run(str(t), out, {".pdf"}, 1000, 30, 50 << 20, 100 << 20, 30, check_magic=False)
+    assert [f["name"] for f in res["files"]] == ["real.pdf"]
+    assert res["skipped"] == [{"name": "hard.pdf", "reason": "liên kết (không phải file thật)"}]
     zl = tmp_path / "l.zip"
     with zipfile.ZipFile(zl, "w") as z:
         zi = zipfile.ZipInfo("sym.pdf")
@@ -116,6 +153,39 @@ def test_symlink_hardlink_and_dirs_ignored(tmp_path):
         z.writestr(zi, "/etc/passwd")
         z.writestr("ok.pdf", b"%PDF-1.4 ok")
     assert names(extract(zl, tmp_path)) == ["ok.pdf"]
+
+
+@needs_bsdtar
+def test_other_formats_named_zip_are_rejected_by_magic(tmp_path):
+    t = tmp_path / "a.zip"
+    with tarfile.open(t, "w:gz") as tf:
+        ti = tarfile.TarInfo("a.pdf")
+        ti.size = 4
+        tf.addfile(ti, io.BytesIO(b"%PDF"))
+    for data in (t.read_bytes(), b"0707070100000000" + b"0" * 100, b"\x28\xb5\x2f\xfd" + b"0" * 30, b""):
+        t.write_bytes(data)
+        with pytest.raises(HTTPException) as e:
+            extract(t, tmp_path)
+        assert e.value.detail == "File nén không hợp lệ hoặc không hỗ trợ (chỉ ZIP, RAR, 7z)"
+    with pytest.raises(archivework.Abort):  # the worker checks too, not only the parent
+        archivework.run(str(t), tmp_path, {".pdf"}, 10, 10, 1 << 20, 1 << 20, 5)
+
+
+@needs_bsdtar
+def test_archive_is_decompressed_in_a_single_extraction_pass(tmp_path, monkeypatch):
+    real = shutil.which("bsdtar")
+    log = tmp_path / "calls.log"
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "bsdtar").write_text(f'#!/bin/sh\necho "$@" >> {log}\nexec {real} "$@"\n')
+    (fake / "bsdtar").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    z = mkzip(tmp_path / "many.zip", {f"{i:02d}.pdf": b"%PDF-1.4 " + bytes([i]) * 50 for i in range(25)})
+    res = extract(z, tmp_path)
+    assert len(res["files"]) == 25
+    calls = log.read_text().splitlines()
+    assert len([c for c in calls if " -tvf " in f" {c} "]) == 1 and len([c for c in calls if "-cf -" in c]) == 1 and len(calls) == 2
+    assert all("-xOf" not in c for c in calls)
 
 
 @needs_bsdtar
@@ -206,6 +276,7 @@ def test_timeout_kills_the_process_group(tmp_path, monkeypatch):
     monkeypatch.setattr(archives, "TIMEOUT", 1.0)
     monkeypatch.setattr(archives, "_GRACE", 0.5, raising=False)
     t0 = time.time()
+    (tmp_path / "x.zip").write_bytes(b"PK\x03\x04" + b"\0" * 30)
     with pytest.raises(HTTPException) as e:
         extract(tmp_path / "x.zip", tmp_path)
     assert "quá lâu" in e.value.detail and time.time() - t0 < 30
@@ -283,3 +354,156 @@ def test_non_archive_response_is_unchanged():
 def test_members_in_natural_path_order(tmp_path):
     z = mkzip(tmp_path / "o.zip", {f"Thư mục/{n}": b"%PDF-1.4 x" for n in ("10. j.pdf", "2.1. b.pdf", "0. a.pdf", "2. c.pdf", "1. d.pdf")})
     assert names(extract(z, tmp_path)) == ["0. a.pdf", "1. d.pdf", "2. c.pdf", "2.1. b.pdf", "10. j.pdf"]
+
+
+@needs_bsdtar
+def test_hung_bsdtar_is_killed_at_the_deadline(tmp_path, monkeypatch):
+    """A bsdtar that never answers (e.g. waiting for a passphrase) cannot hold the worker past ARCHIVE_TIMEOUT."""
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "bsdtar").write_text("#!/bin/sh\nprintf 'Enter passphrase:'\nexec sleep 300\n")
+    (fake / "bsdtar").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    monkeypatch.setattr(archives, "TIMEOUT", 3.0)
+    z = tmp_path / "x.zip"
+    z.write_bytes(b"PK\x03\x04" + b"\0" * 30)
+    t0 = time.time()
+    with pytest.raises(HTTPException) as e:
+        extract(z, tmp_path)
+    assert time.time() - t0 < 12 and e.value.detail in (archivework.MSG_ENCRYPTED, archivework.MSG_TIMEOUT)
+
+
+@needs_bsdtar
+def test_encrypted_member_in_the_extraction_pass(tmp_path):
+    z = mkzip(tmp_path / "e2.zip", {"ok.pdf": b"%PDF-1.4 fine " * 10, "secret.pdf": b"%PDF-1.4 secret " * 20})
+    raw = bytearray(z.read_bytes())
+    i = raw.rindex(b"PK\x03\x04")
+    raw[i + 6] |= 1
+    j = raw.rindex(b"PK\x01\x02")
+    raw[j + 8] |= 1
+    z.write_bytes(bytes(raw))
+    t0 = time.time()
+    try:
+        res = extract(z, tmp_path)
+        assert [f["name"] for f in res["files"]] == ["ok.pdf"]
+    except HTTPException as e:
+        assert e.detail == archivework.MSG_ENCRYPTED
+    assert time.time() - t0 < 20
+
+
+@needs_bsdtar
+def test_disk_free_check(tmp_path, monkeypatch):
+    z = mkzip(tmp_path / "d.zip", {"a.pdf": b"%PDF-1.4 x"})
+    monkeypatch.setattr(archives.shutil, "disk_usage", lambda p: type("U", (), {"free": 1 << 20})())
+    with pytest.raises(HTTPException) as e:
+        extract(z, tmp_path)
+    assert e.value.status_code == 507 and "hết chỗ trống" in e.value.detail
+
+
+def test_default_total_cap_is_twice_the_upload_cap():
+    assert archives.MAX_TOTAL_MB == 2 * config.MAX_UPLOAD_MB or os.environ.get("ARCHIVE_MAX_TOTAL_MB")
+    assert archives.TIMEOUT == 30.0 or os.environ.get("ARCHIVE_TIMEOUT")
+
+
+@needs_bsdtar
+def test_office_members_capped_per_archive(tmp_path, monkeypatch):
+    monkeypatch.setattr(archives, "MAX_OFFICE", 2)
+    z = mkzip(tmp_path / "w.zip", {f"{i}. bai.docx": b"docx" for i in range(4)} | {"p.pdf": b"%PDF-1.4 p"})
+    res = extract(z, tmp_path, [".pdf", ".docx"])
+    assert len([f for f in res["files"] if f["name"].endswith(".docx")]) == 2 and len(res["files"]) == 3
+    assert sorted(reasons(res).values()) == ["quá nhiều file Word/Excel trong một lần"] * 2
+
+
+@needs_bsdtar
+def test_same_basename_and_nfc_nfd_twins_are_disambiguated(tmp_path):
+    nfd = unicodedata.normalize("NFD", "Hồ sơ.pdf")
+    nfc = unicodedata.normalize("NFC", nfd)
+    z = mkzip(tmp_path / "t.zip", {"dir1/a.pdf": b"%PDF-1.4 1", "dir2/a.pdf": b"%PDF-1.4 2", f"x/{nfd}": b"%PDF-1.4 3", f"y/{nfc}": b"%PDF-1.4 4"})
+    res = extract(z, tmp_path)
+    got = names(res)
+    assert len(got) == 4 and len({n.casefold() for n in got}) == 4
+    assert "dir1 - a.pdf" in got and "dir2 - a.pdf" in got and all(n == unicodedata.normalize("NFC", n) for n in got)
+    z2 = mkzip(tmp_path / "t2.zip", {nfd: b"%PDF-1.4 3", nfc: b"%PDF-1.4 4"})  # same folder, same displayed name
+    res2 = extract(z2, tmp_path)  # bsdtar may see them as one name: then they are skipped as ambiguous, never merged
+    assert len(set(names(res2))) == len(names(res2)) and len(names(res2)) + len(res2["skipped"]) == 2
+
+
+@needs_bsdtar
+def test_archive_members_count_against_the_upload_rate(tmp_path, monkeypatch):
+    from app import routes
+    monkeypatch.setattr(routes, "ARCHIVE_MEMBERS_PER_MIN", 2)
+    z = mkzip(tmp_path / "r.zip", {f"{i}.pdf": make_pdf() for i in range(3)})
+    with admin() as a:
+        r = a.post("/api/uploads", files={"file": ("r.zip", z.read_bytes(), "application/zip")})
+        assert r.status_code == 200, r.text
+        ar = r.json()["upload"]["archive"]
+        assert ar["added"] == 2 and [s["reason"] for s in ar["skipped"]] == ["gửi quá nhanh, thử lại sau ít phút"]
+
+
+@needs_bsdtar
+def test_non_http_error_in_one_member_does_not_lose_the_rest(tmp_path, monkeypatch):
+    real = convert.to_pdf
+    calls = []
+
+    async def flaky(src, ext, out, spp=False):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("boom")
+        return await real(src, ext, out, spp)
+    monkeypatch.setattr(convert, "to_pdf", flaky)
+    z = mkzip(tmp_path / "f.zip", {"1.pdf": make_pdf(), "2.pdf": make_pdf()})
+    with admin() as a:
+        r = a.post("/api/uploads", files={"file": ("f.zip", z.read_bytes(), "application/zip")})
+        assert r.status_code == 200, r.text
+        ar = r.json()["upload"]["archive"]
+        assert ar["added"] == 1 and ar["skipped"] == [{"name": "1.pdf", "reason": "không xử lý được"}]
+
+
+@needs_bsdtar
+def test_second_extraction_by_the_same_owner_is_429(tmp_path):
+    import asyncio
+    async def go():
+        archives._busy.add("o1")
+        try:
+            await archives.extract_async(tmp_path / "x.zip", tmp_path, [".pdf"], "o1")
+        finally:
+            archives._busy.discard("o1")
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(go())
+    assert e.value.status_code == 429 and "Đang giải nén" in e.value.detail
+
+
+@needs_bsdtar
+def test_share_archive_hands_off_every_member(tmp_path):
+    from .test_v3 import tail
+    from .test_v4 import _token_for
+    z = mkzip(tmp_path / "x", {"a.pdf": make_pdf(), "b.pdf": make_pdf()})
+    with admin() as a:
+        hdr = {"Authorization": f"Bearer {_token_for(a)}"}
+        with tail(app=__import__("tests.test_v3", fromlist=["x"]).admin_app) as bare:
+            r = bare.post("/api/share", headers=hdr, files={"file": ("bai.zip", z.read_bytes(), "application/zip")})
+            assert r.status_code == 200, r.text
+            ids = [r.json()["upload"]["id"]] + [u["id"] for u in r.json()["upload"]["archive"]["uploads"]]
+            assert len(ids) == 2
+            loc = bare.get("/s/" + r.json()["open_url"].rsplit("/s/", 1)[1], follow_redirects=False).headers["location"]
+            assert loc.endswith("upload=" + ",".join(ids))
+
+
+def test_telegram_offers_every_unpacked_file(monkeypatch):
+    import asyncio
+    from app import telegram_bot
+    sent, offered = [], []
+
+    async def fake_send(chat, text, kb=None):
+        sent.append(text)
+
+    async def fake_offer(chat, p, up):
+        offered.append(up["id"])
+    monkeypatch.setattr(telegram_bot, "send", fake_send)
+    monkeypatch.setattr(telegram_bot, "_offer", fake_offer)
+    up = {"id": "u1", "archive": {"name": "bai.zip", "added": 2, "skipped": [], "skipped_total": 1, "uploads": [{"id": "u2"}]}}
+    asyncio.run(telegram_bot._offer_all(1, {}, up))
+    assert offered == ["u1", "u2"] and "bỏ qua 1" in sent[0] and "bai.zip" in sent[0]
+    offered.clear()
+    asyncio.run(telegram_bot._offer_all(1, {}, {"id": "solo"}))
+    assert offered == ["solo"]

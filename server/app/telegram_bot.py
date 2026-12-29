@@ -213,6 +213,18 @@ def _err_text(e: Exception) -> str:
     return "Không xử lý được file này, hãy thử lại hoặc gửi PDF."
 
 
+async def _offer_all(chat_id: int, p: dict, up: dict) -> None:
+    """A ZIP/RAR/7z becomes several uploads: say what was unpacked, then offer each one like a single file."""
+    ar = up.get("archive")
+    if not ar:
+        return await _offer(chat_id, p, up)
+    skipped = ar.get("skipped_total", len(ar.get("skipped", [])))
+    await send(chat_id, f"Đã giải nén {ar['added']} file từ {notify.safe_name(ar['name'])}"
+                        + (f", bỏ qua {skipped} (không in được)." if skipped else "."))
+    for u in [up] + list(ar.get("uploads", [])):
+        await _offer(chat_id, p, u)
+
+
 async def _ingest(chat_id: int, p: dict, name: str, save) -> None:
     from . import routes
     if not devicetokens.rate_ok(p["owner"]):
@@ -223,7 +235,7 @@ async def _ingest(chat_id: int, p: dict, name: str, save) -> None:
         if not isinstance(e, (HTTPException, TooBig, TgError)):
             log.warning("telegram ingest failed: %s", type(e).__name__)
         return await send(chat_id, _err_text(e))
-    await _offer(chat_id, p, up)
+    await _offer_all(chat_id, p, up)
 
 
 async def _ingest_file(chat_id: int, p: dict, tok: str, file_id: str, name: str, size) -> None:
@@ -253,7 +265,7 @@ async def _ingest_url(chat_id: int, p: dict, url: str) -> None:
         if not isinstance(e, HTTPException):
             log.warning("telegram link import failed: %s", type(e).__name__)
         return await send(chat_id, _err_text(e))
-    await _offer(chat_id, p, up)
+    await _offer_all(chat_id, p, up)
 
 
 def _largest_photo(sizes) -> dict | None:

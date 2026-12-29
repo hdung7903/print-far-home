@@ -1,15 +1,17 @@
 """Parent side of archive extraction: runs app.archivework in a separate killable process (same recipe as
 convert._image_to_pdf: network isolation, RLIMIT_AS / RLIMIT_FSIZE, hard timeout with the whole process group killed)."""
+import asyncio
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import archivework, config
+from . import archivework, config, convert
 from .convert import _APP_ROOT, _kill_tree, _parse_worker_result, limit_prefix, net_isolation
 from .safe_env import safe_env
 
@@ -17,15 +19,18 @@ log = logging.getLogger("pfh.archives")
 
 MAX_ENTRIES = 1000
 MAX_FILES = 30
-TIMEOUT = float(os.environ.get("ARCHIVE_TIMEOUT", "120"))
-MAX_TOTAL_MB = int(os.environ.get("ARCHIVE_MAX_TOTAL_MB", "500"))
+MAX_OFFICE = 20  # members that need a LibreOffice conversion, per archive
+DISK_MARGIN_MB = 64
+TIMEOUT = float(os.environ.get("ARCHIVE_TIMEOUT", "30"))
+MAX_TOTAL_MB = int(os.environ.get("ARCHIVE_MAX_TOTAL_MB", "0") or 0) or 2 * config.MAX_UPLOAD_MB
 _GRACE = 15.0  # the worker enforces TIMEOUT itself; this is the parent hard kill
 WORKER_MEM_MB = int(os.environ.get("ARCHIVE_MAX_MEM_MB", "2048"))
 
 
 def _cmd(src: Path, outdir: Path, allowed: list[str]) -> list[str]:
     """Worker command (a separate function so tests can substitute a slow one)."""
-    args = [str(src), str(outdir), allowed, MAX_ENTRIES, MAX_FILES, config.MAX_UPLOAD_MB << 20, MAX_TOTAL_MB << 20, TIMEOUT]
+    args = [str(src), str(outdir), allowed, MAX_ENTRIES, MAX_FILES, config.MAX_UPLOAD_MB << 20, MAX_TOTAL_MB << 20, TIMEOUT,
+            sorted(convert.OFFICE_EXT), MAX_OFFICE]
     return (net_isolation() + limit_prefix(WORKER_MEM_MB, config.MAX_UPLOAD_MB + 16)
             + [sys.executable, "-m", "app.archivework", json.dumps(args)])
 
@@ -33,6 +38,10 @@ def _cmd(src: Path, outdir: Path, allowed: list[str]) -> list[str]:
 def extract(src: Path, outdir: Path, allowed: list[str]) -> dict:
     """{"files": [{"path","name","size"}], "skipped": [{"name","reason"}]}; HTTPException(400, Vietnamese) on failure.
     Blocking: call through a thread."""
+    if not archivework.has_archive_magic(str(src)):
+        raise HTTPException(400, archivework.MSG_FORMAT)
+    if shutil.disk_usage(outdir).free < (MAX_TOTAL_MB + DISK_MARGIN_MB) << 20:
+        raise HTTPException(507, "Máy chủ hết chỗ trống để giải nén file này, hãy thử lại sau hoặc liên hệ quản trị")
     env = safe_env({"PYTHONPATH": str(_APP_ROOT), "ARCHIVE_WORKER_MEM_MB": str(WORKER_MEM_MB),
                     "ARCHIVE_WORKER_FSIZE_MB": str(config.MAX_UPLOAD_MB + 16)})
     if os.environ.get("LD_LIBRARY_PATH"):
@@ -62,3 +71,22 @@ def extract(src: Path, outdir: Path, allowed: list[str]) -> dict:
     log.warning("archive worker bad result (rc=%s): stdout=%s stderr=%s", proc.returncode, (stdout or "")[-300:],
                 (stderr or "")[-300:])
     raise HTTPException(400, archivework.MSG_BAD)
+
+
+# One extraction at a time on the whole hub, and one in flight per person.
+_sems: "dict[object, asyncio.Semaphore]" = {}
+_busy: set[str] = set()
+
+
+async def extract_async(src: Path, outdir: Path, allowed: list[str], owner: str) -> dict:
+    loop = asyncio.get_running_loop()
+    for k in [k for k in _sems if k.is_closed()]:
+        del _sems[k]
+    if owner in _busy:
+        raise HTTPException(429, "Đang giải nén một file khác, thử lại sau")
+    _busy.add(owner)
+    try:
+        async with _sems.setdefault(loop, asyncio.Semaphore(1)):
+            return await asyncio.to_thread(extract, src, outdir, allowed)
+    finally:
+        _busy.discard(owner)

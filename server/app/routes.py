@@ -575,7 +575,8 @@ def _check_ext(ext: str) -> None:
         raise HTTPException(400, f"Không hỗ trợ định dạng {ext or '(không có đuôi)'}")
 
 
-async def ingest_upload(filename: str | None, owner: str, save, spp: bool = False, sniff: bool = False) -> dict:
+async def ingest_upload(filename: str | None, owner: str, save, spp: bool = False, sniff: bool = False,
+                        allow_archive: bool = True) -> dict:
     """Shared upload pipeline: `save(dest) -> size` stores the raw bytes, then quota, convert, inspect, DB row.
     sniff=True: when the extension is unusable, infer it from the file's magic bytes."""
     filename = convert.safe_name(filename)
@@ -596,6 +597,8 @@ async def ingest_upload(filename: str | None, owner: str, save, spp: bool = Fals
         tmp = config.TMP_DIR / f"{upload_id}{ext}"
         part.rename(tmp)
         if ext in convert.ARCHIVE_EXT:
+            if not allow_archive:
+                raise HTTPException(400, "File nén lồng nhau không được giải nén")
             return await _ingest_archive(tmp, filename, owner, spp)
         uploads.make_room(in_size)  # enforce the cap before spending CPU on conversion
         office = None
@@ -619,6 +622,9 @@ async def ingest_upload(filename: str | None, owner: str, save, spp: bool = Fals
     return db.upload_dict(db.q1("SELECT * FROM uploads WHERE id=?", (upload_id,)))
 
 
+ARCHIVE_MEMBERS_PER_MIN = 60
+
+
 async def _ingest_archive(src: Path, filename: str, owner: str, spp: bool) -> dict:
     """Unpack a ZIP/RAR/7z in the sandboxed worker and push every printable member through the normal upload pipeline.
     Returns the first upload; `archive` on it says how many were added and what was skipped (+ the other uploads)."""
@@ -626,19 +632,25 @@ async def _ingest_archive(src: Path, filename: str, owner: str, spp: bool) -> di
     work.mkdir(parents=True)
     try:
         allowed = [e for e in convert.allowed_extensions() if e not in convert.ARCHIVE_EXT]
-        res = await convert.run_limited(archives.extract, src, work, allowed)
+        res = await archives.extract_async(src, work, allowed, owner)
         skipped = list(res["skipped"])
         ups: list[dict] = []
         for f in res["files"]:
             fp = Path(f["path"])
+            if not devicetokens.rate_ok("upload:" + _rate_key(owner), ARCHIVE_MEMBERS_PER_MIN):  # each member counts as an upload
+                skipped.append({"name": f["name"], "reason": "gửi quá nhanh, thử lại sau ít phút"})
+                continue
 
             async def save(dest: Path, fp=fp, size=f["size"]) -> int:
                 fp.replace(dest)
                 return size
             try:
-                ups.append(await ingest_upload(f["name"], owner, save, spp))
+                ups.append(await ingest_upload(f["name"], owner, save, spp, allow_archive=False))
             except HTTPException as e:
                 skipped.append({"name": f["name"], "reason": str(e.detail)})
+            except Exception as e:  # noqa: BLE001 - one broken member must not lose the others
+                log.warning("archive member %r failed: %s: %s", f["name"], type(e).__name__, e)
+                skipped.append({"name": f["name"], "reason": "không xử lý được"})
         if not ups:
             names = ", ".join(dict.fromkeys(x["name"] for x in skipped[:4])) or "không có file nào"
             raise HTTPException(400, f"Trong file nén không có file nào in được ({names}). In được: PDF, ảnh, Word, Excel, PowerPoint.")
@@ -791,7 +803,8 @@ async def share(request: Request, file: UploadFile | None = File(None), url: str
         upload = await ingest_upload(file.filename, owner, _file_saver(file), sniff=True)
     else:
         upload = await import_from_url(link, owner)
-    h = devicetokens.new_handoff(owner, t["role"], upload["id"], creator=t.get("created_by", ""))
+    ids = [upload["id"]] + [u["id"] for u in (upload.get("archive") or {}).get("uploads", [])]
+    h = devicetokens.new_handoff(owner, t["role"], ",".join(ids), creator=t.get("created_by", ""))  # all unpacked files
     base = str(request.base_url).rstrip("/") if t["role"] == "admin" else (config.PUBLIC_URL or str(request.base_url).rstrip("/"))
     return {"upload": upload, "open_url": f"{base}/s/{h}"}
 

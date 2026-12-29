@@ -1,8 +1,10 @@
 """Archive (ZIP / RAR / 7z) -> printable member files, via libarchive's `bsdtar`. Runs in a separate, memory-limited,
 killable process: `python -m app.archivework <json args>`, launched by archives.extract. Like imagework it imports nothing
-from the rest of the app. Member paths are never trusted: members are only *listed* with `bsdtar -tv` and then each wanted
-one is streamed to stdout (`bsdtar -xOf archive -- pattern`) into a file name generated here, so nothing is ever written
-to a path chosen by the archive. Result (last stdout line): {"ok": 1, "files": [...], "skipped": [...]} or {"err": [status, msg]}."""
+from the rest of the app. Member paths are never trusted: members are first *listed* (`bsdtar -tv`), then ALL wanted ones
+are read in ONE pass (`bsdtar -cf - --format pax --include=... @archive`, a tar stream parsed in memory with `tarfile`)
+and copied into file names generated here, so nothing is ever written to a path chosen by the archive and the archive
+is decompressed once, not once per member. Result (last stdout line): {"ok": 1, ...} or {"err": [status, msg]}."""
+import atexit
 import json
 import os
 import re
@@ -10,16 +12,20 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import unicodedata
 from pathlib import Path
 
 ARCHIVE_EXT = {".zip", ".rar", ".7z"}
+MAGIC = (b"PK\x03\x04", b"PK\x05\x06", b"Rar!\x1a\x07", b"7z\xbc\xaf\x27\x1c")
 MSG_ENCRYPTED = "File nén có mật khẩu, hãy giải nén trên máy rồi gửi từng file"
 MSG_BAD = "Không đọc được file nén (file hỏng hoặc định dạng không được hỗ trợ)"
+MSG_FORMAT = "File nén không hợp lệ hoặc không hỗ trợ (chỉ ZIP, RAR, 7z)"
 MSG_TIMEOUT = "Giải nén quá lâu (file nén quá lớn hoặc quá phức tạp)"
 MSG_NO_TOOL = "Server chưa cài công cụ giải nén (bsdtar)"
+MSG_TOO_MANY_OFFICE = "quá nhiều file Word/Excel trong một lần"
 MAX_LINE = 8192
 JUNK_DIRS = {"__macosx"}
 JUNK_NAMES = {".ds_store", "thumbs.db", "desktop.ini"}
@@ -27,36 +33,13 @@ JUNK_NAMES = {".ds_store", "thumbs.db", "desktop.ini"}
 _LINE = re.compile(rb"^(?P<mode>[-a-zA-Z?]{10})\s+\d+\s+\S+\s+\S+\s+(?P<size>\d+)\s+"
                    rb"\S+\s+\d+\s+(?:\d{1,2}:\d{2}|\d{4})\s(?P<name>.*)$")
 _CRYPT = re.compile(r"passphrase|password|encrypt", re.I)
+_CHILDREN: list[subprocess.Popen] = []
 
 
 class Abort(Exception):
     def __init__(self, detail: str):
         super().__init__(detail)
         self.detail = detail
-
-
-class _Err:
-    """Drains bsdtar's stderr in a thread (an encrypted archive makes it print 'Enter passphrase:' forever, which would
-    otherwise fill the pipe) and flags encryption as soon as it is seen."""
-
-    def __init__(self, proc: subprocess.Popen):
-        self.buf = ""
-        self.crypt = threading.Event()
-        self.t = threading.Thread(target=self._run, args=(proc.stderr,), daemon=True)
-        self.t.start()
-
-    def _run(self, f) -> None:
-        try:
-            while True:
-                chunk = f.read1(4096) if hasattr(f, "read1") else f.read(4096)
-                if not chunk:
-                    return
-                if len(self.buf) < 20000:
-                    self.buf += chunk.decode("utf-8", "replace")
-                if _CRYPT.search(self.buf):
-                    self.crypt.set()
-        except Exception:
-            return
 
 
 def _kill(proc: subprocess.Popen) -> None:
@@ -66,6 +49,19 @@ def _kill(proc: subprocess.Popen) -> None:
         pass
 
 
+def _reap_all() -> None:
+    for p in _CHILDREN:
+        if p.poll() is None:
+            _kill(p)
+            try:
+                p.wait(timeout=5)
+            except Exception:
+                pass
+
+
+atexit.register(_reap_all)
+
+
 def _env() -> dict:
     e = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C.UTF-8", "LANG": "C.UTF-8"}
     if os.environ.get("LD_LIBRARY_PATH"):
@@ -73,9 +69,75 @@ def _env() -> dict:
     return e
 
 
+class _Proc:
+    """One bsdtar child: stderr drained by a thread (a passphrase prompt loops forever and would fill the pipe; the
+    thread kills the child at the first 'passphrase'), and a timer kills it at the deadline, so no read can block past it."""
+
+    def __init__(self, argv: list, deadline: float):
+        self.deadline = deadline
+        self.proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env(),
+                                     stdin=subprocess.DEVNULL)
+        _CHILDREN.append(self.proc)
+        self.buf = ""
+        self.crypt = False
+        self.timer = threading.Timer(max(0.0, deadline - time.monotonic()), _kill, (self.proc,))
+        self.timer.daemon = True
+        self.timer.start()
+        self.t = threading.Thread(target=self._drain, daemon=True)
+        self.t.start()
+
+    def _drain(self) -> None:
+        f = self.proc.stderr
+        try:
+            while True:
+                chunk = f.read1(4096)
+                if not chunk:
+                    return
+                if len(self.buf) < 20000:
+                    self.buf += chunk.decode("utf-8", "replace")
+                if not self.crypt and _CRYPT.search(self.buf):
+                    self.crypt = True
+                    _kill(self.proc)
+        except Exception:
+            return
+
+    def check(self) -> None:
+        """Raise the right Abort when the child was killed by the passphrase detector or the deadline."""
+        if self.crypt:
+            raise Abort(MSG_ENCRYPTED)
+        if time.monotonic() >= self.deadline:
+            raise Abort(MSG_TIMEOUT)
+
+    def close(self) -> None:
+        self.timer.cancel()
+        if self.proc.poll() is None:
+            _kill(self.proc)
+        try:
+            self.proc.wait(timeout=10)
+        except Exception:
+            pass
+        self.t.join(2)
+        for f in (self.proc.stdout, self.proc.stderr):
+            try:
+                f.close()
+            except Exception:
+                pass
+
+
 def _escape(name: bytes) -> bytes:
-    """bsdtar treats member arguments as glob patterns: neutralise the metacharacters."""
+    """bsdtar treats member patterns as globs: neutralise the metacharacters."""
     return re.sub(rb"([\\*?\[])", rb"\\\1", name)
+
+
+def _norm_key(name: bytes) -> bytes:
+    """Member name as bsdtar may rewrite it in the tar stream: no leading '/' or '../' segments, no trailing '/'."""
+    n = name
+    while True:
+        m = re.match(rb"^(?:/+|(?:\.\./)+|(?:\./)+)", n)
+        if not m:
+            break
+        n = n[m.end():]
+    return n.rstrip(b"/")
 
 
 def display_name(raw: bytes) -> str:
@@ -86,33 +148,45 @@ def display_name(raw: bytes) -> str:
     return "" if s in ("", ".", "..") else s
 
 
+def _parent_name(raw: bytes) -> str:
+    parts = unicodedata.normalize("NFC", raw.decode("utf-8", "replace")).replace("\\", "/").split("/")
+    for p in reversed(parts[:-1]):
+        p = "".join(c for c in p if c.isprintable()).strip(" .")
+        if p and p != "..":
+            return p
+    return ""
+
+
 def is_junk(raw: bytes) -> bool:
     parts = [p.lower() for p in unicodedata.normalize("NFC", raw.decode("utf-8", "replace")).replace("\\", "/").split("/")]
     base = parts[-1]
-    return (any(p in JUNK_DIRS for p in parts[:-1]) or base in JUNK_NAMES or base.startswith(("._", "~$")))
+    return any(p in JUNK_DIRS for p in parts[:-1]) or base in JUNK_NAMES or base.startswith(("._", "~$"))
 
 
 def natural_key(raw: bytes) -> list:
-    """Natural order of the member path ("2.1." < "10."), case-insensitive, NFC."""
+    """Natural order of the member path ("2." < "2.1." < "10."), case-insensitive, NFC."""
     s = unicodedata.normalize("NFC", raw.decode("utf-8", "replace")).lower()
     return [(1, int(t), "") if t.isdigit() else (0, 0, t) for t in re.findall(r"\d+|\D", s)]
 
 
-def list_members(bsdtar: str, src: str, max_entries: int, deadline: float) -> tuple[list[tuple[bytes, int]], int]:
-    """([(raw_name, size)] of regular files among the first `max_entries` entries, number of entries seen)."""
-    proc = subprocess.Popen([bsdtar, "-tvf", src, "--numeric-owner"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            env=_env(), stdin=subprocess.DEVNULL)
-    out: list[tuple[bytes, int]] = []
+def has_archive_magic(path: str) -> bool:
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8)
+    except OSError:
+        return False
+    return head.startswith(MAGIC)
+
+
+def list_members(bsdtar: str, src: str, max_entries: int, deadline: float) -> tuple[list[tuple[bytes, int, bool]], int]:
+    """([(raw_name, size, is_hardlink)] of regular files and hardlinks among the first `max_entries` entries, entries seen)."""
+    p = _Proc([bsdtar, "--passphrase", "x", "-tvf", src, "--numeric-owner"], deadline)
+    out: list[tuple[bytes, int, bool]] = []
     seen = 0
     truncated = False
-    errs = _Err(proc)
     try:
         while True:
-            if time.monotonic() > deadline:
-                raise Abort(MSG_TIMEOUT)
-            if errs.crypt.is_set():
-                raise Abort(MSG_ENCRYPTED)
-            line = proc.stdout.readline(MAX_LINE)
+            line = p.proc.stdout.readline(MAX_LINE)
             if not line:
                 break
             if seen >= max_entries:
@@ -120,104 +194,160 @@ def list_members(bsdtar: str, src: str, max_entries: int, deadline: float) -> tu
                 break  # never read an unbounded listing
             seen += 1
             m = _LINE.match(line.rstrip(b"\r\n"))
-            if m and m["mode"][:1] == b"-" and m["name"]:
-                out.append((m["name"], int(m["size"])))
+            if m and m["name"]:
+                kind = m["mode"][:1]
+                if kind in (b"-", b"h"):
+                    nm = m["name"].rsplit(b" link to ", 1)[0] if kind == b"h" else m["name"]
+                    out.append((nm, int(m["size"]), kind == b"h"))
+        if truncated:
+            _kill(p.proc)
+        p.proc.wait(timeout=max(1.0, deadline - time.monotonic() + 1))
+        p.t.join(2)
+        p.check()
+    except subprocess.TimeoutExpired:
+        raise Abort(MSG_TIMEOUT)
     finally:
-        if truncated or proc.poll() is None:
-            _kill(proc)
-        proc.wait()
-        errs.t.join(2)
-    err = errs.buf
-    if not truncated and proc.returncode != 0:
-        if _CRYPT.search(err):
+        p.close()
+    if not truncated and p.proc.returncode != 0:
+        if _CRYPT.search(p.buf):
             raise Abort(MSG_ENCRYPTED)
         if not out:
             raise Abort(MSG_BAD)
-    return out, seen if not truncated else seen + 1
+    return out, seen + (1 if truncated else 0)
 
 
-def extract_member(bsdtar: str, src: str, raw: bytes, dest: Path, declared: int, cap: int, deadline: float) -> None:
-    """Stream one member to `dest`, never more than min(declared, cap) bytes; the byte count must equal the listed size."""
-    limit = min(declared, cap)
-    proc = subprocess.Popen([bsdtar, "-xOf", src, "--", _escape(raw)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            env=_env(), stdin=subprocess.DEVNULL)
+class _CappedReader:
+    """File-like over the child's stdout: counts bytes and refuses to read past `cap` (a bomb hidden in members we did
+    not ask for cannot be skipped for free)."""
+
+    def __init__(self, f, cap: int):
+        self.f, self.cap, self.n = f, cap, 0
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            size = 1 << 20
+        chunk = self.f.read(min(size, 1 << 20))
+        self.n += len(chunk)
+        if self.n > self.cap:
+            raise Abort(MSG_TIMEOUT)
+        return chunk
+
+
+def _copy_member(tf: tarfile.TarFile, ti: tarfile.TarInfo, dest: Path) -> bool:
+    src = tf.extractfile(ti)
+    if src is None:
+        return False
     n = 0
-    over = False
-    errs = _Err(proc)
-    try:
-        with dest.open("wb") as f:
-            while True:
-                if time.monotonic() > deadline:
-                    raise Abort(MSG_TIMEOUT)
-                if errs.crypt.is_set():
-                    break
-                chunk = proc.stdout.read(1 << 20)
-                if not chunk:
-                    break
-                n += len(chunk)
-                if n > limit:
-                    over = True
-                    break
-                f.write(chunk)
-    finally:
-        if over or errs.crypt.is_set() or proc.poll() is None:
-            _kill(proc)
-        proc.wait()
-        errs.t.join(2)
-    err = errs.buf
-    if over:
+    with dest.open("wb") as f:
+        while True:
+            chunk = src.read(1 << 20)
+            if not chunk:
+                break
+            n += len(chunk)
+            if n > ti.size:
+                break
+            f.write(chunk)
+    if n != ti.size:
         dest.unlink(missing_ok=True)
-        raise ValueError("size mismatch")
-    if _CRYPT.search(err):
-        dest.unlink(missing_ok=True)
-        raise Abort(MSG_ENCRYPTED)
-    if proc.returncode != 0 or n != declared:
-        dest.unlink(missing_ok=True)
-        raise ValueError("unreadable")
+        return False
+    return True
 
 
 def run(src: str, outdir: Path, allowed: set[str], max_entries: int, max_files: int, per_file: int, total_cap: int,
-        timeout: float) -> dict:
+        timeout: float, office_ext: set[str] | None = None, max_office: int = 20, check_magic: bool = True) -> dict:
     bsdtar = shutil.which("bsdtar")
     if not bsdtar:
         raise Abort(MSG_NO_TOOL)
+    if check_magic and not has_archive_magic(src):
+        raise Abort(MSG_FORMAT)
+    office_ext = office_ext or set()
     deadline = time.monotonic() + timeout
     members, seen = list_members(bsdtar, src, max_entries, deadline)
-    names = [m[0] for m in members]
-    members = sorted(members, key=lambda m: natural_key(m[0]))
-    dup = {n for n in names if names.count(n) > 1} if len(names) < 5000 else set()
-    files, skipped = [], []
-    total = 0
-    for raw, size in members:
+    keys = [_norm_key(m[0]) for m in members]
+    counts: dict[bytes, int] = {}
+    for k in keys:
+        counts[k] = counts.get(k, 0) + 1
+    order = sorted(range(len(members)), key=lambda i: natural_key(members[i][0]))
+    wanted: list[dict] = []  # in natural order
+    skipped = []
+    total = n_office = 0
+    for i in order:
+        raw, size, hard = members[i]
         if is_junk(raw):
             continue
         name = display_name(raw)
         if not name:
             continue
         ext = Path(name).suffix.lower()
-        if ext in ARCHIVE_EXT:
+        if hard:
+            skipped.append({"name": name, "reason": "liên kết (không phải file thật)"})
+        elif ext in ARCHIVE_EXT:
             skipped.append({"name": name, "reason": "file nén lồng nhau"})
         elif ext not in allowed:
             skipped.append({"name": name, "reason": "không in được"})
-        elif raw in dup:
+        elif counts[keys[i]] > 1:
             skipped.append({"name": name, "reason": "trùng tên trong file nén"})
         elif size == 0:
             skipped.append({"name": name, "reason": "file rỗng"})
         elif size > per_file:
             skipped.append({"name": name, "reason": "file quá lớn"})
-        elif len(files) >= max_files:
+        elif len(wanted) >= max_files:
             skipped.append({"name": name, "reason": f"vượt quá {max_files} file"})
         elif total + size > total_cap:
             skipped.append({"name": name, "reason": "vượt giới hạn dung lượng giải nén"})
+        elif ext in office_ext and n_office >= max_office:
+            skipped.append({"name": name, "reason": MSG_TOO_MANY_OFFICE})
         else:
-            dest = outdir / f"f{len(files):03d}{ext}"
-            try:
-                extract_member(bsdtar, src, raw, dest, size, per_file, deadline)
-            except ValueError:
-                skipped.append({"name": name, "reason": "không đọc được"})
-                continue
             total += size
-            files.append({"path": str(dest), "name": name, "size": size})
+            n_office += ext in office_ext
+            wanted.append({"i": i, "raw": raw, "key": keys[i], "name": name, "size": size, "ext": ext})
+    # Two members with the same displayed name (different folders, or NFC/NFD twins): prefix the parent folder.
+    seen_names: dict[str, int] = {}
+    for w in wanted:
+        seen_names[w["name"].casefold()] = seen_names.get(w["name"].casefold(), 0) + 1
+    used: set[str] = set()
+    for k, w in enumerate(wanted):
+        if seen_names[w["name"].casefold()] > 1:
+            par = _parent_name(w["raw"]) or str(k + 1)
+            w["name"] = f"{par} - {w['name']}"
+        base, n = w["name"], 2
+        while w["name"].casefold() in used:
+            w["name"] = f"{Path(base).stem} ({n}){Path(base).suffix}"
+            n += 1
+        used.add(w["name"].casefold())
+    files = []
+    if wanted:
+        by_key = {w["key"]: w for w in wanted}
+        argv = [bsdtar, "-cf", "-", "--format", "pax"] + [b"--include=" + _escape(w["raw"]) for w in wanted] + ["@" + src]
+        p = _Proc(argv, deadline)
+        got: dict[int, dict] = {}
+        try:
+            reader = _CappedReader(p.proc.stdout, total_cap * 2 + (64 << 20))
+            try:
+                with tarfile.open(fileobj=reader, mode="r|", errors="surrogateescape") as tf:
+                    for ti in tf:
+                        if time.monotonic() >= deadline:
+                            raise Abort(MSG_TIMEOUT)
+                        w = by_key.get(_norm_key(ti.name.encode("utf-8", "surrogateescape")))
+                        if not ti.isreg() or w is None or w["i"] in got or ti.size != w["size"] or ti.size > per_file:
+                            continue
+                        dest = outdir / f"f{w['i']:04d}{w['ext']}"
+                        if _copy_member(tf, ti, dest):
+                            got[w["i"]] = {"path": str(dest), "name": w["name"], "size": ti.size}
+                            if len(got) == len(wanted):
+                                break
+            except (tarfile.TarError, OSError, EOFError):
+                pass  # a truncated stream (bsdtar died): keep what was read
+            p.check()
+        finally:
+            p.close()
+        if p.crypt or (not got and _CRYPT.search(p.buf)):
+            raise Abort(MSG_ENCRYPTED)
+        for w in wanted:  # natural order
+            if w["i"] in got:
+                files.append(got[w["i"]])
+            else:
+                skipped.append({"name": w["name"], "reason": "không đọc được"})
     return {"ok": 1, "files": files, "skipped": skipped, "entries": seen}
 
 
@@ -236,12 +366,28 @@ def _limit_resources() -> None:
         sys.stderr.write(f"archivework: could not apply resource limits: {type(e).__name__}: {e}\n")
 
 
+def _die_with_parent() -> None:
+    """Linux: SIGTERM when the parent goes away (the handler below lets `finally` kill bsdtar); then SystemExit."""
+    def term(signum, frame):
+        raise SystemExit(1)
+    signal.signal(signal.SIGTERM, term)
+    if sys.platform.startswith("linux"):
+        try:
+            import ctypes
+            ctypes.CDLL(None, use_errno=True).prctl(1, int(signal.SIGTERM), 0, 0, 0)  # PR_SET_PDEATHSIG
+            if os.getppid() == 1:  # parent already gone
+                raise SystemExit(1)
+        except OSError:
+            pass
+
+
 def main(argv: list[str]) -> int:
     _limit_resources()
+    _die_with_parent()
     try:
-        src, outdir, allowed, max_entries, max_files, per_file, total_cap, timeout = json.loads(argv[1])
+        src, outdir, allowed, max_entries, max_files, per_file, total_cap, timeout, office_ext, max_office = json.loads(argv[1])
         res = run(src, Path(outdir), set(allowed), int(max_entries), int(max_files), int(per_file), int(total_cap),
-                  float(timeout))
+                  float(timeout), set(office_ext), int(max_office))
     except Abort as e:
         res = {"err": [400, e.detail]}
     except MemoryError:
@@ -249,6 +395,8 @@ def main(argv: list[str]) -> int:
     except Exception as e:
         sys.stderr.write(f"archivework failed: {type(e).__name__}: {e}\n")
         res = {"err": [400, MSG_BAD]}
+    finally:
+        _reap_all()
     sys.stdout.write("\n" + json.dumps(res))
     sys.stdout.flush()
     return 0

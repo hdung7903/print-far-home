@@ -321,7 +321,7 @@ async def _openlist_raw_url(page_url: str, api_path: str) -> str | None:
                     if len(buf) > OL_API_CAP:
                         return None
         body = json.loads(bytes(buf))
-    except (httpx.HTTPError, ValueError):
+    except (httpx.HTTPError, ValueError, RecursionError):
         return None
     if not isinstance(body, dict):
         return None

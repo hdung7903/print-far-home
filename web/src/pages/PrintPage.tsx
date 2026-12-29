@@ -179,7 +179,7 @@ export default function PrintPage({ me }: { me: Me }) {
       if (err) toast.error(err === "expired" ? "Liên kết chia sẻ đã hết hạn. Hãy chia sẻ lại file từ ứng dụng." : "Không nhận được file chia sẻ");
       if (upId) {
         setShowWho(true);
-        api.getUpload(upId).then(addUpload).catch((e: Error) => toast.error(`Không mở được file vừa chia sẻ: ${e.message}`));
+        Promise.all(upId.split(",").filter(Boolean).map((id) => api.getUpload(id))).then((ups) => ups.forEach(addUpload)).catch((e: Error) => toast.error(`Không mở được file vừa chia sẻ: ${e.message}`));
       }
       if (shared) {
         void takeShared().then((p) => {
