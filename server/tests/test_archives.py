@@ -82,10 +82,10 @@ def reasons(res) -> dict:
 
 @needs_bsdtar
 def test_zip_basic_and_skips(tmp_path):
-    z = mkzip(tmp_path / "a.zip", {"a.pdf": b"%PDF-1.4 a", "sub/b.png": b"png", "c.exe": b"MZ", "empty.pdf": b""})
+    z = mkzip(tmp_path / "a.zip", {"a.pdf": b"%PDF-1.4 a", "sub/b.png": b"png", "c.txt.bak": b"x", "empty.pdf": b""})
     res = extract(z, tmp_path)
     assert names(res) == ["a.pdf", "b.png"]
-    assert reasons(res) == {"c.exe": "không in được", "empty.pdf": "file rỗng"}
+    assert reasons(res) == {"c.txt.bak": "không in được", "empty.pdf": "file rỗng"}
     assert Path(res["files"][0]["path"]).read_bytes() == b"%PDF-1.4 a"
     assert Path(res["files"][0]["path"]).parent == tmp_path / "out"  # generated names, flat directory
 
@@ -310,14 +310,14 @@ def test_allowed_extensions_include_archives():
 
 @needs_bsdtar
 def test_upload_zip_adds_each_file_as_its_own_upload(tmp_path):
-    z = mkzip(tmp_path / "bai.zip", {"một.pdf": make_pdf(), "dir/hai.png": png_bytes(), "ba.exe": b"MZ", "in.7z": b"7z\xbc\xaf\x27\x1c"})
+    z = mkzip(tmp_path / "bai.zip", {"một.pdf": make_pdf(), "dir/hai.png": png_bytes(), "ba.mp4": b"x", "in.7z": b"7z\xbc\xaf\x27\x1c"})
     with admin() as a:
         r = a.post("/api/uploads", files={"file": ("bai.zip", z.read_bytes(), "application/zip")})
         assert r.status_code == 200, r.text
         up = r.json()["upload"]
         ar = up["archive"]
         assert ar["name"] == "bai.zip" and ar["added"] == 2 and ar["skipped_total"] == 2
-        assert {s["name"]: s["reason"] for s in ar["skipped"]} == {"ba.exe": "không in được", "in.7z": "file nén lồng nhau"}
+        assert {s["name"]: s["reason"] for s in ar["skipped"]} == {"ba.mp4": "không in được", "in.7z": "file nén lồng nhau"}
         everything = [up] + ar["uploads"]
         assert sorted(u["filename"] for u in everything) == ["hai.png", "một.pdf"]
         for u in everything:
@@ -327,11 +327,11 @@ def test_upload_zip_adds_each_file_as_its_own_upload(tmp_path):
 
 @needs_bsdtar
 def test_upload_archive_without_printable_files_is_400(tmp_path):
-    z = mkzip(tmp_path / "x.zip", {"a.exe": b"MZ", "b.dll": b"MZ", "c.mp4": b"x"})
+    z = mkzip(tmp_path / "x.zip", {"a.mp4": b"x", "b.mkv": b"x", "c.avi": b"x"})
     with admin() as a:
         r = a.post("/api/uploads", files={"file": ("x.zip", z.read_bytes(), "application/zip")})
         assert r.status_code == 400
-        assert "không có file nào in được" in r.json()["detail"] and "a.exe" in r.json()["detail"]
+        assert "không có file nào in được" in r.json()["detail"] and "a.mp4" in r.json()["detail"]
 
 
 @needs_bsdtar

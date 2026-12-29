@@ -16,6 +16,15 @@ test('devices page shows printer supply meters', async ({ page }) => {
   await expect(page.getByRole('meter', { name: /Mực/ }).first()).toHaveAttribute('aria-valuenow', '18');
 });
 
+test('devices page shows antivirus status', async ({ page }) => {
+  await adminLogin(page);
+  await page.goto('/#/devices');
+  const av = page.getByRole('region', { name: 'Quét virus' });
+  await expect(av).toContainText('Quét virus: bật');
+  await expect(av).toContainText('ClamAV 1.4.1');
+  await expect(av).toContainText('cơ sở dữ liệu');
+});
+
 test('devices page: generic-driver warning and failed test print shown in red', async ({ page }) => {
   await adminLogin(page);
   await page.goto('/#/devices');

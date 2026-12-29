@@ -1,4 +1,4 @@
-import type { AgentLogs, AuditEntry, RestoreResult, CreatedInvite, Dashboard, HistoryFilter, HistoryPage, Invite, PrinterQueue, Person, Policy, Scan, ScanOptions, Scanner, TelegramCfg, AdminToken, Agent, CreatedToken, PersonalToken, SetupStatus, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI, PasskeyInfo, WebAuthnOptions } from "./types";
+import type { AvStatus, AgentLogs, AuditEntry, RestoreResult, CreatedInvite, Dashboard, HistoryFilter, HistoryPage, Invite, PrinterQueue, Person, Policy, Scan, ScanOptions, Scanner, TelegramCfg, AdminToken, Agent, CreatedToken, PersonalToken, SetupStatus, CreateAgentResult, InstallTargets, Job, Me, PairCommand, PairLookup, PairingState, Printer, PrintOptions, Report, Role, Settings, Upload, Via, WhoAmI, PasskeyInfo, WebAuthnOptions } from "./types";
 
 type UnauthHandler = () => void;
 let onUnauth: UnauthHandler = () => {};
@@ -142,6 +142,7 @@ export const api = {
   revokeInvite: (id: string) => request<{ ok: boolean }>(`/api/invites/${encodeURIComponent(id)}`, { method: "DELETE" }),
   policy: () => request<Policy>("/api/settings/policy"),
   setPolicy: (p: Policy) => request<Policy>("/api/settings/policy", { method: "PUT", body: JSON.stringify(p) }),
+  antivirus: () => request<AvStatus>("/api/settings/antivirus"),
   telegram: () => request<TelegramCfg>("/api/settings/telegram"),
   setTelegram: (v: { bot_token?: string; chat_id: string }) => request<TelegramCfg>("/api/settings/telegram", { method: "PUT", body: JSON.stringify(v) }),
   pushKey: () => request<{ public_key: string }>("/api/push/key"),

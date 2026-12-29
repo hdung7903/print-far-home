@@ -268,7 +268,7 @@ def test_url_message_uses_link_import(tg, monkeypatch):
     with admin() as a:
         link(a, tg)
 
-        async def fake_import(url, owner):
+        async def fake_import(url, owner, source="link"):
             seen.append((url, owner))
             return {"id": "up1", "filename": "web.pdf", "pages": 2}
         monkeypatch.setattr(routes, "import_from_url", fake_import)

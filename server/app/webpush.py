@@ -30,7 +30,7 @@ HOST_RE = re.compile(r"^(?:[a-z0-9-]+\.push\.apple\.com|fcm\.googleapis\.com|[a-
                      r"updates\.push\.services\.mozilla\.com)$")
 _B64 = re.compile(r"^[A-Za-z0-9_-]+={0,2}$")
 # job-less admin alerts worth a push (the Telegram kinds)
-ADMIN_KINDS = {"pending_approval", "printer", "printer_ok", "agent_offline", "job_failed", "pairing"}
+ADMIN_KINDS = {"pending_approval", "printer", "printer_ok", "agent_offline", "job_failed", "pairing", "malware", "av_down"}
 
 _pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="pfh-push")
 _key: ec.EllipticCurvePrivateKey | None = None

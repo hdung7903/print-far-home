@@ -6,6 +6,7 @@ import { api } from "../api";
 import type { Agent, CreateAgentResult, Job, PairLookup, PairNetwork, PairingRequest, Report, Via } from "../types";
 import { Sheet } from "../components/ui";
 import DiagnosticsView from "../components/DiagnosticsView";
+import AntivirusStatus from "../components/AntivirusStatus";
 import AgentLogsSheet from "../components/AgentLogsSheet";
 import { CapsSummary } from "../components/CapsSummary";
 import { SupplyStatus } from "../components/SupplyStatus";
@@ -95,6 +96,8 @@ export default function DevicesPage() {
         <h1 className="text-xl">Máy in &amp; thiết bị</h1>
         <button className="btn-primary" onClick={() => setAdding(true)}><Plus className="h-4 w-4" aria-hidden /> Thêm máy tính</button>
       </div>
+
+      <AntivirusStatus />
 
       <p className="flex items-start gap-2 rounded-xl bg-sunken p-3 text-sm text-graphite">
         <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
