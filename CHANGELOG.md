@@ -1,6 +1,6 @@
 # Changelog
 
-## Chưa phát hành
+## v2.11.1
 - **Bảo mật công cụ build agent**: nâng setuptools 84.2.1, wheel 0.48.0 (vá 3 cảnh báo Dependabot: wheel unpack path traversal, setuptools sdist/namespace_packages), ghim thêm packaging 26.4 (wheel mới cần). Agent lên 1.2.6 (mã agent không đổi, chỉ byte wheel đổi) nên các máy tự cập nhật.
 
 ## v2.11.0
