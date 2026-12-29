@@ -11,15 +11,15 @@ import { relTime } from "../util";
 export function PasskeyRow({ k, onDelete, busy, onRename }: { k: PasskeyInfo; onDelete: () => void; busy?: boolean; onRename?: () => void }) {
   return (
     <li className="flex items-center gap-2 py-3">
-      <KeyRound className="h-5 w-5 shrink-0 text-muted" aria-hidden strokeWidth={1.75} />
+      <KeyRound className="h-5 w-5 shrink-0 text-pencil" aria-hidden strokeWidth={1.75} />
       <div className="min-w-0 flex-1">
         <div className="truncate font-medium">{k.label || "Passkey"}</div>
-        <div className="text-xs text-muted">
+        <div className="text-xs text-pencil">
           Tạo {relTime(k.created_at).toLowerCase()} · {k.last_used_at ? `dùng ${relTime(k.last_used_at).toLowerCase()}` : "chưa dùng"}
         </div>
       </div>
       {onRename && (
-        <button className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0 text-muted" onClick={onRename} aria-label={`Đổi tên ${k.label}`}>
+        <button className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0 text-pencil" onClick={onRename} aria-label={`Đổi tên ${k.label}`}>
           <Pencil className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} />
         </button>
       )}
@@ -63,12 +63,12 @@ export function PasskeysSheet({ open, onClose }: { open: boolean; onClose: () =>
         <button className="btn-primary flex-1" onClick={() => add.mutate()} disabled={add.isPending}>
           {add.isPending ? <Spinner /> : <Fingerprint className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} />} Thêm passkey cho thiết bị này
         </button></div>}>
-      <p className="mb-3 text-sm text-muted">Passkey cho phép đăng nhập bằng Face ID, Touch ID hoặc vân tay, không cần nhớ mật khẩu. Xóa passkey ở đây là thiết bị đó không đăng nhập bằng passkey được nữa.</p>
-      {list.isLoading && <Spinner className="h-5 w-5 text-muted" />}
+      <p className="mb-3 text-sm text-pencil">Passkey cho phép đăng nhập bằng Face ID, Touch ID hoặc vân tay, không cần nhớ mật khẩu. Xóa passkey ở đây là thiết bị đó không đăng nhập bằng passkey được nữa.</p>
+      {list.isLoading && <Spinner className="h-5 w-5 text-pencil" />}
       {list.isError && <p role="alert" className="text-sm text-err">{(list.error as Error).message}</p>}
-      {list.data && list.data.length === 0 && <p className="text-sm text-muted">Chưa có passkey nào.</p>}
+      {list.data && list.data.length === 0 && <p className="text-sm text-pencil">Chưa có passkey nào.</p>}
       {list.data && list.data.length > 0 && (
-        <ul className="divide-y divide-line">
+        <ul className="divide-y divide-rule">
           {list.data.map((k) => editing?.id === k.id ? (
             <li key={k.id} className="py-3">
               <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (editing.label.trim()) rename.mutate(editing); }}>
@@ -100,7 +100,7 @@ export function PasskeyNudge({ onManage }: { onManage: () => void }) {
   if (gone) return null;
   const close = () => { dismissNudge(); setGone(true); };
   return (
-    <div role="region" aria-label="Lưu passkey" className="flex items-start gap-3 border-b border-line bg-sunken px-4 py-3 text-sm">
+    <div role="region" aria-label="Lưu passkey" className="flex items-start gap-3 border-b border-rule bg-sunken px-4 py-3 text-sm">
       <Fingerprint className="mt-0.5 h-5 w-5 shrink-0" aria-hidden strokeWidth={1.75} />
       <div className="min-w-0 flex-1 space-y-2">
         <p>Lưu passkey để lần sau đăng nhập bằng Face ID.</p>
@@ -109,7 +109,7 @@ export function PasskeyNudge({ onManage }: { onManage: () => void }) {
           <button className="btn-quiet btn-sm" onClick={() => { close(); onManage(); }}>Xem passkey</button>
         </div>
       </div>
-      <button className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0 -my-2 -mr-2 text-muted" onClick={close} aria-label="Để sau"><X className="h-5 w-5" aria-hidden /></button>
+      <button className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0 -my-2 -mr-2 text-pencil" onClick={close} aria-label="Để sau"><X className="h-5 w-5" aria-hidden /></button>
     </div>
   );
 }
@@ -123,11 +123,11 @@ export function PersonPasskeys({ pid, name }: { pid: string; name: string }) {
     onSuccess: () => { toast.success("Đã xóa passkey"); qc.invalidateQueries({ queryKey: ["person-passkeys", pid] }); },
     onError: (e: Error) => toast.error(e.message),
   });
-  if (!list.data || list.data.length === 0) return <p className="text-xs text-muted">{name} chưa có passkey nào.</p>;
+  if (!list.data || list.data.length === 0) return <p className="text-xs text-pencil">{name} chưa có passkey nào.</p>;
   return (
     <div>
       <h3 className="text-sm font-medium">Passkey của {name}</h3>
-      <ul className="divide-y divide-line">
+      <ul className="divide-y divide-rule">
         {list.data.map((k) => <PasskeyRow key={k.id} k={k} busy={del.isPending && del.variables === k.id}
           onDelete={() => { if (confirm(`Xóa passkey "${k.label}" của ${name}?`)) del.mutate(k.id); }} />)}
       </ul>
@@ -147,10 +147,10 @@ export function GuestPasskeys() {
   return (
     <section aria-labelledby="h-guest-pk" className="space-y-2">
       <h2 id="h-guest-pk" className="text-lg">Passkey của khách dùng mật khẩu chung</h2>
-      {q.data && !q.data.available && <p className="text-sm text-muted">Passkey chưa bật: cần đặt PUBLIC_URL dạng https://tên-miền (không phải địa chỉ IP).</p>}
-      {q.data?.available && q.data.guests.length === 0 && <p className="text-sm text-muted">Chưa có khách nào lưu passkey. Đổi hoặc tắt mật khẩu chia sẻ sẽ xóa hết các passkey này.</p>}
+      {q.data && !q.data.available && <p className="text-sm text-pencil">Passkey chưa bật: cần đặt PUBLIC_URL dạng https://tên-miền (không phải địa chỉ IP).</p>}
+      {q.data?.available && q.data.guests.length === 0 && <p className="text-sm text-pencil">Chưa có khách nào lưu passkey. Đổi hoặc tắt mật khẩu chia sẻ sẽ xóa hết các passkey này.</p>}
       {q.data && q.data.guests.length > 0 && (
-        <ul className="card divide-y divide-line px-4">
+        <ul className="card divide-y divide-rule px-4">
           {q.data.guests.map((k) => <PasskeyRow key={k.id} k={k} busy={del.isPending && del.variables === k.id}
             onDelete={() => { if (confirm(`Xóa passkey "${k.label}"?`)) del.mutate(k.id); }} />)}
         </ul>

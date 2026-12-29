@@ -41,7 +41,7 @@ export function reasonText(code: string): string {
 
 function SupplyBar({ m }: { m: PrinterSupply }) {
   const known = m.level !== null;
-  const tone = !known ? "bg-line-strong" : m.level! <= 10 ? "bg-err" : m.level! <= 20 ? "bg-warn" : "bg-ink";
+  const tone = !known ? "bg-rule" : m.level! <= 10 ? "bg-err" : m.level! <= 20 ? "bg-warn" : "bg-pencil-deep";
   const label = m.name || KIND_VI[m.kind];
   return (
     <li className="flex items-center gap-3 text-xs">
@@ -57,7 +57,7 @@ function SupplyBar({ m }: { m: PrinterSupply }) {
       >
         {known && <div className={cn("h-full", tone)} style={{ width: `${m.level}%` }} />}
       </div>
-      <span className="w-12 shrink-0 text-right tabular-nums text-muted">{known ? `${m.level}%` : "Không rõ"}</span>
+      <span className="w-12 shrink-0 text-right tabular-nums text-pencil">{known ? `${m.level}%` : "Không rõ"}</span>
     </li>
   );
 }
@@ -73,7 +73,7 @@ export function SupplyStatus({ report }: { report?: PrinterReport | null }) {
   return (
     <div className="mt-2 space-y-2">
       {texts.length > 0 && (
-        <p className={cn("flex flex-wrap items-center gap-1.5 text-sm", reasons.some((r) => !WARN_ONLY.has(r)) ? "text-err" : "text-warn")}>
+        <p className={cn("flex flex-wrap items-center gap-1.5 text-sm", reasons.some((r) => !WARN_ONLY.has(r)) ? "text-err" : "text-warn-text")}>
           <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden strokeWidth={1.75} />
           {Array.from(new Map(reasons.map((r) => [reasonText(r), tone(r)] as const))).map(([t, c]) => <span key={t} className={cn("badge", c)}>{t}</span>)}
         </p>

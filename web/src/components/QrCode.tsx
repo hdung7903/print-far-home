@@ -15,7 +15,7 @@ export default function QrCode({ value, size = 184 }: { value: string; size?: nu
   return (
     <svg
       role="img" aria-label="Mã QR của link mời" width={size} height={size} viewBox={`-3 -3 ${n + 6} ${n + 6}`}
-      shapeRendering="crispEdges" className="rounded border border-line bg-white"
+      shapeRendering="crispEdges" className="rounded border border-rule bg-white"
     >
       <path d={path} fill="#000" />
     </svg>

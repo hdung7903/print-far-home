@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useDesktop } from "../hooks";
 import { ChevronLeft, ChevronRight, ExternalLink } from "lucide-react";
 import type { PrintOptions, Upload } from "../types";
 import { pageImageUrl, pdfUrl, uploadVersion } from "../api";
@@ -11,7 +12,7 @@ type Sheet = { front: number[]; back?: number[] };
 const sheet0 = (s: Sheet | undefined) => s?.front[0] ?? s?.back?.[0];
 
 /** Paper-accurate preview: real aspect ratio of the media, margins, orientation, n-up and a back side for duplex. */
-export default function PaperPreview({ upload, opts }: { upload: Upload; opts: PrintOptions }) {
+export default function PaperPreview({ upload, opts, leaving }: { upload: Upload; opts: PrintOptions; leaving?: boolean }) {
   const eff = useMemo(() => effectivePages(opts, upload.pages), [opts, upload.pages]);
   const pps = opts.pages_per_sheet;
   const duplex = opts.duplex !== "one-sided";
@@ -29,6 +30,7 @@ export default function PaperPreview({ upload, opts }: { upload: Upload; opts: P
   useEffect(() => { setIdx(0); setSide("front"); }, [upload.id]);
   useEffect(() => { if (!duplex) setSide("front"); }, [duplex]);
 
+  const desktop = useDesktop();
   const go = (d: number) => setIdx((i) => Math.min(sheets.length - 1, Math.max(0, i + d)));
 
   // Horizontal swipe changes the sheet.
@@ -56,36 +58,38 @@ export default function PaperPreview({ upload, opts }: { upload: Upload; opts: P
   const pages = side === "back" ? sheet?.back ?? [] : sheet?.front ?? [];
   const lo = sheet?.front[0];
   const hiList = (duplex ? [...(sheet?.front ?? []), ...(sheet?.back ?? [])] : sheet?.front ?? []);
-  const pageText = hiList.length ? (hiList.length > 1 ? `trang ${Math.min(...hiList)}–${Math.max(...hiList)}` : `trang ${lo}`) : "";
+  const pageText = hiList.length ? (hiList.length > 1 ? `trang ${Math.min(...hiList)} đến ${Math.max(...hiList)}` : `trang ${lo}`) : "";
   const imgW = pps === 1 ? 720 : pps <= 4 ? 420 : 280;
 
+  const caption = `${opts.media}, giấy ${orient === "portrait" ? "dọc" : "ngang"}${pps > 1 ? `, ${pps} trang trên 1 mặt` : ""}`;
+
   return (
-    <div className="space-y-2" onKeyDown={(e) => { if (e.key === "ArrowLeft") go(-1); if (e.key === "ArrowRight") go(1); }}>
-      <div className="flex items-center justify-between gap-2">
-        <p className="min-w-0 text-sm" aria-live="polite">
-          {sheets.length > 0 ? <>Tờ {idx + 1}/{sheets.length}<span className="text-muted"> · {pageText}</span></> : <span className="text-muted">Không có trang nào để in</span>}
-        </p>
-        <div className="flex items-center">
-          <button className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0" onClick={() => go(-1)} disabled={idx === 0} aria-label="Tờ trước"><ChevronLeft className="h-5 w-5" aria-hidden strokeWidth={1.75} /></button>
-          <button className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0" onClick={() => go(1)} disabled={idx >= sheets.length - 1} aria-label="Tờ sau"><ChevronRight className="h-5 w-5" aria-hidden strokeWidth={1.75} /></button>
-        </div>
-      </div>
-
-      {duplex && (
-        <div className="mx-auto max-w-[240px]">
-          <Seg label="Mặt giấy" value={side} onChange={setSide} options={[{ v: "front", label: "Mặt trước" }, { v: "back", label: "Mặt sau" }]} />
-        </div>
+    <div className="relative flex min-w-0 flex-col items-center gap-3" onKeyDown={(e) => { if (e.key === "ArrowLeft") go(-1); if (e.key === "ArrowRight") go(1); }}>
+      {desktop && sheets.length > 1 && (
+        <ul aria-label="Các tờ" className="absolute left-0 top-0 flex max-h-[calc(100dvh-var(--bar-h)-185px)] w-[76px] flex-col gap-3 overflow-y-auto pb-2 pr-1 [scrollbar-width:thin]">
+          {sheets.map((sh, i) => {
+            const n = sheet0(sh);
+            return (
+              <li key={i}>
+                <button type="button" onClick={() => { setIdx(i); setSide("front"); }} aria-label={`Chuyển tới tờ ${i + 1}`} aria-current={i === idx ? "true" : undefined}
+                  className={cn("block w-full rounded-paper bg-paper p-1 shadow-sheet", i === idx && "ring-2 ring-ink")}>
+                  {n && <img src={pageImageUrl(upload.id, n, 120, uploadVersion(upload))} alt="" loading="lazy" className="aspect-[1/1.414] w-full bg-white object-contain" />}
+                  <span className="mt-0.5 block text-center text-sm text-pencil-deep">{i + 1}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
       )}
-
       <div
-        className="flex min-h-[200px] touch-pan-y select-none justify-center"
+        className="sheet-container flex w-full min-h-[200px] touch-pan-y select-none justify-center [--ph:max(240px,calc(100dvh-405px))] lg:[--ph:calc(100dvh-var(--bar-h)-185px)]"
         onPointerDown={onDown} onPointerUp={onUp} onPointerCancel={() => { start.current = null; }}
         role="group" aria-roledescription="carousel" aria-label={`Tờ ${idx + 1} trên ${sheets.length}`}
       >
         {sheet && (
           <div
             key={`${idx}-${side}`}
-            className={cn("relative border border-line-strong [--ph:40dvh] md:[--ph:52dvh]", side === "back" ? "bg-sunken" : "bg-white")}
+            className={cn("sheet-paper relative shrink-0", side === "back" && "!bg-sunken", leaving && "sheet-leaving")}
             style={{ width: `min(100%, calc(var(--ph) * ${ratio}))`, aspectRatio: String(ratio), padding: `${margin}%` }}
           >
             <div className="grid h-full w-full" style={{ gridTemplateColumns: `repeat(${cols}, 1fr)`, gridTemplateRows: `repeat(${rows}, 1fr)`, gap: pps > 1 ? "2%" : 0 }}>
@@ -98,7 +102,7 @@ export default function PaperPreview({ upload, opts }: { upload: Upload; opts: P
                       <img
                         src={pageImageUrl(upload.id, n, imgW, uploadVersion(upload))} alt={`Trang ${n}`} decoding="async" draggable={false}
                         onLoad={(e) => { const im = e.currentTarget; const l = im.naturalWidth > im.naturalHeight; setLand((m) => (m[n] === l ? m : { ...m, [n]: l })); }}
-                        className={cn("absolute left-1/2 top-1/2 object-contain", pps > 1 && "outline outline-1 outline-line")}
+                        className={cn("absolute left-1/2 top-1/2 object-contain", pps > 1 && "outline outline-1 outline-rule")}
                         style={rotate
                           ? { width: "100cqh", height: "100cqw", transform: "translate(-50%,-50%) rotate(90deg)" }
                           : { width: "100%", height: "100%", transform: "translate(-50%,-50%)" }}
@@ -109,23 +113,34 @@ export default function PaperPreview({ upload, opts }: { upload: Upload; opts: P
               })}
             </div>
             {side === "back" && pages.length === 0 && (
-              <div className="absolute inset-0 flex items-center justify-center text-sm text-muted">Mặt sau để trống</div>
-            )}
-            {duplex && (
-              <span className="absolute right-1.5 top-1.5 rounded bg-ink px-1.5 py-0.5 text-xs font-medium text-on-ink">{side === "back" ? "Sau" : "Trước"}</span>
+              <div className="absolute inset-0 flex items-center justify-center text-sm text-pencil">Mặt sau để trống</div>
             )}
           </div>
         )}
+        {!sheet && <div className="flex items-center text-sm text-pencil-deep">Không có trang nào để in</div>}
       </div>
 
-      <div className="flex items-center justify-between gap-2">
-        <p className="min-w-0 text-xs text-muted">
-          {opts.media} · {orient === "portrait" ? "Dọc" : "Ngang"}{pps > 1 && ` · ${pps} trang/mặt`} · Vuốt để đổi tờ
-        </p>
-        <a className="inline-flex min-h-[36px] items-center gap-1 text-xs text-muted underline-offset-2 hover:underline" href={pdfUrl(upload.id)} target="_blank" rel="noreferrer">
+      <div className="flex w-full max-w-[520px] items-center justify-between gap-2">
+        <button className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0" onClick={() => go(-1)} disabled={idx === 0} aria-label="Tờ trước"><ChevronLeft className="h-5 w-5" aria-hidden strokeWidth={1.75} /></button>
+        <div className="min-w-0 flex-1 text-center">
+          {sheets.length > 0 && (
+            <p className="text-sm font-medium" aria-live="polite">Tờ {idx + 1}/{sheets.length}<span className="font-normal text-pencil-deep">, {pageText}</span></p>
+          )}
+          {duplex && sheets.length > 0 && (
+            <div className="mx-auto mt-1 max-w-[220px]">
+              <Seg label="Mặt giấy" value={side} onChange={setSide} options={[{ v: "front", label: "Mặt trước" }, { v: "back", label: "Mặt sau" }]} />
+            </div>
+          )}
+        </div>
+        <button className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0" onClick={() => go(1)} disabled={idx >= sheets.length - 1} aria-label="Tờ sau"><ChevronRight className="h-5 w-5" aria-hidden strokeWidth={1.75} /></button>
+      </div>
+
+      <p className="flex flex-wrap items-center justify-center gap-x-3 text-sm text-pencil-deep">
+        <span>{caption}{sheets.length > 1 ? ". Vuốt để đổi tờ." : "."}</span>
+        <a className="inline-flex min-h-[36px] items-center gap-1 underline-offset-2 hover:underline" href={pdfUrl(upload.id)} target="_blank" rel="noreferrer">
           Mở PDF <ExternalLink className="h-3.5 w-3.5" aria-hidden strokeWidth={1.75} />
         </a>
-      </div>
+      </p>
     </div>
   );
 }

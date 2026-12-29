@@ -35,7 +35,7 @@ function JobCard({ j, name, printers }: { j: Job | undefined; name: string; prin
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="truncate font-medium">{name}</div>
-          {j && <div className="truncate text-xs text-muted">{j.agent_name}{j.pages ? ` · ${j.pages} trang` : ""}</div>}
+          {j && <div className="truncate text-xs text-pencil">{j.agent_name}{j.pages ? `, ${j.pages} trang` : ""}</div>}
         </div>
         {j && !NO_CANCEL.includes(j.status) && (
           <button className="btn-quiet btn-sm shrink-0" disabled={cancel.isPending} onClick={() => cancel.mutate(j.id)}>Hủy lệnh</button>
@@ -48,20 +48,20 @@ function JobCard({ j, name, printers }: { j: Job | undefined; name: string; prin
           return (
             <li key={s} className={cn("flex items-center gap-1.5 sm:gap-2", i < STEPS.length - 1 ? "min-w-0 flex-1" : "shrink-0")} aria-current={cur ? "step" : undefined}>
               <span className={cn("flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs",
-                done ? "border-ink bg-ink text-on-ink" : cur ? "border-accent text-accent" : "border-line-strong text-muted")}>
+                done ? "border-ink bg-ink text-on-ink" : cur ? "border-ink text-ink" : "border-rule text-pencil")}>
                 {done ? <Check className="h-3.5 w-3.5" aria-hidden strokeWidth={2.25} /> : cur && j?.status !== "completed" ? <Spinner className="h-3 w-3" /> : i + 1}
               </span>
-              <span className={cn("shrink-0 whitespace-nowrap text-xs sm:text-sm", cur ? "font-medium" : done ? "text-ink" : "text-muted")}>{s}</span>
-              {i < STEPS.length - 1 && <span className="h-px min-w-1 flex-1 bg-line-strong" aria-hidden />}
+              <span className={cn("shrink-0 whitespace-nowrap text-xs sm:text-sm", cur ? "font-medium" : done ? "text-graphite" : "text-pencil")}>{s}</span>
+              {i < STEPS.length - 1 && <span className="h-px min-w-1 flex-1 bg-rule" aria-hidden />}
             </li>
           );
         })}
       </ol>}
-      {pending && <p className="mt-3 text-sm text-warn" role="status">Chờ chủ máy duyệt. File này khá lớn nên cần được đồng ý trước khi in. Bạn có thể hủy nếu không cần nữa.</p>}
-      {j?.status === "queued" && <p className="mt-3 text-sm text-muted">{j.printer_paused ? "Máy in đang tạm dừng, lệnh sẽ in khi chủ máy bật lại" : "Đang chờ máy tính ở nhà nhận lệnh"}{j.queue_position ? ` (đang chờ: thứ ${j.queue_position})` : ""}{j.message ? `: ${j.message}` : ""}</p>}
-      {j && j.status !== "queued" && !pending && j.message && !bad && <p className="mt-3 text-sm text-muted">{j.message}</p>}
-      {blocked && <p className="mt-2 text-sm text-warn" role="status">{printerProblemText(blocked.name, blocked.status?.problem, blocked.status?.warning ?? "")}</p>}
-      {j?.status === "completed" && <p className="mt-3 text-sm text-ok">Đã in xong. Lấy giấy ở máy in nhé.</p>}
+      {pending && <p className="mt-3 text-sm text-warn-text" role="status">Chờ chủ máy duyệt. File này khá lớn nên cần được đồng ý trước khi in. Bạn có thể hủy nếu không cần nữa.</p>}
+      {j?.status === "queued" && <p className="mt-3 text-sm text-pencil">{j.printer_paused ? "Máy in đang tạm dừng, lệnh sẽ in khi chủ máy bật lại" : "Đang chờ máy tính ở nhà nhận lệnh"}{j.queue_position ? ` (đang chờ: thứ ${j.queue_position})` : ""}{j.message ? `: ${j.message}` : ""}</p>}
+      {j && j.status !== "queued" && !pending && j.message && !bad && <p className="mt-3 text-sm text-pencil">{j.message}</p>}
+      {blocked && <p className="mt-2 text-sm text-warn-text" role="status">{printerProblemText(blocked.name, blocked.status?.problem, blocked.status?.warning ?? "")}</p>}
+      {j?.status === "completed" && <p className="mt-3 text-sm text-ok-text">Đã in xong. Lấy giấy ở máy in nhé.</p>}
       {bad && <p className="mt-3 text-sm text-err" role="alert">{j!.status === "canceled" ? (j!.reject_reason ? `Chủ máy từ chối: ${j!.reject_reason}` : j!.message || "Đã hủy lệnh in.") : j!.message || "Máy in báo lỗi. Kiểm tra giấy và nắp máy rồi thử lại."}</p>}
     </li>
   );
@@ -81,7 +81,7 @@ export default function JobStatusView({ jobs: sent, onBack, onHistory }: { jobs:
     <div className="mx-auto max-w-xl space-y-4 pb-6">
       <div>
         <h1 className="text-xl">{finished ? "Đã xử lý xong" : waiting ? "Chờ chủ máy duyệt" : "Đang in"}</h1>
-        <p className="text-sm text-muted" role="status">{finished ? "Lệnh in đã kết thúc." : waiting ? "Bạn không cần giữ trang này. Lệnh sẽ tự chạy khi được duyệt." : "Giữ trang này mở để theo dõi, hoặc quay lại in tiếp."}</p>
+        <p className="text-sm text-pencil" role="status">{finished ? "Lệnh in đã kết thúc." : waiting ? "Bạn không cần giữ trang này. Lệnh sẽ tự chạy khi được duyệt." : "Giữ trang này mở để theo dõi, hoặc quay lại in tiếp."}</p>
       </div>
       <ul className="space-y-3">
         {sent.map((s, i) => <JobCard key={s.id} j={all[i]} name={s.name} printers={printers.data} />)}

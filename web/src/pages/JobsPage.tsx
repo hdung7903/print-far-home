@@ -13,15 +13,15 @@ import { reprintFor, rememberJob } from "../reprint";
 import type { Job, JobStatus, Role } from "../types";
 
 const STATUS: Record<JobStatus, { label: string; cls: string }> = {
-  pending_approval: { label: "Chờ chủ máy duyệt", cls: "text-warn" },
-  queued: { label: "Đang chờ máy", cls: "text-warn" },
-  sent: { label: "Đã gửi", cls: "text-muted" },
-  downloading: { label: "Đang tải", cls: "text-muted" },
-  printing: { label: "Đang in", cls: "text-accent" },
-  canceling: { label: "Đang hủy", cls: "text-muted" },
-  completed: { label: "Đã in", cls: "text-ok" },
+  pending_approval: { label: "Chờ chủ máy duyệt", cls: "text-warn-text" },
+  queued: { label: "Đang chờ máy", cls: "text-warn-text" },
+  sent: { label: "Đã gửi", cls: "text-pencil" },
+  downloading: { label: "Đang tải", cls: "text-pencil" },
+  printing: { label: "Đang in", cls: "text-ink" },
+  canceling: { label: "Đang hủy", cls: "text-pencil" },
+  completed: { label: "Đã in", cls: "text-ok-text" },
   failed: { label: "Lỗi", cls: "text-err" },
-  canceled: { label: "Đã hủy", cls: "text-muted" },
+  canceled: { label: "Đã hủy", cls: "text-pencil" },
 };
 
 export default function JobsPage({ role }: { role: Role }) {
@@ -68,14 +68,14 @@ export default function JobsPage({ role }: { role: Role }) {
         <div className="mb-4 max-w-xs"><Seg value={tab} onChange={setTab} label="Kiểu xem" options={[{ v: "recent", label: "Gần đây" }, { v: "search", label: "Tìm và xuất" }]} /></div>
       )}
       {role === "admin" && tab === "search" ? <HistoryView /> : <>
-      {jobs.isLoading && <Spinner className="h-5 w-5 text-muted" />}
+      {jobs.isLoading && <Spinner className="h-5 w-5 text-pencil" />}
       {jobs.isError && <p role="alert" className="text-sm text-err">{(jobs.error as Error).message}</p>}
       {jobs.data?.length === 0 && <Empty title="Chưa có lệnh in nào">Các lần in sẽ hiện ở đây.</Empty>}
       <div className="space-y-5">
         {groups.map((g) => (
           <section key={g.key} aria-label={g.label}>
-            <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted">{g.label}</h2>
-            <ul className="card divide-y divide-line">
+            <h2 className="mb-1 text-sm font-semibold text-pencil-deep">{g.label}</h2>
+            <ul className="card divide-y divide-rule">
               {g.jobs.map((j) => {
                 const st = STATUS[j.status] ?? STATUS.queued;
                 const chips = j.kind === "file" ? optionChips(j.options) : [];
@@ -87,18 +87,18 @@ export default function JobsPage({ role }: { role: Role }) {
                         <span className="truncate font-medium">{j.kind === "test" ? "Trang in thử" : j.filename}</span>
                         <span className={cn("shrink-0 text-xs font-medium", st.cls)}>{st.label}{j.status === "queued" && j.queue_position ? `: thứ ${j.queue_position}` : ""}</span>
                       </div>
-                      <div className="text-xs text-muted">
+                      <div className="text-xs text-pencil">
                         <time dateTime={new Date(j.created_at * 1000).toISOString()}>{timeOfDay(j.created_at)}</time>
                         {" · "}{j.printer_id}
                         {j.kind === "file" && <> · {j.pages ? `${j.pages} trang` : formatSize(j.size)}{(j.options.copies ?? 1) > 1 && ` × ${j.options.copies} bản`}</>}
                         {role === "admin" && j.person_name && ` · ${j.person_name}`}
                         {role === "admin" && !j.person_name && j.mine && " · của tôi"}
                       </div>
-                      {chips.length > 0 && <div className="mt-0.5 text-xs text-muted">{chips.join(" · ")}</div>}
-                      {j.status === "pending_approval" && role !== "admin" && <p className="mt-0.5 text-xs text-muted">Lệnh sẽ được in sau khi chủ máy duyệt. Bạn có thể hủy nếu không cần nữa.</p>}
+                      {chips.length > 0 && <div className="mt-0.5 text-xs text-pencil">{chips.join(" · ")}</div>}
+                      {j.status === "pending_approval" && role !== "admin" && <p className="mt-0.5 text-xs text-pencil">Lệnh sẽ được in sau khi chủ máy duyệt. Bạn có thể hủy nếu không cần nữa.</p>}
                       {j.status === "canceled" && j.reject_reason && <p className="mt-0.5 text-xs text-err">Chủ máy từ chối: {j.reject_reason}</p>}
-                      {j.message && !(j.status === "canceled" && j.reject_reason) && <p className={cn("mt-0.5 text-xs", j.status === "failed" ? "text-err" : "text-muted")}>{j.message}</p>}
-                      {j.status === "queued" && j.printer_paused && <p className="mt-0.5 text-xs text-warn">Máy in đang tạm dừng, lệnh sẽ in khi chủ máy bật lại.</p>}
+                      {j.message && !(j.status === "canceled" && j.reject_reason) && <p className={cn("mt-0.5 text-xs", j.status === "failed" ? "text-err" : "text-pencil")}>{j.message}</p>}
+                      {j.status === "queued" && j.printer_paused && <p className="mt-0.5 text-xs text-warn-text">Máy in đang tạm dừng, lệnh sẽ in khi chủ máy bật lại.</p>}
                       {j.status === "pending_approval" && role === "admin" && <ApprovalActions job={j} />}
                     </div>
                     {role === "admin" && j.status === "failed" && !canAgain && (

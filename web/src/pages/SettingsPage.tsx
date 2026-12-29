@@ -43,13 +43,13 @@ function ShortcutSection() {
   return (
     <section className="card space-y-3 p-5" aria-labelledby="h-shortcut">
       <h2 id="h-shortcut" className="text-lg">Phím tắt iPhone</h2>
-      <p className="text-sm text-muted">
+      <p className="text-sm text-pencil">
         Dán link iCloud của hai phím tắt "In file" và "In link" để người dùng iPhone cài ở trang Thêm vào iPhone.
         Cách tạo phím tắt nằm trong <code>docs/ios-shortcut.md</code>.
       </p>
       <ShortcutField key={`f${me.data?.shortcut_url ?? ""}`} id="sc-url" label="Link iCloud phím tắt In file (để trống để xóa)" current={me.data?.shortcut_url ?? ""} save={api.setShortcutUrl} />
       <ShortcutField key={`l${me.data?.shortcut_link_url ?? ""}`} id="sc-link-url" label="Link iCloud phím tắt In link (để trống để xóa)" current={me.data?.shortcut_link_url ?? ""} save={api.setShortcutLinkUrl} />
-      <p role="note" className="rounded bg-warn-soft px-3 py-2 text-sm text-warn">Chỉ dán link phím tắt có hỏi mã cá nhân khi cài. Không chia sẻ phím tắt tự tạo theo hướng dẫn (nó chứa mã của bạn).</p>
+      <p role="note" className="rounded bg-warn-soft px-3 py-2 text-sm text-warn-text">Chỉ dán link phím tắt có hỏi mã cá nhân khi cài. Không chia sẻ phím tắt tự tạo theo hướng dẫn (nó chứa mã của bạn).</p>
     </section>
   );
 }
@@ -65,17 +65,17 @@ function TokensSection() {
   return (
     <section className="card space-y-3 p-5" aria-labelledby="h-tokens">
       <h2 id="h-tokens" className="text-lg">Mã cá nhân</h2>
-      <p className="text-sm text-muted">Mã dùng cho Phím tắt iPhone. Đổi mật khẩu chia sẻ sẽ thu hồi mọi mã của người dùng.</p>
-      {tokens.isLoading && <Loader2 className="h-4 w-4 animate-spin text-muted" aria-label="Đang tải" />}
+      <p className="text-sm text-pencil">Mã dùng cho Phím tắt iPhone. Đổi mật khẩu chia sẻ sẽ thu hồi mọi mã của người dùng.</p>
+      {tokens.isLoading && <Loader2 className="h-4 w-4 animate-spin text-pencil" aria-label="Đang tải" />}
       {tokens.isError && <p role="alert" className="text-sm text-err">{(tokens.error as Error).message}</p>}
-      {tokens.data?.length === 0 && <p className="text-sm text-muted">Chưa có mã nào.</p>}
+      {tokens.data?.length === 0 && <p className="text-sm text-pencil">Chưa có mã nào.</p>}
       {!!tokens.data?.length && (
-        <ul className="divide-y divide-line border-t border-line">
+        <ul className="divide-y divide-rule border-t border-rule">
           {tokens.data.map((t) => (
             <li key={t.id} className="flex items-center gap-3 py-2">
               <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-medium">{t.label} <span className="ml-1 text-xs font-normal text-muted">{t.role === "admin" ? "quản trị" : "người dùng"}</span></div>
-                <div className="text-xs text-muted">Tạo {relTime(t.created_at)} · {t.last_used_at ? `dùng ${relTime(t.last_used_at)}` : "chưa dùng"}</div>
+                <div className="truncate text-sm font-medium">{t.label} <span className="ml-1 text-xs font-normal text-pencil">{t.role === "admin" ? "quản trị" : "người dùng"}</span></div>
+                <div className="text-xs text-pencil">Tạo {relTime(t.created_at)} · {t.last_used_at ? `dùng ${relTime(t.last_used_at)}` : "chưa dùng"}</div>
               </div>
               <button className="btn-danger btn-sm" disabled={del.isPending && del.variables === t.id}
                 onClick={() => { if (confirm(`Thu hồi mã "${t.label}"?`)) del.mutate(t.id); }}>Thu hồi</button>
@@ -126,7 +126,7 @@ function NumField({ id, label, value, onChange, error, hint, placeholder, width 
       <label htmlFor={id} className="label">{label}</label>
       <input id={id} className={cn("input", width, error && "!border-err")} inputMode="numeric" value={value} placeholder={placeholder}
         onChange={(e) => onChange(e.target.value.replace(/\D/g, ""))} aria-invalid={!!error} aria-describedby={`${id}-d`} />
-      <p id={`${id}-d`} role={error ? "alert" : undefined} className={cn("mt-1 text-xs", error ? "text-err" : "text-muted")}>{error ?? hint}</p>
+      <p id={`${id}-d`} role={error ? "alert" : undefined} className={cn("mt-1 text-xs", error ? "text-err" : "text-pencil")}>{error ?? hint}</p>
     </div>
   );
 }
@@ -142,7 +142,7 @@ function PolicySection() {
     onSuccess: () => { toast.success("Đã lưu chính sách in"); setF(null); qc.invalidateQueries({ queryKey: ["policy"] }); qc.invalidateQueries({ queryKey: ["me"] }); },
     onError: (e: Error) => toast.error(e.message),
   });
-  if (q.isLoading || !cur || !base) return q.isError ? <p role="alert" className="text-sm text-err">{(q.error as Error).message}</p> : <Spinner className="h-5 w-5 text-muted" />;
+  if (q.isLoading || !cur || !base) return q.isError ? <p role="alert" className="text-sm text-err">{(q.error as Error).message}</p> : <Spinner className="h-5 w-5 text-pencil" />;
   const errs = validate(cur);
   const dirty = JSON.stringify(cur) !== JSON.stringify(base);
   const set = (p: Partial<PForm>) => setF({ ...cur, ...p });
@@ -157,21 +157,21 @@ function PolicySection() {
     });
   };
   return (
-    <form className="card divide-y divide-line" onSubmit={(e) => { e.preventDefault(); submit(); }} aria-labelledby="h-policy">
+    <form className="card divide-y divide-rule" onSubmit={(e) => { e.preventDefault(); submit(); }} aria-labelledby="h-policy">
       <div className="space-y-1 p-5">
         <h2 id="h-policy" className="text-lg">Chính sách in</h2>
-        <p className="text-sm text-muted">Áp dụng cho người dùng và khách. Quản trị viên không bị giới hạn.</p>
+        <p className="text-sm text-pencil">Áp dụng cho người dùng và khách. Quản trị viên không bị giới hạn.</p>
       </div>
       <div className="flex items-center justify-between gap-3 px-5 py-3">
-        <div><div className="font-medium">Cho người dùng quét tài liệu</div><div className="text-xs text-muted">Người vào bằng link mời có thể quét từ máy in đa năng. Người được cho phép có thể quét bất cứ thứ gì đang nằm trên mặt kính/khay của máy quét ở nhà.</div></div>
+        <div><div className="font-medium">Cho người dùng quét tài liệu</div><div className="text-xs text-pencil">Người vào bằng link mời có thể quét từ máy in đa năng. Người được cho phép có thể quét bất cứ thứ gì đang nằm trên mặt kính/khay của máy quét ở nhà.</div></div>
         <Switch checked={cur.allow_scan} onChange={(v) => set({ allow_scan: v })} label="Cho người dùng quét tài liệu" />
       </div>
       <div className="flex items-center justify-between gap-3 px-5 py-3">
-        <div><div className="font-medium">Cho khách quét tài liệu</div><div className="text-xs text-muted">Người vào bằng mật khẩu chung. Mặc định tắt.</div></div>
+        <div><div className="font-medium">Cho khách quét tài liệu</div><div className="text-xs text-pencil">Người vào bằng mật khẩu chung. Mặc định tắt.</div></div>
         <Switch checked={cur.guest_allow_scan} onChange={(v) => set({ guest_allow_scan: v })} label="Cho khách quét tài liệu" />
       </div>
       <div className="flex items-center justify-between gap-3 px-5 py-3">
-        <div><div className="font-medium">Chỉ in đen trắng</div><div className="text-xs text-muted">Mọi lệnh in được đổi sang đen trắng để tiết kiệm mực.</div></div>
+        <div><div className="font-medium">Chỉ in đen trắng</div><div className="text-xs text-pencil">Mọi lệnh in được đổi sang đen trắng để tiết kiệm mực.</div></div>
         <Switch checked={cur.force_monochrome} onChange={(v) => set({ force_monochrome: v })} label="Chỉ in đen trắng" />
       </div>
       <div className="space-y-2 px-5 py-4">
@@ -187,7 +187,7 @@ function PolicySection() {
       </div>
       <div className="space-y-3 px-5 py-4">
         <div className="flex items-center justify-between gap-3">
-          <div><div className="font-medium">Chỉ cho in trong khung giờ</div><div className="text-xs text-muted">Giờ Việt Nam (Asia/Ho_Chi_Minh).</div></div>
+          <div><div className="font-medium">Chỉ cho in trong khung giờ</div><div className="text-xs text-pencil">Giờ Việt Nam (Asia/Ho_Chi_Minh).</div></div>
           <Switch checked={cur.hours_on} onChange={(v) => set({ hours_on: v })} label="Giới hạn giờ in" />
         </div>
         {cur.hours_on && (
@@ -233,7 +233,7 @@ function TelegramSection() {
     onSuccess: () => toast.success("Đã gửi tin thử. Kiểm tra Telegram của bạn"),
     onError: (e: Error) => toast.error(e.message),
   });
-  if (q.isLoading) return <Spinner className="h-5 w-5 text-muted" />;
+  if (q.isLoading) return <Spinner className="h-5 w-5 text-pencil" />;
   const cfg = q.data;
   return (
     <section className="card space-y-4 p-5" aria-labelledby="h-tg">
@@ -241,7 +241,7 @@ function TelegramSection() {
         <h2 id="h-tg" className="text-lg">Thông báo Telegram</h2>
         <span className={cn("badge", cfg?.configured ? "tone-ok" : "tone-mute")}>{cfg?.configured ? "Đã cấu hình" : "Chưa cấu hình"}</span>
       </div>
-      <p className="text-sm text-muted">Nhận tin khi lệnh in lỗi, có lệnh chờ duyệt, máy in báo lỗi hoặc hết giấy, máy tính ở nhà mất kết nối, có yêu cầu ghép nối mới.</p>
+      <p className="text-sm text-pencil">Nhận tin khi lệnh in lỗi, có lệnh chờ duyệt, máy in báo lỗi hoặc hết giấy, máy tính ở nhà mất kết nối, có yêu cầu ghép nối mới.</p>
       <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (!chatBad && !tokenBad && dirty) save.mutate(); }}>
         <Field label="Bot token" hint={tokenBad ? undefined : cfg?.configured ? `Đã lưu (${cfg.bot_token_hint}). Để trống để giữ nguyên, nhập mới để thay.` : "Lấy từ @BotFather, xem hướng dẫn bên dưới."}>
           <input className={cn("input font-mono", tokenBad && "!border-err")} type="password" autoComplete="off" spellCheck={false} value={token} onChange={(e) => setToken(e.target.value)}
@@ -257,14 +257,14 @@ function TelegramSection() {
           <button type="button" className="btn-ghost" disabled={!cfg?.configured || dirty || test.isPending} onClick={() => test.mutate()}>{test.isPending && <Spinner />} Gửi thử</button>
           {cfg?.configured && <button type="button" className="btn-danger" disabled={clear.isPending} onClick={() => { if (confirm("Tắt thông báo Telegram và xóa token đã lưu?")) clear.mutate(); }}>Xóa cấu hình</button>}
         </div>
-        {dirty && cfg?.configured && <p className="text-xs text-muted">Lưu thay đổi trước khi gửi thử.</p>}
+        {dirty && cfg?.configured && <p className="text-xs text-pencil">Lưu thay đổi trước khi gửi thử.</p>}
       </form>
-      <details className="rounded border border-line p-3 text-sm">
+      <details className="rounded border border-rule p-3 text-sm">
         <summary className="cursor-pointer font-medium">Cách lấy bot token và chat ID</summary>
-        <ol className="mt-2 list-decimal space-y-1 pl-5 text-muted">
-          <li>Mở Telegram, nhắn cho <strong className="text-ink">@BotFather</strong>, gửi <code>/newbot</code> và đặt tên. BotFather trả về bot token.</li>
+        <ol className="mt-2 list-decimal space-y-1 pl-5 text-pencil">
+          <li>Mở Telegram, nhắn cho <strong className="text-graphite">@BotFather</strong>, gửi <code>/newbot</code> và đặt tên. BotFather trả về bot token.</li>
           <li>Mở bot vừa tạo và bấm Start (hoặc thêm bot vào nhóm cần nhận tin).</li>
-          <li>Để lấy chat ID, nhắn cho <strong className="text-ink">@userinfobot</strong>. Số hiện ra là chat ID của bạn.</li>
+          <li>Để lấy chat ID, nhắn cho <strong className="text-graphite">@userinfobot</strong>. Số hiện ra là chat ID của bạn.</li>
           <li>Dán cả hai vào đây, bấm Lưu rồi Gửi thử.</li>
         </ol>
       </details>
@@ -278,7 +278,7 @@ function GuestLinkSection() {
   return (
     <section className="card space-y-3 p-5" aria-labelledby="h-guest-link">
       <h2 id="h-guest-link" className="text-lg">Truy cập khách (mật khẩu chung)</h2>
-      <p className="text-sm text-muted">Mật khẩu chung, link trang in và phiên khách nay nằm ở trang Người dùng, cạnh link mời. Link mời cho biết ai in gì và cho đặt hạn mức riêng nên nên dùng trước.</p>
+      <p className="text-sm text-pencil">Mật khẩu chung, link trang in và phiên khách nay nằm ở trang Người dùng, cạnh link mời. Link mời cho biết ai in gì và cho đặt hạn mức riêng nên nên dùng trước.</p>
       <button className="btn-ghost" onClick={() => go("people")}>Mở trang Người dùng <ChevronRight className="h-4 w-4" aria-hidden strokeWidth={1.75} /></button>
     </section>
   );
@@ -287,26 +287,26 @@ function GuestLinkSection() {
 function AdminAccessSection() {
   const q = useQuery({ queryKey: ["settings"], queryFn: api.settings, refetchInterval: 15000 });
   const s = q.data;
-  if (q.isLoading) return <Spinner className="h-5 w-5 text-muted" />;
+  if (q.isLoading) return <Spinner className="h-5 w-5 text-pencil" />;
   if (!s) return <p role="alert" className="text-sm text-err">{(q.error as Error | null)?.message}</p>;
   return (
     <section className="card space-y-3 p-5" aria-labelledby="h-admin">
       <h2 id="h-admin" className="text-lg">Truy cập quản trị</h2>
-      <p className="text-sm text-muted">Trang quản trị chỉ mở được từ máy chủ này hoặc từ thiết bị cùng mạng Tailscale. Người ngoài mở link công khai chỉ thấy trang in.</p>
+      <p className="text-sm text-pencil">Trang quản trị chỉ mở được từ máy chủ này hoặc từ thiết bị cùng mạng Tailscale. Người ngoài mở link công khai chỉ thấy trang in.</p>
       {s.admin_urls.length > 0 ? (
         <ul className="space-y-2">{s.admin_urls.map((u) => <li key={u}><CopyRow value={u} what="địa chỉ" /></li>)}</ul>
       ) : (
-        <p role="status" className="text-sm text-warn">Chưa có địa chỉ quản trị nào đang hoạt động.</p>
+        <p role="status" className="text-sm text-warn-text">Chưa có địa chỉ quản trị nào đang hoạt động.</p>
       )}
       <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto,1fr]">
-        <dt className="text-muted">Tailscale</dt>
+        <dt className="text-pencil">Tailscale</dt>
         <dd>{s.tailscale.detected ? "Đã phát hiện" : "Chưa phát hiện"}</dd>
-        {s.tailscale.ips.length > 0 && (<><dt className="text-muted">IP</dt><dd className="break-all font-mono">{s.tailscale.ips.join(", ")}</dd></>)}
-        {s.tailscale.dns_name && (<><dt className="text-muted">Tên máy</dt><dd className="break-all font-mono">{s.tailscale.dns_name}</dd></>)}
-        <dt className="text-muted">Cổng quản trị</dt>
+        {s.tailscale.ips.length > 0 && (<><dt className="text-pencil">IP</dt><dd className="break-all font-mono">{s.tailscale.ips.join(", ")}</dd></>)}
+        {s.tailscale.dns_name && (<><dt className="text-pencil">Tên máy</dt><dd className="break-all font-mono">{s.tailscale.dns_name}</dd></>)}
+        <dt className="text-pencil">Cổng quản trị</dt>
         <dd>{s.admin_port ? s.admin_port : "Tắt"}</dd>
       </dl>
-      <p role="note" className="flex items-start gap-2 rounded bg-warn-soft p-3 text-sm text-warn">
+      <p role="note" className="flex items-start gap-2 rounded bg-warn-soft p-3 text-sm text-warn-text">
         <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
         Không mở cổng quản trị{s.admin_port ? ` ${s.admin_port}` : " (mặc định 8081)"} ra Internet và không đặt reverse proxy trỏ vào cổng này.
       </p>
@@ -336,7 +336,7 @@ export default function SettingsPage() {
       <h1 className={cn("mb-4 text-xl", active && "max-md:hidden")}>Cài đặt</h1>
       <div className="md:grid md:grid-cols-[220px,1fr] md:gap-8">
         <nav aria-label="Mục cài đặt" className={cn(active && "max-md:hidden")}>
-          <ul className="card divide-y divide-line md:divide-y-0 md:border-0 md:bg-transparent md:space-y-1">
+          <ul className="card divide-y divide-rule md:divide-y-0 md:border-0 md:bg-transparent md:space-y-1">
             {SECTIONS.map((s) => {
               const on = shown.id === s.id;
               return (
@@ -345,9 +345,9 @@ export default function SettingsPage() {
                     className={cn("flex min-h-[52px] w-full items-center justify-between gap-2 px-4 py-2 text-left md:rounded", on ? "md:bg-sunken md:font-medium" : "md:hover:bg-sunken")}>
                     <span className="min-w-0">
                       <span className="block">{s.label}</span>
-                      <span className="block truncate text-xs font-normal text-muted md:hidden">{s.sub}</span>
+                      <span className="block truncate text-xs font-normal text-pencil md:hidden">{s.sub}</span>
                     </span>
-                    <ChevronRight className="h-5 w-5 shrink-0 text-muted md:hidden" aria-hidden strokeWidth={1.75} />
+                    <ChevronRight className="h-5 w-5 shrink-0 text-pencil md:hidden" aria-hidden strokeWidth={1.75} />
                   </button>
                 </li>
               );
@@ -356,7 +356,7 @@ export default function SettingsPage() {
         </nav>
         <div className={cn("min-w-0", !active && "max-md:hidden")}>
           {active && (
-            <button className="btn-quiet btn-sm mb-3 !px-1 text-muted md:hidden" onClick={() => go("settings")}>
+            <button className="btn-quiet btn-sm mb-3 !px-1 text-pencil md:hidden" onClick={() => go("settings")}>
               <ChevronLeft className="h-4 w-4" aria-hidden strokeWidth={1.75} /> Cài đặt
             </button>
           )}

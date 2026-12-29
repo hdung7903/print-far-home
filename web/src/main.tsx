@@ -2,10 +2,8 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
-import "@fontsource/be-vietnam-pro/400.css";
-import "@fontsource/be-vietnam-pro/500.css";
-import "@fontsource/be-vietnam-pro/600.css";
 import App from "./App";
+import "./styles/fonts.css";
 import "./index.css";
 
 if (location.search.includes("debug=layout")) void import("./layoutDebug").then((m) => m.initLayoutDebug());

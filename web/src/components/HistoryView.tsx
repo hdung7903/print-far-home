@@ -8,10 +8,10 @@ import { Empty, Spinner } from "./ui";
 import { cn, nf } from "../util";
 
 const STATUS: Record<JobStatus, { label: string; cls: string }> = {
-  pending_approval: { label: "Chờ duyệt", cls: "text-warn" }, queued: { label: "Đang chờ", cls: "text-warn" },
-  sent: { label: "Đã gửi", cls: "text-muted" }, downloading: { label: "Đang tải", cls: "text-muted" },
-  printing: { label: "Đang in", cls: "text-accent" }, canceling: { label: "Đang hủy", cls: "text-muted" },
-  completed: { label: "Đã in", cls: "text-ok" }, failed: { label: "Lỗi", cls: "text-err" }, canceled: { label: "Đã hủy", cls: "text-muted" },
+  pending_approval: { label: "Chờ duyệt", cls: "text-warn-text" }, queued: { label: "Đang chờ", cls: "text-warn-text" },
+  sent: { label: "Đã gửi", cls: "text-pencil" }, downloading: { label: "Đang tải", cls: "text-pencil" },
+  printing: { label: "Đang in", cls: "text-ink" }, canceling: { label: "Đang hủy", cls: "text-pencil" },
+  completed: { label: "Đã in", cls: "text-ok-text" }, failed: { label: "Lỗi", cls: "text-err" }, canceled: { label: "Đã hủy", cls: "text-pencil" },
 };
 const FMT = new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "short" });
 
@@ -86,12 +86,12 @@ export default function HistoryView() {
       </form>
 
       {h.isError && <p role="alert" className="text-sm text-err">{(h.error as Error).message}</p>}
-      {h.isLoading && <Spinner className="h-5 w-5 text-muted" />}
+      {h.isLoading && <Spinner className="h-5 w-5 text-pencil" />}
       {d && d.items.length === 0 && <Empty title="Không có lệnh in nào">{filtered ? "Thử bỏ bớt bộ lọc." : "Các lần in sẽ hiện ở đây."}</Empty>}
       {d && d.items.length > 0 && (
         <>
-          <p className="text-xs text-muted" role="status" aria-live="polite">{nf(d.total)} lệnh · trang {d.page}/{d.pages}</p>
-          <ul className="card divide-y divide-line">
+          <p className="text-xs text-pencil" role="status" aria-live="polite">{nf(d.total)} lệnh · trang {d.page}/{d.pages}</p>
+          <ul className="card divide-y divide-rule">
             {d.items.map((j) => {
               const st = STATUS[j.status] ?? STATUS.queued;
               return (
@@ -101,11 +101,11 @@ export default function HistoryView() {
                       <span className="truncate font-medium">{j.kind === "test" ? "Trang in thử" : j.filename}</span>
                       <span className={cn("shrink-0 text-xs font-medium", st.cls)}>{st.label}</span>
                     </div>
-                    <div className="text-xs text-muted">
+                    <div className="text-xs text-pencil">
                       {FMT.format(new Date(j.created_at * 1000))} · {j.person_name || "—"} · {j.printer_id}
                       {j.kind === "file" && <> · {nf(j.pages_estimate ?? j.pages ?? 0)} trang{j.options.color === "color" ? " · màu" : ""}</>}
                     </div>
-                    {j.message && <p className={cn("mt-0.5 text-xs", j.status === "failed" ? "text-err" : "text-muted")}>{j.message}</p>}
+                    {j.message && <p className={cn("mt-0.5 text-xs", j.status === "failed" ? "text-err" : "text-pencil")}>{j.message}</p>}
                   </div>
                   {j.status === "failed" && (
                     <button className="btn-ghost btn-sm shrink-0" onClick={() => retry.mutate(j.id)} disabled={retry.isPending && retry.variables === j.id}
@@ -119,7 +119,7 @@ export default function HistoryView() {
           </ul>
           <nav className="flex items-center justify-between" aria-label="Phân trang">
             <button className="btn-ghost" disabled={page <= 1} onClick={() => setPage(page - 1)}>Trang trước</button>
-            <span className="text-sm text-muted">{d.page}/{d.pages}</span>
+            <span className="text-sm text-pencil">{d.page}/{d.pages}</span>
             <button className="btn-ghost" disabled={page >= d.pages} onClick={() => setPage(page + 1)}>Trang sau</button>
           </nav>
         </>

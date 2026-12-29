@@ -17,36 +17,54 @@
     input::-webkit-date-and-time-value { text-align: left; min-height: 1.5em; }
   }
   body {
-    @apply bg-paper font-sans text-sm text-ink antialiased;
+    @apply bg-desk font-sans text-base text-graphite antialiased;
     font-variant-numeric: tabular-nums;
     -webkit-tap-highlight-color: transparent;
   }
   h1, h2, h3 { @apply font-semibold; letter-spacing: -0.005em; }
   :focus-visible { outline: 2px solid rgb(var(--ink)); outline-offset: 2px; }
-  ::placeholder { color: rgb(var(--muted) / 0.7); }
+  input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offset: 0; }
+  ::placeholder { color: rgb(var(--pencil)); }
+  /* Secondary text that lands directly on the desk (#E4E7EB) needs the deeper pencil to stay AA. */
+  main .text-pencil { color: rgb(var(--pencil-deep)); }
   button { touch-action: manipulation; }
   @media (prefers-reduced-motion: reduce) {
-    * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+    * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
   }
 }
 
 @layer components {
-  .card { @apply rounded-lg border border-line bg-surface; }
+  /* Groups sit on the desk and are separated by whitespace and hairlines, not by boxes. */
+  .panel { @apply rounded-lg border border-rule bg-paper; }
+  .card { @apply panel; }
+  /* A real sheet of paper: 2px corners and a believable shadow. */
+  .sheet-paper { @apply rounded-paper bg-paper shadow-sheet; }
   .btn { @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded px-4 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45; }
-  .btn-primary { @apply btn bg-ink text-on-ink hover:bg-ink/85; }
-  .btn-ghost { @apply btn border border-line-strong bg-surface text-ink hover:bg-sunken; }
-  .btn-quiet { @apply btn text-ink hover:bg-sunken; }
-  .btn-danger { @apply btn border border-err/50 bg-surface text-err hover:bg-err-soft; }
+  .btn-primary { @apply btn bg-ink text-on-ink hover:bg-ink-hover; }
+  .btn-ghost { @apply btn border border-rule bg-paper text-graphite hover:bg-sunken; }
+  .btn-quiet { @apply btn text-graphite hover:bg-sunken; }
+  .btn-danger { @apply btn border border-err/50 bg-paper text-err hover:bg-err-soft; }
   .btn-sm { @apply !min-h-[36px] !px-3 !py-1; }
-  .input { @apply min-h-[44px] w-full min-w-0 rounded border border-line-strong bg-surface px-3 py-2 text-sm text-ink transition-colors hover:border-muted focus:border-ink; }
-  .label { @apply mb-1 block text-xs font-medium text-muted; }
-  .badge { @apply inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium; }
-  .tone-ok { @apply bg-ok-soft text-ok; }
-  .tone-warn { @apply bg-warn-soft text-warn; }
+  .input { @apply min-h-[44px] w-full min-w-0 rounded border border-rule bg-paper px-3 py-2 text-base text-graphite transition-colors hover:border-pencil focus:border-ink; }
+  .label { @apply mb-1 block text-sm font-medium text-pencil; }
+  .badge { @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium; }
+  .tone-ok { @apply bg-ok-soft text-ok-text; }
+  .tone-warn { @apply bg-warn-soft text-warn-text; }
   .tone-err { @apply bg-err-soft text-err; }
-  .tone-accent { @apply bg-accent-soft text-accent; }
-  .tone-mute { @apply bg-sunken text-muted; }
+  .tone-accent { @apply bg-ink-tint text-ink; }
+  .tone-mute { @apply bg-sunken text-pencil; }
   .safe-b { padding-bottom: var(--safe-bottom); }
+
+  /* "Giấy ô ly": faint ink-tint grid, one major line per 4 minor. */
+  .grid-paper {
+    background-image:
+      linear-gradient(rgb(var(--ink) / .14) 1px, transparent 1px),
+      linear-gradient(90deg, rgb(var(--ink) / .14) 1px, transparent 1px),
+      linear-gradient(rgb(var(--ink) / .06) 1px, transparent 1px),
+      linear-gradient(90deg, rgb(var(--ink) / .06) 1px, transparent 1px);
+    background-size: 20cqw 20cqw, 20cqw 20cqw, 5cqw 5cqw, 5cqw 5cqw;
+  }
+  .sheet-container { container-type: inline-size; }
 }
 
 /* iOS Safari zooms the whole page (and leaves it zoomed, shifting the right edge off
@@ -55,3 +73,8 @@
   input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
   select, textarea { font-size: 16px; }
 }
+
+/* The one orchestrated motion: after the job is accepted the sheet slides down and out (transform only). */
+@keyframes sheet-out { to { transform: translateY(110%); } }
+.sheet-leaving { animation: sheet-out 360ms cubic-bezier(.5, 0, .75, 0) forwards; }
+@media (prefers-reduced-motion: reduce) { .sheet-leaving { animation: none; } }

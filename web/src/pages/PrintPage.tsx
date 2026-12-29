@@ -1,24 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, ChevronDown, ChevronUp, Printer as PrinterIcon, SlidersHorizontal, X } from "lucide-react";
+import { AlertTriangle, Plus, SlidersHorizontal, X, Link2 } from "lucide-react";
 import { api, pageImageUrl, uploadFile, uploadVersion } from "../api";
-import type { Me, PrintOptions, Printer, Upload } from "../types";
-import OptionsSheet from "../components/OptionsSheet";
+import type { Me, PrintOptions, Upload } from "../types";
+import OptionsSheet, { OptionsForm } from "../components/OptionsSheet";
 import PaperPreview from "../components/PaperPreview";
-import IntakeZone from "../components/IntakeZone";
+import { DropSheet, LinkRow, PhoneHint } from "../components/IntakeZone";
 import JobStatusView from "../components/JobStatusView";
-import PrinterSheet, { pkey } from "../components/PrinterSheet";
 import { printerProblemText } from "../components/SupplyStatus";
-import { TONE_DOT, printerStatus } from "../components/Badges";
 import { Spinner } from "../components/ui";
 import { DEFAULT_OPTS, RANGE_RE, applyPolicy, clampToCaps, effectivePages, inAllowedHours, pageEstimate, smartDefaults, summaryLine } from "../printopts";
 import { clearHashParams, go, parseHash } from "../route";
 import { rememberJob } from "../reprint";
 import { takeShared } from "../shareInbox";
 import { cn, extOf, firstUrl, formatSize, looksLikeUrl } from "../util";
+import { useDesktop } from "../hooks";
+import type { PrinterSelection } from "../printerSelect";
 
-const LS_PRINTER = "pfh.printer";
 const LS_OPTS = "pfh.options.v2";
 
 type Item = {
@@ -39,22 +38,26 @@ function isEditable(t: EventTarget | null): boolean {
   return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
 }
 
-export default function PrintPage({ me }: { me: Me }) {
+export default function PrintPage({ me, ps }: { me: Me; ps: PrinterSelection }) {
   const qc = useQueryClient();
   const isAdmin = me.role === "admin";
   const policy = isAdmin ? undefined : me.policy;
   const limit = me.limits?.daily_page_limit ?? null;
-  const printers = useQuery({ queryKey: ["printers"], queryFn: api.printers, refetchInterval: 5000 });
+  const { selected } = ps;
+  const desktop = useDesktop();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const [barH, setBarH] = useState(0);
+  const [leaving, setLeaving] = useState(false);
+  const [showLink, setShowLink] = useState(false);
   const stored = useRef(loadOpts());
   const touched = useRef(!!stored.current);
   const [items, setItems] = useState<Item[]>([]);
   const [selUid, setSelUid] = useState<number | null>(null);
-  const [sel, setSel] = useState<string>(() => localStorage.getItem(LS_PRINTER) ?? "");
   const [opts, setOpts] = useState<PrintOptions>(stored.current ?? DEFAULT_OPTS);
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState<{ id: string; name: string }[] | null>(null);
   const [optsOpen, setOptsOpen] = useState(false);
-  const [printerOpen, setPrinterOpen] = useState(false);
   const [linkValue, setLinkValue] = useState("");
   const [linkBusy, setLinkBusy] = useState(false);
   const [welcome, setWelcome] = useState(false);
@@ -64,18 +67,6 @@ export default function PrintPage({ me }: { me: Me }) {
   const [showWho, setShowWho] = useState(false);
   const uid = useRef(0);
   const addUploadRef = useRef<(up: Upload) => void>(() => {});
-
-  const list = useMemo(() => printers.data ?? [], [printers.data]);
-
-  useEffect(() => {
-    if (!list.length) return;
-    const usable = list.filter((p) => p.state !== "no_driver");
-    if (usable.some((p) => pkey(p) === sel)) return;
-    const pick = usable.find((p) => p.is_default && p.online) ?? usable.find((p) => p.online && p.is_brother) ?? usable.find((p) => p.online) ?? usable[0];
-    setSel(pick ? pkey(pick) : "");
-  }, [list, sel]);
-
-  const selected = list.find((p) => pkey(p) === sel && p.state !== "no_driver");
 
   // Smart defaults for a fresh user, then keep options valid for the chosen printer.
   useEffect(() => {
@@ -233,12 +224,6 @@ export default function PrintPage({ me }: { me: Me }) {
     if (page_ranges !== undefined && current) patchItem(current.uid, { ranges: page_ranges });
   };
 
-  const choose = (p: Printer) => {
-    const k = pkey(p);
-    setSel(k);
-    localStorage.setItem(LS_PRINTER, k);
-  };
-
   const ready = items.filter((i) => i.state === "ready" && i.upload);
   const uploading = items.some((i) => i.state === "uploading");
   const eff = applyPolicy(opts, policy);
@@ -260,47 +245,117 @@ export default function PrintPage({ me }: { me: Me }) {
     const empty = ready.find((i) => effectivePages({ ...eff, page_ranges: i.ranges }, i.upload!.pages).length === 0);
     if (empty) { toast.error(`"${empty.name}": không có trang nào để in. Kiểm tra mục Trang cần in`); return; }
     localStorage.setItem(LS_OPTS, JSON.stringify({ ...opts, page_ranges: "" }));
-    localStorage.setItem(LS_PRINTER, sel);
     setBusy(true);
     const created: { id: string; name: string }[] = [];
+    const doneUids: number[] = [];
     for (const it of ready) {
       try {
         const o = { ...eff, page_ranges: it.ranges.trim() };
         const job = await api.createJob({ upload_id: it.upload!.id, agent_id: selected.agent_id, printer_id: selected.id, options: o });
         rememberJob(job.id, { upload_id: it.upload!.id, agent_id: selected.agent_id, printer_id: selected.id, options: o, expires_at: it.upload!.expires_at });
         created.push({ id: job.id, name: it.name });
-        setItems((p) => p.filter((x) => x.uid !== it.uid));
+        doneUids.push(it.uid);
       } catch (e) {
         toast.error(`"${it.name}": ${(e as Error).message}`);
       }
     }
-    setBusy(false);
     qc.invalidateQueries({ queryKey: ["jobs"] });
     qc.invalidateQueries({ queryKey: ["me"] });
-    if (created.length) setSent(created);
+    if (created.length) {
+      // The one orchestrated motion: the sheet slides down and out, then the job status view takes over.
+      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        setLeaving(true);
+        await new Promise((r) => window.setTimeout(r, 360));
+      }
+      setItems((p) => p.filter((x) => !doneUids.includes(x.uid)));
+      setLeaving(false);
+      setSent(created);
+    }
+    setBusy(false);
   };
 
+  const hasItems = items.length > 0;
+  const showBar = hasItems && !desktop;
+  const hasBar = showBar && !sent;
+  // Keep the page clear of the fixed action bar on phones.
+  useEffect(() => {
+    const el = barRef.current;
+    if (!hasBar || !el) { setBarH(0); return; }
+    const ro = new ResizeObserver(() => setBarH(el.offsetHeight));
+    ro.observe(el);
+    setBarH(el.offsetHeight);
+    return () => ro.disconnect();
+  }, [hasBar]);
+
   if (sent) {
-    return <JobStatusView jobs={sent} onBack={() => setSent(null)} onHistory={() => go("jobs")} />;
+    return <div className="px-4 pb-6 pt-4 lg:p-8"><JobStatusView jobs={sent} onBack={() => setSent(null)} onHistory={() => go("jobs")} /></div>;
   }
 
-  const st = selected ? printerStatus(selected) : null;
-  const hasItems = items.length > 0;
+  const pick = () => inputRef.current?.click();
+  const linkProps = { onLink: importLink, linkBusy, linkError, clearLinkError: () => setLinkError(""), linkValue, setLinkValue };
+  const quota = limit !== null && remaining !== null ? (
+    <div className="space-y-1.5">
+      <p className="text-sm text-pencil-deep lg:text-pencil">Còn <strong className="font-semibold text-graphite">{remaining}</strong> trang hôm nay</p>
+      <div className="h-1 overflow-hidden rounded-full bg-rule/70" role="meter" aria-label="Số trang còn lại hôm nay" aria-valuemin={0} aria-valuemax={limit} aria-valuenow={remaining}>
+        <div className={cn("h-full rounded-full", remaining === 0 ? "bg-err" : "bg-pencil-deep")} style={{ width: `${limit ? (remaining / limit) * 100 : 0}%` }} />
+      </div>
+    </div>
+  ) : null;
 
-  return (
-    <div className={cn("mx-auto w-full min-w-0 max-w-5xl", hasItems && "pb-[200px] md:pb-32")}>
+  // Everything the person must know before pressing In.
+  const notes = (
+    <>
+      {(blocked || needsApproval) && (
+        <p role="status" className={cn("text-sm", blocked ? "text-err" : "text-warn-text")}>
+          {overQuota ? `Vượt hạn mức hôm nay: cần ${estimate} trang, còn ${remaining}.`
+            : overJob ? `Quá số trang tối đa cho một lệnh (${policy!.max_pages_per_job} trang).`
+            : outsideHours ? `Ngoài giờ cho phép in (${hoursText}).`
+            : "Lệnh này lớn nên cần chủ máy duyệt trước khi in."}
+        </p>
+      )}
+      {selected?.paused && (
+        <p role="status" className="rounded bg-warn-soft p-2.5 text-sm text-warn-text">Chủ máy đang tạm dừng {selected.name}. Lệnh in sẽ xếp hàng và in khi máy được bật lại.</p>
+      )}
+      {selected && !selected.online && (
+        <p role="status" className="flex items-start gap-2 rounded bg-warn-soft p-2.5 text-sm text-warn-text">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden strokeWidth={1.75} />
+          Máy tính ở nhà đang ngoại tuyến. Lệnh in sẽ chờ đến khi máy bật lại{!isAdmin && ". Liên hệ chủ máy nếu cần gấp"}.
+        </p>
+      )}
+      {selected?.online && selected.status?.blocking && (
+        <p role="status" className="flex items-start gap-2 text-sm text-warn-text">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden strokeWidth={1.75} />
+          <span>{printerProblemText(selected.name, selected.status.problem, selected.status.warning)} Bạn vẫn có thể gửi lệnh in.</span>
+        </p>
+      )}
+    </>
+  );
+
+  const printDisabled = busy || uploading || !selected || !ready.length || blocked;
+  const summaryText = uploading ? "Đang chuẩn bị file..." : summary || "Chưa có file nào sẵn sàng";
+  const quotaInline = !blocked && !needsApproval && remaining !== null && ready.length > 0
+    ? `Dùng ${estimate} trang, còn ${remaining} hôm nay` : "";
+
+  const printButton = (
+    <button className="btn-primary min-h-12 min-w-[112px] !px-8 text-lg" disabled={printDisabled} onClick={submit}>
+      {busy ? <Spinner /> : null}{busy ? "Đang gửi" : "In"}
+    </button>
+  );
+
+  const bannerNodes = (
+    <>
       {showWho && (
-        <p className="mb-3 text-xs text-muted">
-          Đang dùng tên: <span className="font-medium text-ink">{me.person?.name ?? (isAdmin ? "Chủ máy" : "Khách")}</span>
-          {" · "}
+        <p className="text-sm text-pencil-deep">
+          Đang dùng tên: <span className="font-medium text-graphite">{me.person?.name ?? (isAdmin ? "Chủ máy" : "Khách")}</span>
+          {". "}
           <button type="button" className="underline" onClick={() => void notYou()}>Không phải bạn? Đăng xuất</button>
         </p>
       )}
       {pendingFiles && (
-        <div role="alertdialog" aria-label="Thêm file này?" className="mb-4 space-y-3 rounded-lg border border-line bg-surface p-4">
+        <div role="alertdialog" aria-label="Thêm file này?" className="space-y-3 rounded-lg border border-rule bg-paper p-4">
           <p className="font-medium">Thêm {pendingFiles.length > 1 ? `${pendingFiles.length} file` : "file"} này để in?</p>
-          <ul className="space-y-0.5 text-sm text-muted">
-            {pendingFiles.slice(0, 5).map((f, i) => <li key={i} className="truncate">{f.name} · {formatSize(f.size)}</li>)}
+          <ul className="space-y-0.5 text-sm text-pencil">
+            {pendingFiles.slice(0, 5).map((f, i) => <li key={i} className="truncate">{f.name}, {formatSize(f.size)}</li>)}
             {pendingFiles.length > 5 && <li>và {pendingFiles.length - 5} file khác</li>}
           </ul>
           <div className="flex gap-2">
@@ -310,9 +365,9 @@ export default function PrintPage({ me }: { me: Me }) {
         </div>
       )}
       {pendingLink && (
-        <div role="alertdialog" aria-label="Nhập link này?" className="mb-4 space-y-3 rounded-lg border border-line bg-surface p-4">
+        <div role="alertdialog" aria-label="Nhập link này?" className="space-y-3 rounded-lg border border-rule bg-paper p-4">
           <p className="font-medium">Nhập link này?</p>
-          <p className="break-all text-sm text-muted">{pendingLink}</p>
+          <p className="break-all text-sm text-pencil">{pendingLink}</p>
           <div className="flex gap-2">
             <button className="btn-primary" onClick={() => { const u = pendingLink; setPendingLink(null); setLinkValue(u); void importLink(u); }}>Nhập link</button>
             <button className="btn-quiet" autoFocus onClick={() => setPendingLink(null)}>Bỏ qua</button>
@@ -320,144 +375,191 @@ export default function PrintPage({ me }: { me: Me }) {
         </div>
       )}
       {welcome && (
-        <div role="status" className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-line bg-surface p-4">
+        <div role="status" className="flex items-start justify-between gap-3 rounded-lg border border-rule bg-paper p-4">
           <div>
             <p className="font-medium">Chào {me.person?.name ?? "bạn"}, bạn đã vào được rồi.</p>
-            <p className="mt-0.5 text-sm text-muted">Chọn file hoặc dán link bên dưới để in. Lần sau chỉ cần mở lại link này trên máy của bạn.</p>
+            <p className="mt-0.5 text-sm text-pencil">Chọn file hoặc dán link để in. Lần sau chỉ cần mở lại link này trên máy của bạn.</p>
           </div>
-          <button className="btn-quiet !min-h-[44px] !min-w-[44px] shrink-0 !px-0 text-muted" onClick={() => setWelcome(false)} aria-label="Đóng lời chào">
+          <button className="btn-quiet !min-h-[44px] !min-w-[44px] shrink-0 !px-0 text-pencil" onClick={() => setWelcome(false)} aria-label="Đóng lời chào">
             <X className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} />
           </button>
         </div>
       )}
-      {!hasItems && limit !== null && (
-        <p className="mb-3 text-sm text-muted">Hôm nay bạn còn <strong className="font-semibold text-ink">{remaining}</strong> trên {limit} trang.</p>
+      {outsideHours && !hasItems && (
+        <p role="status" className="rounded bg-warn-soft p-3 text-sm text-warn-text">Ngoài giờ cho phép in ({hoursText}). Hãy quay lại trong khung giờ này.</p>
       )}
-      {!hasItems && outsideHours && (
-        <p role="status" className="mb-3 rounded bg-warn-soft p-3 text-sm text-warn">Ngoài giờ cho phép in ({hoursText}). Hãy quay lại trong khung giờ này.</p>
-      )}
+    </>
+  );
 
+  const itemStatus = (it: Item) => (
+    <>
+      {it.state === "uploading" && (it.file ? (it.progress < 100 ? `Đang tải lên ${it.progress}%` : "Đang chuyển sang PDF...") : "Đang tải từ link...")}
+      {it.state === "ready" && <>{it.upload!.pages} trang{desktop ? `, ${formatSize(it.size)}` : ""}</>}
+      {it.state === "error" && <span className="text-err">{it.error} <button className="font-medium underline" onClick={() => void startUpload(it)}>Thử lại</button></span>}
+    </>
+  );
+
+  // Phones: files are tabs above the paper.
+  const tabs = (
+    <ul className="flex gap-2 overflow-x-auto px-4 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Danh sách file">
+      {items.map((it) => {
+        const active = current?.uid === it.uid;
+        return (
+          <li key={it.uid} className="shrink-0">
+            <div className={cn("relative flex h-12 max-w-[min(250px,72vw)] items-center overflow-hidden rounded border bg-paper", active ? "border-ink ring-1 ring-ink" : "border-rule")}>
+              <button type="button" className="flex h-full min-w-0 flex-1 flex-col items-start justify-center pl-3 text-left" disabled={it.state !== "ready"} onClick={() => setSelUid(it.uid)} aria-label={`Xem trước ${it.name}`} aria-current={active ? "true" : undefined}>
+                <span className="w-full truncate text-sm font-medium leading-tight" title={it.name}>{it.name}</span>
+                <span className="text-sm leading-tight text-pencil">{itemStatus(it)}</span>
+              </button>
+              <button className="flex h-full w-[44px] shrink-0 items-center justify-center text-pencil" onClick={() => remove(it)} aria-label={`Xóa ${it.name}`} disabled={busy}>
+                <X className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} />
+              </button>
+              {it.state === "uploading" && it.file && (
+                <div className="absolute inset-x-0 bottom-0 h-1 bg-rule" role="progressbar" aria-valuenow={it.progress} aria-valuemin={0} aria-valuemax={100} aria-label="Tiến độ tải lên">
+                  <div className="h-full bg-graphite transition-[width]" style={{ width: `${it.progress}%` }} />
+                </div>
+              )}
+            </div>
+          </li>
+        );
+      })}
+      <li className="shrink-0">
+        <button className="btn-ghost h-12" onClick={pick}><Plus className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} />Thêm file</button>
+      </li>
+      <li className="shrink-0">
+        <button className="btn-ghost h-12" aria-expanded={showLink || !!linkError || linkBusy} onClick={() => setShowLink((v) => !v)}><Link2 className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} />Dán link</button>
+      </li>
+    </ul>
+  );
+
+  // Desktop: files are a list in the side panel.
+  const fileList = (
+    <ul className="-mx-2" aria-label="Danh sách file">
+      {items.map((it) => {
+        const active = current?.uid === it.uid;
+        return (
+          <li key={it.uid} className={cn("flex items-center gap-3 rounded px-2 py-1.5", active && items.length > 1 && "bg-ink-tint")}>
+            <button type="button" className="flex h-12 w-[40px] shrink-0 items-center justify-center" disabled={it.state !== "ready"} onClick={() => setSelUid(it.uid)} aria-label={`Xem trước ${it.name}`}>
+              {it.upload && <img src={pageImageUrl(it.upload.id, 1, 120, uploadVersion(it.upload))} alt="" className="max-h-full max-w-full rounded-paper bg-white object-contain shadow-sheet" loading="lazy" />}
+            </button>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-medium" title={it.name}>{it.name}</div>
+              <div className="text-sm text-pencil">{itemStatus(it)}</div>
+              {it.state === "uploading" && it.file && (
+                <div className="mt-1 h-1 overflow-hidden rounded-full bg-rule" role="progressbar" aria-valuenow={it.progress} aria-valuemin={0} aria-valuemax={100} aria-label="Tiến độ tải lên">
+                  <div className="h-full bg-graphite transition-[width]" style={{ width: `${it.progress}%` }} />
+                </div>
+              )}
+            </div>
+            {it.state === "uploading" && <Spinner className="h-4 w-4 text-pencil" />}
+            <button className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0 text-pencil" onClick={() => remove(it)} aria-label={`Xóa ${it.name}`} disabled={busy}>
+              <X className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} />
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+
+  const stageSheet = !hasItems ? (
+    <DropSheet onPick={pick} onFiles={addFiles} maxMb={me.max_upload_mb} exts={exts} officeSupported={me.office_supported} />
+  ) : current?.upload ? (
+    <PaperPreview upload={current.upload} opts={view} leaving={leaving} />
+  ) : (
+    <div className="sheet-paper mx-auto flex w-[78%] max-w-[420px] flex-col items-center justify-center gap-3 px-6 text-center lg:max-w-[min(480px,calc((100dvh-var(--bar-h)-120px)/1.414))]" style={{ aspectRatio: "1 / 1.414" }}>
+      {uploading ? <><Spinner className="h-6 w-6 text-pencil" /><p className="text-sm text-pencil-deep">Đang chuẩn bị file...</p></> : <p className="text-sm text-pencil-deep">Chưa có file nào in được. Thử lại hoặc thêm file khác.</p>}
+    </div>
+  );
+
+  const hiddenInput = (
+    <input ref={inputRef} type="file" multiple hidden accept={exts.join(",")} aria-label="Chọn file"
+      onChange={(e) => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
+  );
+
+  const optionsForm = (inline: boolean) => (
+    <OptionsForm opts={view} set={setOpt} patch={patchOpts} printer={selected} current={current?.upload} policy={policy} inline={inline}
+      onOffice={current?.upload ? async (sheets, scaling) => { const u = await api.setOffice(current.upload!.id, sheets, scaling); patchItem(current.uid, { upload: u, ranges: "" }); } : undefined} />
+  );
+
+  if (desktop) {
+    return (
+      <div className="grid grid-cols-[minmax(0,1fr)_380px]" style={{ height: "calc(100dvh - var(--bar-h))" }}>
+        {hiddenInput}
+        <section
+          aria-label="Bản xem trước"
+          className={cn("min-h-0 min-w-0 overflow-y-auto overflow-x-hidden p-6", leaving && "overflow-hidden")}
+          onDragOver={hasItems ? (e) => e.preventDefault() : undefined}
+          onDrop={hasItems ? (e) => { e.preventDefault(); addFiles(Array.from(e.dataTransfer.files)); } : undefined}
+        >
+          <div className="mx-auto flex min-h-full max-w-[860px] flex-col justify-center gap-4">
+            {bannerNodes}
+            {stageSheet}
+          </div>
+        </section>
+        <aside aria-label="File và tùy chọn in" className="flex min-h-0 flex-col border-l border-rule bg-paper">
+          <div className="min-h-0 flex-1 space-y-6 overflow-y-auto p-5">
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg">File để in</h2>
+                {hasItems && <button className="btn-ghost btn-sm" onClick={pick}><Plus className="h-4 w-4" aria-hidden strokeWidth={1.75} />Thêm file</button>}
+              </div>
+              {hasItems ? fileList : <p className="text-sm text-pencil">Chưa có file nào.</p>}
+              <LinkRow {...linkProps} />
+              {quota}
+              <PhoneHint />
+            </section>
+            <section className="space-y-3">
+              <h2 className="text-lg">Tùy chọn in</h2>
+              {optionsForm(true)}
+            </section>
+          </div>
+          <div className="space-y-2 border-t border-rule bg-paper p-5">
+            {notes}
+            <p className="min-h-[40px] text-base font-medium" aria-live="polite">{summaryText}</p>
+            {quotaInline && <p className="text-sm text-pencil">{quotaInline}</p>}
+            <div className="[&>button]:w-full">{printButton}</div>
+          </div>
+        </aside>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto w-full min-w-0 max-w-2xl" style={{ paddingBottom: barH }}>
+      {hiddenInput}
+      <div className="space-y-3 px-4 pt-3 empty:hidden">{bannerNodes}</div>
+      {hasItems && tabs}
+      {hasItems && (showLink || !!linkError || linkBusy) && <div className="px-4 pb-2"><LinkRow {...linkProps} /></div>}
+      <section aria-label="Bản xem trước" className={cn("min-w-0 px-4", hasItems ? "pt-2" : "pt-6", leaving && "overflow-hidden")}>
+        {stageSheet}
+      </section>
       {!hasItems && (
-        <IntakeZone
-        onFiles={addFiles} onLink={importLink} maxMb={me.max_upload_mb} exts={exts} officeSupported={me.office_supported}
-        compact={false} linkBusy={linkBusy} linkError={linkError} clearLinkError={() => setLinkError("")}
-        linkValue={linkValue} setLinkValue={setLinkValue}
-        aside={(
-          <button type="button" onClick={() => setPrinterOpen(true)} aria-haspopup="dialog"
-            className="flex min-h-[56px] w-full items-center justify-between gap-3 rounded-lg border border-line bg-surface px-4 py-3 text-left text-sm transition-colors hover:bg-sunken">
-            <span className="flex min-w-0 items-center gap-3">
-              <PrinterIcon className="h-[18px] w-[18px] shrink-0 text-muted" aria-hidden strokeWidth={1.75} />
-              <span className="min-w-0">
-                <span className="block truncate font-medium">{selected?.name ?? "Chưa có máy in"}</span>
-                {st && <span className="flex items-center gap-1.5 text-xs text-muted"><span className={cn("h-2 w-2 shrink-0 rounded-full", TONE_DOT[st.tone])} aria-hidden /><span className="truncate">{st.label}</span></span>}
-              </span>
-            </span>
-            <ChevronDown className="h-4 w-4 shrink-0 text-muted" aria-hidden strokeWidth={1.75} />
-          </button>
-        )}
-      />
-      )}
-
-      {hasItems && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-start lg:gap-6 [&>*]:min-w-0">
-         <div className="min-w-0 space-y-4">
-          <div className="card">
-          <ul className="divide-y divide-line" aria-label="Danh sách file">
-            {items.map((it) => {
-              const active = current?.uid === it.uid;
-              return (
-                <li key={it.uid} className={cn("flex items-center gap-3 px-3 py-2", active && items.length > 1 && "bg-sunken")}>
-                  <button type="button" className="flex h-[44px] w-[44px] shrink-0 items-center justify-center" disabled={it.state !== "ready"} onClick={() => setSelUid(it.uid)} aria-label={`Xem trước ${it.name}`}>
-                    {it.upload && <img src={pageImageUrl(it.upload.id, 1, 120, uploadVersion(it.upload))} alt="" className="max-h-full max-w-full rounded-sm border border-line bg-white object-contain" loading="lazy" />}
-                  </button>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium" title={it.name}>{it.name}</div>
-                    <div className="text-xs text-muted">
-                      {it.state === "uploading" && (it.file ? (it.progress < 100 ? `Đang tải lên ${it.progress}%` : "Đang chuyển sang PDF...") : "Đang tải từ link...")}
-                      {it.state === "ready" && <>{it.upload!.pages} trang · {formatSize(it.size)}</>}
-                      {it.state === "error" && <span className="text-err">{it.error} <button className="font-medium underline" onClick={() => void startUpload(it)}>Thử lại</button></span>}
-                    </div>
-                    {it.state === "uploading" && it.file && (
-                      <div className="mt-1 h-1 overflow-hidden rounded-full bg-sunken" role="progressbar" aria-valuenow={it.progress} aria-valuemin={0} aria-valuemax={100} aria-label="Tiến độ tải lên">
-                        <div className="h-full bg-ink transition-[width]" style={{ width: `${it.progress}%` }} />
-                      </div>
-                    )}
-                  </div>
-                  {it.state === "uploading" && <Spinner className="h-4 w-4 text-muted" />}
-                  <button className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0 text-muted" onClick={() => remove(it)} aria-label={`Xóa ${it.name}`} disabled={busy}>
-                    <X className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-          <div className="border-t border-line px-3 py-2">
-            <IntakeZone
-              onFiles={addFiles} onLink={importLink} maxMb={me.max_upload_mb} exts={exts} officeSupported={me.office_supported}
-              compact linkBusy={linkBusy} linkError={linkError} clearLinkError={() => setLinkError("")}
-              linkValue={linkValue} setLinkValue={setLinkValue}
-            />
-          </div>
-          </div>
-
-          {selected && !selected.online && (
-            <p role="status" className="flex items-start gap-2 rounded bg-warn-soft p-3 text-sm text-warn">
-              <AlertTriangle className="mt-0.5 h-[18px] w-[18px] shrink-0" aria-hidden strokeWidth={1.75} />
-              Máy tính ở nhà đang ngoại tuyến. Lệnh in sẽ chờ đến khi máy bật lại{!isAdmin && ". Liên hệ chủ máy nếu cần gấp"}.
-            </p>
-          )}
-         </div>
-         {current?.upload && <div className="card min-w-0 p-4 lg:sticky lg:top-6"><PaperPreview upload={current.upload} opts={view} /></div>}
+        <div className="mx-auto mt-6 w-full max-w-[420px] space-y-4 px-4">
+          <LinkRow {...linkProps} />
+          {quota}
+          <PhoneHint className="-ml-1" />
         </div>
       )}
 
-      {hasItems && (
-        <div className="fixed inset-x-0 bottom-[calc(var(--nav-h)+var(--safe-bottom))] z-30 border-t border-line bg-surface md:bottom-0 md:left-rail">
-          <div className="mx-auto max-w-5xl px-4 pb-3 pt-2 md:px-8 md:pb-4">
-            {(blocked || needsApproval || remaining !== null) && (
-              <p role="status" className={cn("mb-1 text-xs", blocked ? "text-err" : needsApproval ? "text-warn" : "text-muted")}>
-                {overQuota ? `Vượt hạn mức hôm nay: cần ${estimate} trang, còn ${remaining}.`
-                  : overJob ? `Quá số trang tối đa cho một lệnh (${policy!.max_pages_per_job} trang).`
-                  : outsideHours ? `Ngoài giờ cho phép in (${hoursText}).`
-                  : needsApproval ? "Lệnh này lớn nên cần chủ máy duyệt trước khi in."
-                  : `Hôm nay bạn còn ${remaining} trên ${limit} trang (lệnh này dùng ${estimate}).`}
-              </p>
-            )}
-            {selected?.paused && (
-              <p role="status" className="mb-2 flex items-start gap-2 rounded bg-warn-soft p-3 text-sm text-warn">
-                <span>Tạm dừng: chủ máy đang tạm dừng {selected.name}. Lệnh in sẽ xếp hàng và in khi máy được bật lại.</span>
-              </p>
-            )}
-            {selected?.online && selected.status?.blocking && (
-              <p role="status" className="mb-1 flex items-start gap-1.5 text-xs text-warn">
-                <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden strokeWidth={1.75} />
-                <span>{printerProblemText(selected.name, selected.status.problem, selected.status.warning)} Bạn vẫn có thể gửi lệnh in.</span>
-              </p>
-            )}
-            <p className="mb-2 min-h-[20px] truncate text-sm" aria-live="polite">
-              {uploading ? <span className="text-muted">Đang chuẩn bị file...</span> : summary ? <span className="font-medium">{summary}</span> : <span className="text-muted">Chưa có file nào sẵn sàng</span>}
-            </p>
-            <div className="flex items-stretch gap-2">
-              <button className="btn-ghost min-w-0 flex-1 !justify-between !px-3 text-left" onClick={() => setPrinterOpen(true)} aria-haspopup="dialog" aria-label={`Máy in: ${selected?.name ?? "chưa chọn"}. Bấm để đổi`}>
-                <span className="min-w-0">
-                  <span className="block truncate text-sm font-medium leading-tight">{selected?.name ?? "Chưa có máy in"}</span>
-                  {st && <span className="flex items-center gap-1.5 text-xs leading-tight text-muted"><span className={cn("h-2 w-2 shrink-0 rounded-full", TONE_DOT[st.tone])} aria-hidden /><span className="truncate">{st.label}</span></span>}
-                </span>
-                {printerOpen ? <ChevronUp className="h-4 w-4 shrink-0 text-muted" aria-hidden strokeWidth={1.75} /> : <ChevronDown className="h-4 w-4 shrink-0 text-muted" aria-hidden strokeWidth={1.75} />}
-              </button>
+      {showBar && (
+        <div ref={barRef} className="fixed inset-x-0 z-30 border-t border-rule bg-paper px-4 pb-2 pt-2.5 shadow-[0_-4px_16px_rgba(35,39,46,.06)]" style={{ bottom: "calc(var(--nav-h) + var(--safe-bottom))" }}>
+          <div className="mx-auto max-w-2xl space-y-1.5">
+            {notes}
+            <div className="flex items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <p className="line-clamp-2 text-sm font-medium leading-snug" aria-live="polite">{summaryText}</p>
+                {quotaInline && <p className="truncate text-sm text-pencil max-[359px]:hidden">{quotaInline}</p>}
+              </div>
               <button className="btn-ghost shrink-0 !px-3" onClick={() => setOptsOpen(true)} aria-haspopup="dialog" aria-label="Tùy chọn in">
                 <SlidersHorizontal className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} />
                 <span className="max-[400px]:hidden">Tùy chọn</span>
               </button>
-              <button className="btn-primary min-w-[88px] !px-6 text-lg" disabled={busy || uploading || !selected || !ready.length || blocked} onClick={submit}>
-                {busy ? <Spinner /> : null}{busy ? "Đang gửi" : "In"}
-              </button>
+              {printButton}
             </div>
           </div>
         </div>
       )}
 
-      <PrinterSheet open={printerOpen} onClose={() => setPrinterOpen(false)} printers={list} selected={sel} onPick={choose} isAdmin={isAdmin} />
       <OptionsSheet open={optsOpen} onClose={() => setOptsOpen(false)} opts={view} set={setOpt} patch={patchOpts} printer={selected} current={current?.upload} summary={summary} policy={policy}
         onOffice={current?.upload ? async (sheets, scaling) => { const u = await api.setOffice(current.upload!.id, sheets, scaling); patchItem(current.uid, { upload: u, ranges: "" }); } : undefined} />
     </div>

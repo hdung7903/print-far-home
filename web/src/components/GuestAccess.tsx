@@ -47,7 +47,7 @@ export default function GuestAccess() {
 
   const s = settings.data;
   const tooShort = pw.length > 0 && pw.length < 8;
-  if (settings.isLoading) return <Loader2 className="h-5 w-5 animate-spin text-muted" aria-label="Đang tải" />;
+  if (settings.isLoading) return <Loader2 className="h-5 w-5 animate-spin text-pencil" aria-label="Đang tải" />;
   if (!s) return <p role="alert" className="text-sm text-err">{(settings.error as Error | null)?.message}</p>;
 
   return (
@@ -56,7 +56,7 @@ export default function GuestAccess() {
         <h2 id="h-guest" className="text-lg">Truy cập khách (mật khẩu chung)</h2>
         <span className={cn("badge", s.share_enabled ? "tone-ok" : "tone-mute")}>{s.share_enabled ? "Đang bật" : "Đang tắt"}</span>
       </div>
-      <p className="text-sm text-muted">
+      <p className="text-sm text-pencil">
         Cách cũ: ai có mật khẩu này đều vào in được, và hiện là "Khách". Nên dùng link mời ở trên để biết ai in gì và đặt hạn mức riêng.
         Đổi hoặc tắt mật khẩu sẽ đăng xuất mọi khách.
       </p>
@@ -66,7 +66,7 @@ export default function GuestAccess() {
           <div className="relative min-w-[200px] flex-1">
             <input id="share-pw" type={show ? "text" : "password"} autoComplete="new-password" maxLength={200} className="input pr-10 font-mono"
               value={pw} onChange={(e) => setPw(e.target.value)} aria-invalid={tooShort} />
-            <button type="button" onClick={() => setShow((v) => !v)} className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted" aria-label={show ? "Ẩn mật khẩu" : "Hiện mật khẩu"}>
+            <button type="button" onClick={() => setShow((v) => !v)} className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-pencil" aria-label={show ? "Ẩn mật khẩu" : "Hiện mật khẩu"}>
               {show ? <EyeOff className="h-4 w-4" aria-hidden /> : <Eye className="h-4 w-4" aria-hidden />}
             </button>
           </div>
@@ -92,24 +92,24 @@ export default function GuestAccess() {
         </div>
       </form>
 
-      <div className="space-y-2 border-t border-line pt-4">
+      <div className="space-y-2 border-t border-rule pt-4">
         <h3 className="text-sm font-semibold">Phiên khách</h3>
-        <p className="text-sm text-muted">Hiện có <strong>{s.user_sessions}</strong> phiên còn hiệu lực. Mật khẩu không đổi.</p>
+        <p className="text-sm text-pencil">Hiện có <strong>{s.user_sessions}</strong> phiên còn hiệu lực. Mật khẩu không đổi.</p>
         <button className="btn-danger" disabled={revoke.isPending || s.user_sessions === 0}
           onClick={() => { if (confirm(`Thu hồi ${s.user_sessions} phiên khách? Họ phải đăng nhập lại.`)) revoke.mutate(); }}>
           {revoke.isPending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />} Thu hồi mọi phiên khách
         </button>
       </div>
 
-      <div className="space-y-2 border-t border-line pt-4">
+      <div className="space-y-2 border-t border-rule pt-4">
         <h3 className="text-sm font-semibold">Link trang in</h3>
         {s.public_url ? (
           <>
             <CopyRow value={s.public_url} what="link" />
-            <p className="text-sm text-muted">Gửi link này cùng mật khẩu cho khách cần in.</p>
+            <p className="text-sm text-pencil">Gửi link này cùng mật khẩu cho khách cần in.</p>
           </>
         ) : (
-          <p className="text-sm text-muted">Chưa đặt <code>PUBLIC_URL</code> trong file .env của máy chủ nên chưa có link công khai để hiển thị.</p>
+          <p className="text-sm text-pencil">Chưa đặt <code>PUBLIC_URL</code> trong file .env của máy chủ nên chưa có link công khai để hiển thị.</p>
         )}
       </div>
     </section>

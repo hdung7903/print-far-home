@@ -8,7 +8,7 @@ import type { WhoAmI } from "../types";
 
 function InviteInvalid() {
   return (
-    <p role="alert" className="rounded bg-warn-soft p-3 text-sm text-warn">
+    <p role="alert" className="rounded bg-warn-soft p-3 text-sm text-warn-text">
       Link mời không dùng được. Có thể link đã hết hạn, hết lượt dùng hoặc bị thu hồi. Nhờ chủ máy gửi link mới cho bạn.
     </p>
   );
@@ -18,11 +18,11 @@ export function ShareDisabled({ inviteInvalid = false }: { inviteInvalid?: boole
   return (
     <div className="flex min-h-[100dvh] items-center justify-center p-4">
       <div className="w-full max-w-sm space-y-3">
-        <Wordmark className="text-lg" />
-        <div className="card space-y-3 p-5">
+        <div className="sheet-paper space-y-3 p-6 sm:p-8">
+          <Wordmark className="text-lg" />
           {inviteInvalid && <InviteInvalid />}
           <h1 className="text-xl">Chủ máy chưa bật chia sẻ in</h1>
-          <p className="text-sm text-muted">Nhờ chủ máy gửi cho bạn link mời mới, hoặc bật chia sẻ bằng mật khẩu, rồi tải lại trang này.</p>
+          <p className="text-sm text-pencil">Nhờ chủ máy gửi cho bạn link mời mới, hoặc bật chia sẻ bằng mật khẩu, rồi tải lại trang này.</p>
         </div>
       </div>
     </div>
@@ -104,13 +104,13 @@ export default function Login({ onDone, admin = false, inviteInvalid = false, wh
 
   return (
     <div className="flex min-h-[100dvh] items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))]">
-      <form onSubmit={submit} className="w-full max-w-sm space-y-3">
-        <Wordmark className="text-lg" />
-        <div className="card space-y-4 p-5">
+      <form onSubmit={submit} className="w-full max-w-sm">
+        <div className="sheet-paper space-y-4 p-6 sm:p-8">
+          <Wordmark className="text-lg" />
           {inviteInvalid && !admin && <InviteInvalid />}
           <div>
             <h1 className="text-xl">{admin ? "Đăng nhập quản trị" : "Đăng nhập để in"}</h1>
-            <p className="mt-1 text-sm text-muted">
+            <p className="mt-1 text-sm text-pencil">
               {admin ? "Nhập APP_PASSWORD trong file .env của máy chủ." : "Có link mời? Mở link đó là vào được. Nếu không, nhập mật khẩu do chủ máy cung cấp."}
             </p>
           </div>
@@ -119,7 +119,7 @@ export default function Login({ onDone, admin = false, inviteInvalid = false, wh
               <button type="button" className="btn-primary w-full !min-h-[52px] !text-base" onClick={passkey} disabled={pkBusy || busy}>
                 {pkBusy ? <Spinner /> : <Fingerprint className="h-5 w-5" aria-hidden strokeWidth={1.75} />} Đăng nhập bằng passkey (Face ID / vân tay)
               </button>
-              <p className="text-center text-xs text-muted">hoặc dùng mật khẩu</p>
+              <p className="text-center text-xs text-pencil">hoặc dùng mật khẩu</p>
             </>
           )}
           <div>

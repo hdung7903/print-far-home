@@ -81,13 +81,13 @@ export default function PushToggle({ what }: { what: string }) {
         {state === "on" || state === "off" ? (
           <div className="flex items-center gap-1">
             <span className={state === "on" ? "badge tone-ok" : "badge tone-mute"}>{state === "on" ? "Đang bật" : "Đang tắt"}</span>
-            {busy ? <Spinner className="h-4 w-4 text-muted" /> : <Switch checked={state === "on"} onChange={(v) => void (v ? enable() : disable())} label="Thông báo" />}
+            {busy ? <Spinner className="h-4 w-4 text-pencil" /> : <Switch checked={state === "on"} onChange={(v) => void (v ? enable() : disable())} label="Thông báo" />}
           </div>
-        ) : state === "loading" ? <Spinner className="h-4 w-4 text-muted" /> : <span className="badge tone-mute">Đang tắt</span>}
+        ) : state === "loading" ? <Spinner className="h-4 w-4 text-pencil" /> : <span className="badge tone-mute">Đang tắt</span>}
       </div>
-      <p className="mt-1 text-sm text-muted">
+      <p className="mt-1 text-sm text-pencil">
         {state === "need-home" ? (
-          <>Để nhận thông báo trên iPhone, hãy thêm ứng dụng vào Màn hình chính trước: mở trang này bằng Safari, bấm <strong className="font-medium text-ink">Chia sẻ</strong>, chọn <strong className="font-medium text-ink">Thêm vào Màn hình chính</strong>, rồi mở ứng dụng từ biểu tượng và bật lại tại đây. Cần iOS 16.4 trở lên.</>
+          <>Để nhận thông báo trên iPhone, hãy thêm ứng dụng vào Màn hình chính trước: mở trang này bằng Safari, bấm <strong className="font-medium text-graphite">Chia sẻ</strong>, chọn <strong className="font-medium text-graphite">Thêm vào Màn hình chính</strong>, rồi mở ứng dụng từ biểu tượng và bật lại tại đây. Cần iOS 16.4 trở lên.</>
         ) : state === "unsupported" ? "Thiết bị hoặc trình duyệt này không hỗ trợ thông báo."
           : state === "denied" ? "Thông báo đang bị chặn. Hãy cho phép thông báo cho ứng dụng trong Cài đặt của thiết bị, rồi quay lại đây."
           : `Báo ${what} ngay trên thiết bị này, kể cả khi không mở ứng dụng.`}

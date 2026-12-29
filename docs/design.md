@@ -1,36 +1,36 @@
-# Hệ thống thiết kế "giấy & mực"
+# Hệ thống thiết kế "tờ giấy là nhân vật chính"
 
-Nguồn token: `web/src/styles/tokens.css` (biến CSS, sáng/tối theo hệ thống), nối vào Tailwind ở `web/tailwind.config.js`.
-Màu là kênh RGB (`rgb(var(--ink) / <alpha>)`) nên dùng được `bg-ink/40`.
+Nguồn token: `web/src/styles/tokens.css` (biến CSS), nối vào Tailwind ở `web/tailwind.config.js`. Màu là kênh RGB
+(`rgb(var(--ink) / <alpha>)`) nên dùng được `bg-graphite/40`. Chưa có chế độ tối.
 
 ## Token
-| Tên | Sáng | Tối | Dùng cho |
-|---|---|---|---|
-| paper | #F7F6F2 | #141311 | nền trang |
-| surface | #FFFFFF | #1C1B18 | thẻ, sheet, thanh tác vụ |
-| sunken | #EFEDE6 | #24231F | ô lõm, tab chọn, hàng đang chọn |
-| line / line-strong | #E4E1D8 / #CFCBBF | #2E2C27 / #413F38 | viền 1px (thay bóng đổ), viền ô nhập |
-| ink / on-ink | #1B1A17 / #FFF | #EDEBE5 / #141311 | chữ, nút chính (nền mực) |
-| muted | #6B675E | #9B968A | chữ phụ |
-| accent | #C2410C | #E87846 | cam đèn máy in: chỉ trạng thái đang in/đang chạy |
-| ok / warn / err (+ `-soft`) | #2F6B3A / #A16207 / #B42318 | bản sáng hơn | trạng thái |
+| Tên | Giá trị | Dùng cho |
+|---|---|---|
+| desk | #E4E7EB | nền ứng dụng (mặt bàn xám lạnh) |
+| paper | #FFFFFF | tờ giấy, bảng, thanh trên/dưới |
+| graphite | #23272E | chữ chính |
+| pencil / pencil-deep | #6B7280 / #4B5563 | chữ phụ trên giấy / trực tiếp trên bàn (tự đổi trong `main`, đủ AA) |
+| rule | #CDD3DA | nét kẻ, viền ô nhập |
+| ink / ink-hover / ink-tint | #4A2EA0 / #3B2384 / #EEEAF8 | mực tím, màu nhấn duy nhất: nút In, trạng thái đang chọn, vòng focus |
+| ok / warn / err | #1E8E3E / #B26A00 / #C5221F | đèn LED trạng thái; chữ dùng `ok-text` #176F31, `warn-text` #8C5200 để đạt AA |
 
-- Font: Be Vietnam Pro 400/500/600 (`@fontsource/be-vietnam-pro`), số `tabular-nums`.
-- Cỡ chữ: 13 (`xs`) / 15 (`sm`, `base`) / 17 (`lg`) / 22 (`xl`) / 28 (`3xl`).
-- Bo góc: 6px (nút, ô nhập, chip) và 10px (thẻ, sheet). `rounded-xl/2xl` cũ cũng ra 10px.
-- Lưới 4/8; vùng chạm >= 44px (`.btn`, `.input`, nút icon `min-h/w 44`). Nút `btn-sm` (36px) chỉ dùng trong hàng danh sách trên desktop/thao tác phụ.
-- Icon lucide 18px, `strokeWidth` 1.75. Safe-area: `--safe-bottom`, `pb-safe`, `env(safe-area-inset-*)`.
+Độ tương phản: mực trên trắng và trắng trên mực 9.6:1; pencil trên trắng 4.8:1; pencil-deep trên desk 6.1:1.
 
-## Thành phần (`web/src/index.css`, `web/src/components/ui.tsx`)
-- `.card` thẻ viền 1px; không lồng thẻ trong thẻ (dùng `divide-y`).
-- `.btn-primary` nền mực, `.btn-ghost` viền, `.btn-quiet` không viền, `.btn-danger` viền đỏ.
-- `.input`, `.label`, `.badge` + `tone-ok|warn|err|accent|mute`.
-- `Sheet` (bottom sheet trên điện thoại, hộp giữa màn hình trên desktop), `Seg` (nhóm chọn 1), `Field`, `Spinner`, `PageTitle`.
-- `PaperPreview`: xem trước đúng tỉ lệ khổ giấy, lề, xoay, n-up, mặt sau, vuốt đổi tờ.
-- Thanh tác vụ dưới (trang In): tóm tắt, máy in + trạng thái chữ, Tùy chọn, In.
-- Điều hướng: thanh dưới (mobile), thanh trái 76px (desktop).
+- Font: Be Vietnam Pro 400/500/600/700, tự host (`web/src/styles/fonts.css`, chỉ subset latin + vietnamese, chỉ woff2). Số `tabular-nums`.
+- Cỡ chữ: 14 (`xs`, `sm`) / 16 (`base`, chữ thân) / 18 (`lg`) / 22 (`xl`) / 28 (`3xl`) / 36 (`4xl`).
+- Bo góc: nút và ô nhập 10px; tờ giấy 2px (`rounded-paper`) với bóng giấy `shadow-sheet`.
+- Vùng chạm >= 44px; ô nhập 16px trên cảm ứng; vòng focus mực tím 2px.
+- Viết hoa chữ đầu câu, không in hoa toàn bộ, không nhãn nhỏ phía trên, không chuỗi "A · B · C", không "→" trên nút.
+
+## Trang In
+- Điện thoại: thanh trên (tên + đèn máy in, chạm để đổi máy), trạng thái rỗng là một tờ A4 giấy ô ly (`.grid-paper`)
+  chiếm 78% bề ngang, cả tờ là vùng chạm/thả file; có file thì tờ xem trước là chính, file là các tab cuộn ngang,
+  thanh tác vụ dưới (tóm tắt, Tùy chọn, In) nằm ngay trên thanh điều hướng (cùng một cột cố định).
+- Desktop (>= 1024px): thanh trên có tab điều hướng; trái là bàn với tờ xem trước, phải là bảng 380px gồm danh sách file,
+  ô dán link, tùy chọn in hiện sẵn (`OptionsForm`), tóm tắt và nút In dính đáy bảng.
+- Một chuyển động duy nhất: sau khi lệnh được nhận, tờ trượt xuống và ra ngoài 360ms (`.sheet-leaving`, chỉ transform),
+  rồi hiện màn trạng thái. `prefers-reduced-motion` thì bỏ trượt.
 
 ## Không dùng
-Gradient, glassmorphism/blur nền, emoji trang trí, bóng đổ lớn, thẻ lồng thẻ, icon trong vòng tròn màu,
-câu marketing, indigo/violet, bo góc > 12px, skeleton nhấp nháy khắp nơi. Màu accent dùng tiết kiệm.
-Câu chữ: tiếng Việt ngắn, động từ trước; lỗi nói nguyên nhân + cách sửa.
+Gradient, blur nền, emoji trang trí, thẻ viền giống hệt nhau cho mọi khối (nhóm bằng khoảng trắng và nét kẻ), hiệu ứng hover
+trên mọi thẻ, hiện dần khi cuộn. Màu mực chỉ cho nút In, trạng thái đang chọn và focus.

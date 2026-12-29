@@ -22,17 +22,17 @@ function OsIcon({ os }: { os: string }) {
 
 /** Outcome of the last "In thử" on a printer: red with the agent's message when it failed. */
 function TestResult({ job, pending, onLogs }: { job?: Job; pending: boolean; onLogs?: () => void }) {
-  if (!job) return pending ? <p role="status" className="mt-2 text-sm text-muted">In thử: đang chờ kết quả…</p> : null;
-  if (job.status === "completed") return <p role="status" className="mt-2 text-sm text-ok">In thử: máy in đã nhận và in xong.</p>;
+  if (!job) return pending ? <p role="status" className="mt-2 text-sm text-pencil">In thử: đang chờ kết quả…</p> : null;
+  if (job.status === "completed") return <p role="status" className="mt-2 text-sm text-ok-text">In thử: máy in đã nhận và in xong.</p>;
   if (job.status === "failed") return (
       <p role="alert" className="mt-2 text-sm text-err">
         In thử lỗi: {job.message || "không rõ lý do"}
         {onLogs && <> · <button type="button" className="underline underline-offset-2" onClick={onLogs}>Xem nhật ký</button></>}
       </p>
     );
-  if (job.status === "canceled") return <p className="mt-2 text-sm text-muted">In thử đã bị hủy.</p>;
+  if (job.status === "canceled") return <p className="mt-2 text-sm text-pencil">In thử đã bị hủy.</p>;
   return (
-    <p role="status" className={cn("mt-2 text-sm", job.message ? "text-warn" : "text-muted")}>
+    <p role="status" className={cn("mt-2 text-sm", job.message ? "text-warn-text" : "text-pencil")}>
       In thử: đang xử lý{job.message ? ` — ${job.message}` : "…"}
     </p>
   );
@@ -96,7 +96,7 @@ export default function DevicesPage() {
         <button className="btn-primary" onClick={() => setAdding(true)}><Plus className="h-4 w-4" aria-hidden /> Thêm máy tính</button>
       </div>
 
-      <p className="flex items-start gap-2 rounded-xl bg-sunken p-3 text-sm text-ink">
+      <p className="flex items-start gap-2 rounded-xl bg-sunken p-3 text-sm text-graphite">
         <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
         <span>
           <strong>Máy chủ (USB)</strong> là agent tích hợp sẵn: nếu bạn cắm máy Brother trực tiếp vào VPS/máy chủ chạy ứng dụng này, máy in sẽ tự xuất hiện ở đây.
@@ -107,7 +107,7 @@ export default function DevicesPage() {
       {(!!pending.data?.length || openUntil) && !adding && (
         <section className="card border-ink p-4" aria-label="Máy đang chờ ghép nối">
           <h2 className="mb-2 flex items-center gap-2 font-semibold"><Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Máy đang chờ ghép nối</h2>
-          <div className="mb-2 flex flex-wrap items-center gap-2 text-sm text-muted">
+          <div className="mb-2 flex flex-wrap items-center gap-2 text-sm text-pencil">
             <span>{openUntil ? `Đang mở ghép nối đến ${hhmm(openUntil)}` : "Ghép nối đang đóng: máy lạ không gửi được yêu cầu."}</span>
             <button className="btn-ghost btn-sm" disabled={openWin.isPending} onClick={() => openWin.mutate()}>Mở ghép nối 10 phút</button>
           </div>
@@ -122,20 +122,20 @@ export default function DevicesPage() {
         {agents.data?.map((a) => (
           <li key={a.id} className="card p-4">
             <div className="flex items-start gap-3">
-              <div className="mt-0.5 text-muted"><OsIcon os={a.os} /></div>
+              <div className="mt-0.5 text-pencil"><OsIcon os={a.os} /></div>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <h2 className="font-semibold">{a.name}</h2>
                   <OnlineDot online={a.online} />
                 </div>
-                <p className="text-xs text-muted">
+                <p className="text-xs text-pencil">
                   {a.hostname || "chưa kết nối"}{a.version && ` · v${a.version}`} · {a.online ? "đang kết nối" : `thấy lần cuối ${relTime(a.last_seen)}`}
                 </p>
                 {a.update_available && (
-                  <p className="mt-1 text-xs text-warn">Có bản mới {a.bundled_version}{a.online ? "" : " (sẽ cập nhật khi máy kết nối lại)"}</p>
+                  <p className="mt-1 text-xs text-warn-text">Có bản mới {a.bundled_version}{a.online ? "" : " (sẽ cập nhật khi máy kết nối lại)"}</p>
                 )}
                 {a.last_update_at && (
-                  <p className={cn("mt-1 text-xs", a.last_update_error ? "text-err" : "text-muted")}>
+                  <p className={cn("mt-1 text-xs", a.last_update_error ? "text-err" : "text-pencil")}>
                     Cập nhật gần nhất {relTime(a.last_update_at)}: {a.last_update_error || "thành công"}
                   </p>
                 )}
@@ -161,16 +161,16 @@ export default function DevicesPage() {
               )}
             </div>
 
-            <ul className="mt-3 divide-y divide-line border-t border-line">
+            <ul className="mt-3 divide-y divide-rule border-t border-rule">
               {a.printers.length === 0 && (
-                <li className="rounded-xl bg-sunken p-3 text-sm text-muted">
+                <li className="rounded-xl bg-sunken p-3 text-sm text-pencil">
                   Chưa phát hiện máy in. Hãy cắm máy Brother vào máy tính này qua USB và bật nguồn.
                 </li>
               )}
               {a.printers.map((p) => (
                 <li key={p.id} className="py-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <ConnIcon c={p.connection} className="h-4 w-4 text-muted" />
+                    <ConnIcon c={p.connection} className="h-4 w-4 text-pencil" />
                     <span className="font-medium">{p.name}</span>
                     <PrinterBadge printer={p} />
                     {p.driver_generic && <span className="badge tone-warn">Driver chung</span>}
@@ -183,29 +183,29 @@ export default function DevicesPage() {
                       <PrinterIcon className="h-4 w-4" aria-hidden /> In thử
                     </button>
                   </div>
-                  <div className="mt-1 text-xs text-muted">{p.model}</div>
+                  <div className="mt-1 text-xs text-pencil">{p.model}</div>
                   <div className="mt-1"><CapsSummary caps={p.capabilities} /></div>
                   <SupplyStatus report={p.status} />
                   {p.state === "no_driver" && (
-                    <p className="mt-2 flex items-start gap-2 text-sm text-warn">
+                    <p className="mt-2 flex items-start gap-2 text-sm text-warn-text">
                       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
                       <span>Đã phát hiện máy Brother nhưng chưa có driver{p.message && <> — {p.message}</>}</span>
                     </p>
                   )}
                   {p.driver_generic && (
-                    <p className="mt-2 flex items-start gap-2 text-sm text-warn">
+                    <p className="mt-2 flex items-start gap-2 text-sm text-warn-text">
                       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
                       <span>{p.driver_hint || "Đang dùng driver chung: in được cơ bản nhưng có thể thiếu tính năng hoặc in sai. Cài driver chính hãng từ support.brother.com, agent tự nhận lại."}</span>
                     </p>
                   )}
                   <TestResult job={jobs.data?.find((j) => j.id === testJobs[`${a.id}/${p.id}`])} pending={!!testJobs[`${a.id}/${p.id}`] && !jobs.data}
                     onLogs={a.online ? () => setLogsFor(a) : undefined} />
-                  {p.state !== "no_driver" && p.message && <p className="mt-1 text-xs text-muted">{p.message}</p>}
+                  {p.state !== "no_driver" && p.message && <p className="mt-1 text-xs text-pencil">{p.message}</p>}
                 </li>
               ))}
             </ul>
             {diag.isPending && diag.variables === a.id && (
-              <p role="status" className="mt-3 text-sm text-muted">Đang chẩn đoán, có thể mất tới 60 giây…</p>
+              <p role="status" className="mt-3 text-sm text-pencil">Đang chẩn đoán, có thể mất tới 60 giây…</p>
             )}
             {reports[a.id] && (
               <div className="mt-3">
@@ -223,7 +223,7 @@ export default function DevicesPage() {
 
       {approving && !adding && (
         <Modal title="Nhập mã ghép nối" onClose={() => setApproving(null)}>
-          <p className="mb-3 text-sm text-muted">
+          <p className="mb-3 text-sm text-pencil">
             Nhập mã đang hiển thị trên máy <strong>{approving.hostname || approving.ip}</strong>.
           </p>
           <ApproveForm defaultName={approving.hostname} onDone={() => { setApproving(null); qc.invalidateQueries({ queryKey: ["pairing"] }); qc.invalidateQueries({ queryKey: ["agents"] }); }} onCancel={() => setApproving(null)} />
@@ -262,10 +262,10 @@ function PendingList({ items, onApprove, onReject, busy }: {
   return (
     <ul className="space-y-2">
       {items.map((r) => (
-        <li key={r.pair_id} className="flex flex-wrap items-center gap-3 rounded-xl border border-line p-3">
+        <li key={r.pair_id} className="flex flex-wrap items-center gap-3 rounded-xl border border-rule p-3">
           <div className="min-w-0 flex-1">
             <div className="font-medium">{r.hostname || "Máy không tên"}</div>
-            <div className="text-xs text-muted">{r.os || "?"} · {r.ip} · {relTime(r.created_at)}</div>
+            <div className="text-xs text-pencil">{r.os || "?"} · {r.ip} · {relTime(r.created_at)}</div>
           </div>
           <button className="btn-primary btn-sm" onClick={() => onApprove(r)}>Nhập mã</button>
           <button className="btn-ghost btn-sm" disabled={busy} onClick={() => onReject(r)}>Từ chối</button>
@@ -305,9 +305,9 @@ function ApproveForm({ defaultName = "", onDone, onCancel }: { defaultName?: str
   if (found) {
     return (
       <div className="space-y-3" aria-label="Xác nhận ghép nối">
-        <div className="rounded-xl border border-line p-3 text-sm">
+        <div className="rounded-xl border border-rule p-3 text-sm">
           <div className="text-base font-semibold">{found.hostname || "Máy không tên"}</div>
-          <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-muted">
+          <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-pencil">
             <dt>Hệ điều hành</dt><dd>{found.os || "?"} {found.version && `(agent ${found.version})`}</dd>
             <dt>Địa chỉ IP</dt><dd className="font-mono">{found.ip}</dd>
             <dt>Kết nối từ</dt><dd>{NETWORK_LABEL[found.network]}</dd>
@@ -363,7 +363,7 @@ function ViaChooser({ chosen, onChange }: { chosen: Via | null; onChange: (v: Vi
   return (
     <fieldset>
       <legend className="label">Máy này kết nối về máy chủ qua</legend>
-      {targets.isLoading && <p className="text-sm text-muted"><Loader2 className="inline h-4 w-4 animate-spin" aria-hidden /> Đang kiểm tra…</p>}
+      {targets.isLoading && <p className="text-sm text-pencil"><Loader2 className="inline h-4 w-4 animate-spin" aria-hidden /> Đang kiểm tra…</p>}
       {t && (
         <div className="space-y-2">
           {([
@@ -377,8 +377,8 @@ function ViaChooser({ chosen, onChange }: { chosen: Via | null; onChange: (v: Vi
                 <input type="radio" name="via" className="mt-1" disabled={!o.available} checked={chosen === id} onChange={() => onChange(id)} />
                 <span>
                   <span className="font-medium">{label}</span>
-                  {o.url && <span className="ml-2 font-mono text-xs text-muted">{o.url}</span>}
-                  <span className="block text-muted">{o.available ? desc : o.reason}</span>
+                  {o.url && <span className="ml-2 font-mono text-xs text-pencil">{o.url}</span>}
+                  <span className="block text-pencil">{o.available ? desc : o.reason}</span>
                 </span>
               </label>
             );
@@ -408,7 +408,7 @@ function PairPanel({ pending, onReject, onClose }: { pending: PairingRequest[]; 
   const [pick, setPick] = useState<PairingRequest | null>(null);
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted">
+      <p className="text-sm text-pencil">
         Chạy lệnh dưới đây trên máy tính cắm máy in. Máy đó sẽ hiện một mã ghép nối; nhập mã vào ô bên dưới để duyệt. Không phải sao chép token.
       </p>
       <ViaChooser chosen={chosen} onChange={setVia} />
@@ -419,14 +419,14 @@ function PairPanel({ pending, onReject, onClose }: { pending: PairingRequest[]; 
           <div role="tablist" className="mb-2 flex gap-1 rounded-xl bg-sunken p-1">
             {([["linux", "Linux"], ["macos", "macOS"], ["windows", "Windows (PowerShell)"]] as const).map(([id, label]) => (
               <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
-                className={cn("flex-1 rounded-lg px-2 py-1.5 text-sm font-medium", tab === id ? "bg-surface border border-line" : "text-muted")}>
+                className={cn("flex-1 rounded-lg px-2 py-1.5 text-sm font-medium", tab === id ? "bg-paper border border-rule" : "text-pencil")}>
                 {label}
               </button>
             ))}
           </div>
           <div role="tabpanel"><CopyBlock text={cmd.data.install[tab === "macos" ? "linux" : tab]} /></div>
-          {cmd.data.open_until && <p className="mt-2 text-sm font-medium text-ok">Đang mở ghép nối đến {hhmm(cmd.data.open_until)}</p>}
-          <p className="mt-2 text-xs text-muted">
+          {cmd.data.open_until && <p className="mt-2 text-sm font-medium text-ok-text">Đang mở ghép nối đến {hhmm(cmd.data.open_until)}</p>}
+          <p className="mt-2 text-xs text-pencil">
             Lệnh này không chứa bí mật. Đã cài rồi? Chạy <span className="font-mono">{cmd.data.repair[tab]}</span> để ghép nối lại.
             {cmd.data.via === "tailscale" && " Máy cắm máy in phải đang bật Tailscale và cùng tailnet."}
           </p>
@@ -438,7 +438,7 @@ function PairPanel({ pending, onReject, onClose }: { pending: PairingRequest[]; 
           <PendingList items={pending} onApprove={setPick} onReject={onReject} busy={false} />
         </div>
       )}
-      <div className="border-t border-line pt-4">
+      <div className="border-t border-rule pt-4">
         <ApproveForm key={pick?.pair_id ?? "new"} defaultName={pick?.hostname ?? ""} onDone={onClose} />
       </div>
     </div>
@@ -452,7 +452,7 @@ function AddDialog({ onClose, pending, onReject }: { onClose: () => void; pendin
       <div role="tablist" className="mb-4 flex gap-1 rounded-xl bg-sunken p-1">
         {([["pair", "Ghép nối bằng mã (khuyên dùng)"], ["token", "Dùng token"]] as const).map(([id, label]) => (
           <button key={id} type="button" role="tab" aria-selected={mode === id} onClick={() => setMode(id)}
-            className={cn("flex-1 rounded-lg px-2 py-1.5 text-sm font-medium", mode === id ? "bg-surface border border-line" : "text-muted")}>
+            className={cn("flex-1 rounded-lg px-2 py-1.5 text-sm font-medium", mode === id ? "bg-paper border border-rule" : "text-pencil")}>
             {label}
           </button>
         ))}
@@ -477,7 +477,7 @@ function TokenAdd({ onClose }: { onClose: () => void }) {
     <>
       {!res ? (
         <form onSubmit={(e) => { e.preventDefault(); if (name.trim()) create.mutate(); }} className="space-y-4">
-          <p className="text-sm text-muted">
+          <p className="text-sm text-pencil">
             Cắm máy Brother vào máy tính này qua USB, chạy lệnh bên dưới, agent sẽ tự nhận máy in và kết nối về đây — không cần mở port.
           </p>
           <div>
@@ -494,14 +494,14 @@ function TokenAdd({ onClose }: { onClose: () => void }) {
         </form>
       ) : (
         <div className="space-y-4">
-          <p className="text-sm text-muted">
+          <p className="text-sm text-pencil">
             Cắm máy Brother vào máy tính này qua USB, chạy lệnh bên dưới, agent sẽ tự nhận máy in và kết nối về đây — không cần mở port.
           </p>
           <div>
             <div className="label">Token (chỉ hiển thị một lần, hãy lưu lại)</div>
             <CopyBlock text={res.token} />
           </div>
-          <p className="text-xs text-muted">
+          <p className="text-xs text-pencil">
             Kết nối qua {res.via === "tailscale" ? "Tailscale" : "tên miền công khai"}: <span className="font-mono">{res.server_url}</span>
             {res.via === "tailscale" && " — máy cắm máy in phải đang bật Tailscale và cùng tailnet."}
           </p>
@@ -509,18 +509,18 @@ function TokenAdd({ onClose }: { onClose: () => void }) {
             <div role="tablist" className="mb-2 flex gap-1 rounded-xl bg-sunken p-1">
               {TABS.map((t) => (
                 <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}
-                  className={cn("flex-1 rounded-lg px-2 py-1.5 text-sm font-medium", tab === t.id ? "bg-surface border border-line" : "text-muted")}>
+                  className={cn("flex-1 rounded-lg px-2 py-1.5 text-sm font-medium", tab === t.id ? "bg-paper border border-rule" : "text-pencil")}>
                   {t.label}
                 </button>
               ))}
             </div>
             <div role="tabpanel"><CopyBlock text={res.install[tab]} /></div>
             {tab === "windows" && (
-              <p className="mt-2 text-xs text-muted">
+              <p className="mt-2 text-xs text-pencil">
                 Mở PowerShell (Run as administrator không bắt buộc) rồi dán lệnh
               </p>
             )}
-            <p className="mt-2 text-xs text-warn">
+            <p className="mt-2 text-xs text-warn-text">
               Token nằm ngay trong lệnh cài đặt, vì vậy đừng chia sẻ lệnh này cho người khác.
             </p>
           </div>
@@ -539,8 +539,8 @@ function CopyBlock({ text }: { text: string }) {
   };
   return (
     <div className="relative">
-      <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-sunken p-3 pr-12 font-mono text-xs text-ink">{text}</pre>
-      <button onClick={copy} aria-label="Sao chép" className="absolute right-2 top-2 rounded-lg bg-sunken p-2 text-white hover:bg-line-strong">
+      <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-sunken p-3 pr-12 font-mono text-xs text-graphite">{text}</pre>
+      <button onClick={copy} aria-label="Sao chép" className="absolute right-2 top-2 rounded-lg bg-sunken p-2 text-white hover:bg-rule">
         {ok ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
       </button>
     </div>
