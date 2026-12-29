@@ -299,11 +299,15 @@ def _copy_member(tf: tarfile.TarFile, ti: tarfile.TarInfo, dest: Path) -> bool:
 
 
 def _extract_many(bsdtar: str, src: str, missing: list[dict], outdir: Path, per_file: int, deadline: float,
-                  budget: int) -> dict[int, dict]:
+                  budget: int, listed: list[bytes] | None = None) -> dict[int, dict]:
     """Fallback, at most ONE run: `bsdtar -xOf src -- p1 p2 ...`; stdout is split by the listed sizes in archive order.
     Counts every byte against the remaining stream `budget`; stops at the first mismatch or failure."""
     got: dict[int, dict] = {}
-    missing = sorted(missing, key=lambda w: w["i"])
+    # `-x a.pdf` also emits children like `a.pdf/x.bin`, whose bytes would shift into the next member: leave those out
+    listed = listed or []
+    missing = sorted((w for w in missing if not any(r.startswith(w["raw"] + b"/") for r in listed)), key=lambda w: w["i"])
+    if not missing:
+        return got
     p = _Proc([bsdtar, "--passphrase", "x", "-xOf", src, "--"] + [_escape(w["raw"]) for w in missing], deadline)
     used = 0
     try:
@@ -324,10 +328,17 @@ def _extract_many(bsdtar: str, src: str, missing: list[dict], outdir: Path, per_
                 dest.unlink(missing_ok=True)
                 break
             got[w["i"]] = {"path": str(dest), "name": w["name"], "size": n}
+        else:
+            if p.proc.stdout.read(1):  # more bytes than listed: the split cannot be trusted
+                raise Abort(MSG_BAD)
         p.check()
     except Abort as e:
         if e.detail == MSG_ENCRYPTED:
             raise
+        if e.detail == MSG_BAD:
+            for g in got.values():
+                Path(g["path"]).unlink(missing_ok=True)
+            got.clear()
         # sub-deadline hit: keep what was read
     finally:
         p.close()
@@ -444,7 +455,7 @@ def run(src: str, outdir: Path, allowed: set[str], max_entries: int, max_files: 
             # the whole-archive pass failed: ONE per-member run under the remaining budget and a 5 s sub-deadline
             missing = [w for w in wanted if w["i"] not in got]
             got.update(_extract_many(bsdtar, src, missing, outdir, per_file, min(deadline, time.monotonic() + 5),
-                                     max(0, (stream_cap or total_cap * 4) - streamed)))
+                                     max(0, (stream_cap or total_cap * 4) - streamed), [m[0] for m in members]))
         for w in wanted:  # natural order
             if w["i"] in got:
                 files.append(got[w["i"]])
@@ -472,6 +483,20 @@ def _limit_resources() -> None:
         sys.stderr.write(f"archivework: could not apply resource limits: {type(e).__name__}: {e}\n")
 
 
+def _parent_gone(parent: int) -> bool:
+    """The hub process that started us is gone. A wrapper (bwrap, prlimit's python fallback) may sit between us, so check
+    the hub pid itself rather than comparing getppid()."""
+    if os.getppid() == 1:
+        return True
+    try:
+        os.kill(parent, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass  # EPERM: it exists
+    return False
+
+
 def _die_with_parent(orig_ppid: int) -> None:
     """Linux: SIGTERM when the parent goes away (the handler below lets `finally` kill bsdtar); then SystemExit."""
     def term(signum, frame):
@@ -481,7 +506,7 @@ def _die_with_parent(orig_ppid: int) -> None:
         try:
             import ctypes
             ctypes.CDLL(None, use_errno=True).prctl(1, int(signal.SIGTERM), 0, 0, 0)  # PR_SET_PDEATHSIG
-            if os.getppid() != orig_ppid:  # parent died before prctl took effect
+            if _parent_gone(orig_ppid):  # parent died before prctl took effect
                 raise SystemExit(1)
         except OSError:
             pass

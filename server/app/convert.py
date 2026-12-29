@@ -199,7 +199,7 @@ def net_isolation() -> list[str]:
         return _net_prefix
     _net_prefix = []
     if os.name == "posix":
-        for cand in (["unshare", "-rn", "--"], ["bwrap", "--unshare-net", "--dev-bind", "/", "/", "--"]):
+        for cand in (["unshare", "-rn", "--"], ["bwrap", "--unshare-net", "--die-with-parent", "--dev-bind", "/", "/", "--"]):
             if not shutil.which(cand[0]):
                 continue
             try:

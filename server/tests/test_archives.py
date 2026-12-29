@@ -751,3 +751,27 @@ def test_self_extracting_zip_gets_its_own_message(tmp_path):
     with pytest.raises(archivework.Abort) as e2:
         archivework.run(str(sfx), tmp_path, {".pdf"}, 10, 10, 1 << 20, 1 << 20, 5)
     assert e2.value.detail == archivework.MSG_SFX
+
+
+@needs_bsdtar
+@pytest.mark.skipif(not shutil.which("bwrap") or subprocess.run(["bwrap", "--unshare-net", "--dev-bind", "/", "/", "--", "true"],
+                                                                 capture_output=True).returncode != 0,
+                    reason="bwrap with a network namespace is not available")
+def test_worker_runs_under_a_forking_wrapper(tmp_path, monkeypatch):
+    """bwrap forks, so the worker's parent is bwrap, not the hub: the die-with-parent check must still let it run."""
+    from app import convert
+    monkeypatch.setattr(convert, "_net_prefix", ["bwrap", "--unshare-net", "--die-with-parent", "--dev-bind", "/", "/", "--"])
+    z = mkzip(tmp_path / "w.zip", {"x.pdf": b"%PDF-1.4 x"})
+    assert names(extract(z, tmp_path)) == ["x.pdf"]
+
+
+@needs_bsdtar
+def test_fallback_never_shifts_bytes_from_a_child_entry(tmp_path, monkeypatch):
+    """`-x a.pdf` also emits `a.pdf/x.bin`; its bytes must never end up in b.pdf."""
+    shim = _shim(tmp_path, 'case "$*" in *"-cf -"*) echo "bsdtar: (null)" >&2; exit 1;; esac')
+    monkeypatch.setenv("PATH", f"{shim}:{os.environ['PATH']}")
+    z = mkzip(tmp_path / "m.zip", {"a.pdf": b"%PDF-1.4 a", "a.pdf/x.bin": b"%PDF-1.4 EVIL-FROM-x.bin", "b.pdf": b"%PDF-1.4 b"})
+    res = extract(z, tmp_path)
+    for f in res["files"]:
+        assert b"EVIL" not in Path(f["path"]).read_bytes()
+    assert "b.pdf" in names(res)
