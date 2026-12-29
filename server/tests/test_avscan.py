@@ -577,12 +577,15 @@ def test_parse_reply_strict_ok_and_limits():
     assert r.status == "error" and "Exceeded" in r.detail
 
 
-def test_limits_exceeded_required_503_warn_allows(clamd, monkeypatch):
+def test_limits_exceeded_required_422_warn_allows(clamd, monkeypatch):
     clamd.reply = b"stream: Heuristics.Limits.Exceeded.MaxScanSize FOUND\0"
     with admin() as a:
+        sent = []
+        monkeypatch.setattr(avscan.notify, "emit", lambda *a, **k: sent.append(a[0]))
         r = post(a, make_pdf())
-        assert r.status_code == 503 and db.q("SELECT * FROM uploads") == []
+        assert r.status_code == 422 and "quá lớn" in r.json()["detail"] and db.q("SELECT * FROM uploads") == []
         assert "av_error" in actions() and "av_block" not in actions()
+        assert "av_down" not in sent  # clamd is up: no outage alert
         monkeypatch.setenv("AV_MODE", "warn")
         assert post(a, make_pdf()).status_code == 200
         assert "av_warn" in actions()

@@ -21,6 +21,8 @@ log = logging.getLogger("pfh.avscan")
 CHUNK = 64 * 1024
 AV_DOWN_DEDUPE = 30 * 60.0
 MSG_UNAVAILABLE = "Chưa quét virus được, thử lại sau ít phút."
+MSG_TOO_BIG = "File quá lớn hoặc lồng quá sâu nên máy quét virus không kiểm tra hết được. Không in file này."
+LIMITS_PREFIX = "clamd vượt giới hạn quét"
 _SIG_BAD = re.compile(r"[^\w.\-/:+]")
 
 
@@ -81,7 +83,7 @@ def parse_reply(reply: str) -> ScanResult:
             sig = sig[len("stream:"):]
         sig = _SIG_BAD.sub("", sig.strip())[:80] or "unknown"
         if sig.startswith("Heuristics.Limits.Exceeded"):  # AlertExceedsMax: clamd gave up on the file, it is NOT malware
-            return ScanResult("error", detail=f"clamd vượt giới hạn quét ({sig})")
+            return ScanResult("error", detail=f"{LIMITS_PREFIX} ({sig})")
         return ScanResult("found", sig)
     if reply.strip("\0\n ") == "stream: OK":
         return ScanResult("clean")
@@ -173,6 +175,9 @@ def status() -> dict:
 def _fail(path: Path, name: str, source: str, owner: str, detail: str) -> None:
     path.unlink(missing_ok=True)
     audit.log(owner, "av_error", name, f"{source}: {detail}")
+    if detail.startswith(LIMITS_PREFIX):  # clamd is up; this one file is beyond its limits, retrying will not help
+        log.warning("clamd limits exceeded (%s): %s", source, detail)
+        raise HTTPException(422, MSG_TOO_BIG)
     notify.emit("av_down", "av", f"Print Far Home: Máy quét virus không phản hồi: {detail[:150]}", "/#/devices", dedupe=AV_DOWN_DEDUPE)
     log.warning("clamd scan failed (%s): %s", source, detail)
     raise HTTPException(503, MSG_UNAVAILABLE)
