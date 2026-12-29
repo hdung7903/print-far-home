@@ -34,7 +34,7 @@ def _db_age_days(db_date: str) -> float | None:
         t = datetime.datetime.strptime(db_date.split()[0] + " " + " ".join(db_date.split()[1:]), "%a %b %d %H:%M:%S %Y")
     except (ValueError, IndexError):
         return None
-    return (datetime.datetime.utcnow() - t).total_seconds() / 86400
+    return (datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - t).total_seconds() / 86400
 
 
 def _antivirus() -> dict:

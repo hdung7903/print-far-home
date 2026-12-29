@@ -225,10 +225,13 @@ def test_unreachable_per_mode(monkeypatch, mode, code):
         db.init()
     db.x("DELETE FROM audit")
     db.x("DELETE FROM uploads")
+    sent = []
+    monkeypatch.setattr(avscan.notify, "emit", lambda *a, **k: sent.append(a[0]))
     with admin() as a:
         assert post(a, make_pdf()).status_code == code
         assert len(db.q("SELECT * FROM uploads")) == (0 if code == 503 else 1)
     assert actions() == {"required": ["av_error"], "warn": ["av_warn"], "off": []}[mode]
+    assert sent == ([] if mode == "off" else ["av_down"])  # warn mode too: files pass unscanned
     db.x("DELETE FROM uploads")
 
 
@@ -584,7 +587,7 @@ def test_limits_exceeded_required_422_warn_allows(clamd, monkeypatch):
         monkeypatch.setattr(avscan.notify, "emit", lambda *a, **k: sent.append(a[0]))
         r = post(a, make_pdf())
         assert r.status_code == 422 and "quá lớn" in r.json()["detail"] and db.q("SELECT * FROM uploads") == []
-        assert "av_error" in actions() and "av_block" not in actions()
+        assert "av_limit" in actions() and "av_block" not in actions()
         assert "av_down" not in sent  # clamd is up: no outage alert
         monkeypatch.setenv("AV_MODE", "warn")
         assert post(a, make_pdf()).status_code == 200
@@ -649,12 +652,12 @@ def test_notify_av_down_dedupes_for_real():
 def test_hubcheck_old_database_warns(clamd, monkeypatch):
     import datetime
     from app import hubchecks
-    old = (datetime.datetime.utcnow() - datetime.timedelta(days=5)).strftime("%a %b %d %H:%M:%S %Y")
+    old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=5)).strftime("%a %b %d %H:%M:%S %Y")
     monkeypatch.setattr(avscan, "status", lambda: {"mode": "required", "enabled": True, "ok": True, "version": "ClamAV 1.4.1",
                                                    "db_version": 28224, "db_date": old, "error": ""})
     c = hubchecks._antivirus()
     assert c["status"] == "warn" and "CSDL cũ" in c["detail"] and "phiên bản CSDL 28224" in c["detail"]
-    fresh = datetime.datetime.utcnow().strftime("%a %b %d %H:%M:%S %Y")
+    fresh = datetime.datetime.now(datetime.timezone.utc).strftime("%a %b %d %H:%M:%S %Y")
     monkeypatch.setattr(avscan, "status", lambda: {"mode": "required", "enabled": True, "ok": True, "version": "v",
                                                    "db_version": 1, "db_date": fresh, "error": ""})
     assert hubchecks._antivirus()["status"] == "ok"
@@ -670,3 +673,28 @@ def test_sniff_rejects_exec_extension_before_sniffing(clamd):
                           files={"file": ("a.bat", make_pdf(), "application/pdf")})
             assert r.status_code == 422 and "chạy được" in r.json()["detail"]
     assert clamd.scans == 0
+
+
+def test_sanitize_deep_parent_chain(tmp_path):
+    """A 200-level orphan field chain with /AA at the top is cleaned in one pass."""
+    from pypdf import PdfWriter
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject, TextStringObject
+    from app import pdfprep
+    w = PdfWriter()
+    w.add_blank_page(200, 300)
+    top = DictionaryObject({NameObject("/FT"): NameObject("/Btn"), NameObject("/AA"): DictionaryObject({NameObject("/U"): DictionaryObject({
+        NameObject("/S"): NameObject("/JavaScript"), NameObject("/JS"): TextStringObject("app.alert(3)")})})})
+    ref = w._add_object(top)
+    for _ in range(200):
+        ref = w._add_object(DictionaryObject({NameObject("/Parent"): ref}))
+    widget = DictionaryObject({NameObject("/Type"): NameObject("/Annot"), NameObject("/Subtype"): NameObject("/Widget"),
+                               NameObject("/Rect"): ArrayObject([NumberObject(0), NumberObject(0), NumberObject(5), NumberObject(5)]),
+                               NameObject("/Parent"): ref})
+    w.pages[0][NameObject("/Annots")] = ArrayObject([w._add_object(widget)])
+    p = tmp_path / "deep.pdf"
+    with p.open("wb") as f:
+        w.write(f)
+    assert b"/JS" in p.read_bytes()
+    pdfprep.sanitize_file(p)
+    raw = p.read_bytes()
+    assert b"/JS" not in raw and b"/JavaScript" not in raw

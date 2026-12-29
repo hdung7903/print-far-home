@@ -172,13 +172,19 @@ def status() -> dict:
     return out
 
 
+def _alert_down(detail: str) -> None:
+    if not detail.startswith(LIMITS_PREFIX):  # a limits hit means clamd is up: no outage alert
+        notify.emit("av_down", "av", f"Print Far Home: Máy quét virus không phản hồi: {detail[:150]}", "/#/devices", dedupe=AV_DOWN_DEDUPE)
+
+
 def _fail(path: Path, name: str, source: str, owner: str, detail: str) -> None:
     path.unlink(missing_ok=True)
-    audit.log(owner, "av_error", name, f"{source}: {detail}")
     if detail.startswith(LIMITS_PREFIX):  # clamd is up; this one file is beyond its limits, retrying will not help
+        audit.log(owner, "av_limit", name, f"{source}: {detail}")
         log.warning("clamd limits exceeded (%s): %s", source, detail)
         raise HTTPException(422, MSG_TOO_BIG)
-    notify.emit("av_down", "av", f"Print Far Home: Máy quét virus không phản hồi: {detail[:150]}", "/#/devices", dedupe=AV_DOWN_DEDUPE)
+    audit.log(owner, "av_error", name, f"{source}: {detail}")
+    _alert_down(detail)
     log.warning("clamd scan failed (%s): %s", source, detail)
     raise HTTPException(503, MSG_UNAVAILABLE)
 
@@ -207,4 +213,5 @@ async def scan(path: Path, name: str = "", source: str = "upload", owner: str = 
     if m == "required":
         _fail(path, name, source, owner, res.detail)
     audit.log(owner, "av_warn", name, f"không quét được ({source}): {res.detail}")
+    _alert_down(res.detail)  # warn mode lets files through unscanned: the admin must hear about an outage
     log.warning("clamd scan failed, allowed (AV_MODE=warn): %s", res.detail)
