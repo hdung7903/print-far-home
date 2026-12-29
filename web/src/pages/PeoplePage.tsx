@@ -65,7 +65,7 @@ function PersonSheet({ person, onClose, onInvite }: { person: Person | "new" | n
         </Field>
       </form>
       {p && (
-        <div className="mt-6 space-y-2 border-t border-line pt-4">
+        <div className="mt-6 space-y-2 border-t border-rule pt-4">
           <PersonPasskeys pid={p.id} name={p.name} />
           <button className="btn-ghost w-full" onClick={() => onInvite(p)}><Link2 className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} /> Tạo link mời cho {p.name}</button>
           {p.telegram && (
@@ -126,15 +126,15 @@ function InviteSheet({ open, onClose, people, preset }: { open: boolean; onClose
             <button form="invite-form" className="btn-primary flex-1" disabled={invalid || create.isPending}>{create.isPending && <Spinner />} Tạo link</button></div>}>
       {made ? (
         <div className="space-y-4">
-          <p className="rounded bg-warn-soft p-3 text-sm text-warn">Link này chỉ hiện một lần. Hãy gửi cho {made.invite.name} ngay bây giờ.</p>
+          <p className="rounded bg-warn-soft p-3 text-sm text-warn-text">Link này chỉ hiện một lần. Hãy gửi cho {made.invite.name} ngay bây giờ.</p>
           <div className="flex justify-center"><QrCode value={made.url} /></div>
-          <p className="text-center text-xs text-muted">Quét mã bằng camera điện thoại để mở link.</p>
+          <p className="text-center text-xs text-pencil">Quét mã bằng camera điện thoại để mở link.</p>
           <code className="block break-all rounded bg-sunken px-3 py-2 text-xs">{made.url}</code>
           <div className="flex gap-2">
             <button className="btn-ghost flex-1" onClick={() => copy(made.url, "link mời")}><Copy className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} /> Sao chép</button>
             {canShare && <button className="btn-primary flex-1" onClick={share}><Share2 className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} /> Gửi qua Zalo, Messenger</button>}
           </div>
-          <p className="text-xs text-muted">
+          <p className="text-xs text-pencil">
             Dùng được {made.invite.max_uses} lần{made.invite.expires_at ? `, hết hạn ${relTime(made.invite.expires_at).toLowerCase()}` : ""}.
           </p>
         </div>
@@ -165,7 +165,7 @@ function InviteSheet({ open, onClose, people, preset }: { open: boolean; onClose
             </Field>
           </div>
           {usesBad && <p role="alert" className="text-xs text-err">Số lần dùng từ 1 đến 50.</p>}
-          <p className="text-xs text-muted">Mỗi thiết bị mở link tính là một lần dùng. Gửi cho một người thì để 1 lần là đủ.</p>
+          <p className="text-xs text-pencil">Mỗi thiết bị mở link tính là một lần dùng. Gửi cho một người thì để 1 lần là đủ.</p>
         </form>
       )}
     </Sheet>
@@ -206,23 +206,23 @@ export default function PeoplePage() {
 
       <section aria-labelledby="h-people">
         <h2 id="h-people" className="sr-only">Danh sách người dùng</h2>
-        {people.isLoading && <Spinner className="h-5 w-5 text-muted" />}
+        {people.isLoading && <Spinner className="h-5 w-5 text-pencil" />}
         {people.isError && <p role="alert" className="text-sm text-err">{(people.error as Error).message}</p>}
         {people.data && list.length === 0 && <Empty title="Chưa có ai">Tạo link mời để gửi cho người thân hoặc đồng nghiệp. Họ mở link là in được, không cần mật khẩu.</Empty>}
         {list.length > 0 && (
-          <ul className="card divide-y divide-line">
+          <ul className="card divide-y divide-rule">
             {list.map((p) => (
               <li key={p.id} className="flex items-center gap-1 pl-4 pr-1">
                 <button className="min-w-0 flex-1 py-3 text-left" onClick={() => setEditing(p)} aria-label={`Sửa ${p.name}`}>
                   <div className="flex items-baseline gap-2">
-                    <span className={cn("truncate font-medium", p.disabled && "text-muted line-through")}>{p.name}</span>
+                    <span className={cn("truncate font-medium", p.disabled && "text-pencil line-through")}>{p.name}</span>
                     {p.disabled && <span className="badge tone-mute">Đã khóa</span>}
                     {p.telegram && <span className="badge tone-ok">Telegram</span>}
                   </div>
-                  <div className="text-xs text-muted">
+                  <div className="text-xs text-pencil">
                     Hôm nay {nf(p.pages_today)}{p.daily_page_limit != null ? `/${nf(p.daily_page_limit)}` : ""} trang · 30 ngày {nf(p.pages_30d)} trang
                   </div>
-                  <div className="text-xs text-muted">
+                  <div className="text-xs text-pencil">
                     {p.daily_page_limit != null ? `Hạn mức ${nf(p.daily_page_limit)} trang/ngày` : "Không giới hạn"} · {p.last_seen ? `thấy ${relTime(p.last_seen).toLowerCase()}` : "chưa vào lần nào"}
                   </div>
                 </button>
@@ -236,15 +236,15 @@ export default function PeoplePage() {
 
       <section aria-labelledby="h-invites" className="space-y-2">
         <h2 id="h-invites" className="text-lg">Link mời đang dùng được</h2>
-        {invites.isLoading && <Spinner className="h-4 w-4 text-muted" />}
-        {invites.data && activeInvites.length === 0 && <p className="text-sm text-muted">Chưa có link mời nào còn hiệu lực.</p>}
+        {invites.isLoading && <Spinner className="h-4 w-4 text-pencil" />}
+        {invites.data && activeInvites.length === 0 && <p className="text-sm text-pencil">Chưa có link mời nào còn hiệu lực.</p>}
         {activeInvites.length > 0 && (
-          <ul className="card divide-y divide-line">
+          <ul className="card divide-y divide-rule">
             {activeInvites.map((i) => (
               <li key={i.id} className="flex items-center gap-3 px-4 py-3">
                 <div className="min-w-0 flex-1">
                   <div className="truncate font-medium">{i.name}</div>
-                  <div className="text-xs text-muted">
+                  <div className="text-xs text-pencil">
                     Đã dùng {i.uses}/{i.max_uses} lần · {i.expires_at ? `hết hạn ${relTime(i.expires_at).toLowerCase()}` : "không hết hạn"}
                   </div>
                 </div>

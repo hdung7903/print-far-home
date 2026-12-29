@@ -23,8 +23,8 @@ export function JobBadge({ status }: { status: JobStatus }) {
 }
 
 export type Tone = "ok" | "warn" | "err" | "mute" | "accent";
-export const TONE_DOT: Record<Tone, string> = { ok: "bg-ok", warn: "bg-warn", err: "bg-err", mute: "bg-line-strong", accent: "bg-accent" };
-export const TONE_TEXT: Record<Tone, string> = { ok: "text-ok", warn: "text-warn", err: "text-err", mute: "text-muted", accent: "text-accent" };
+export const TONE_DOT: Record<Tone, string> = { ok: "bg-ok", warn: "bg-warn", err: "bg-err", mute: "bg-rule", accent: "bg-ink" };
+export const TONE_TEXT: Record<Tone, string> = { ok: "text-ok-text", warn: "text-warn-text", err: "text-err", mute: "text-pencil", accent: "text-ink" };
 
 /** Plain-language printer status for pickers and badges. */
 export function printerStatus(p: Printer): { label: string; tone: Tone; usable: boolean } {
@@ -54,7 +54,7 @@ export function ConnIcon({ c, className = "h-4 w-4" }: { c: Printer["connection"
 export function OnlineDot({ online }: { online: boolean }) {
   return (
     <span className="inline-flex items-center gap-1.5 text-xs">
-      <span className={cn("h-2 w-2 rounded-full", online ? "bg-ok" : "bg-line-strong")} aria-hidden />
+      <span className={cn("h-2 w-2 rounded-full", online ? "bg-ok" : "bg-rule")} aria-hidden />
       {online ? "Trực tuyến" : "Ngoại tuyến"}
     </span>
   );

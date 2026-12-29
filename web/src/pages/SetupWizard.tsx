@@ -15,10 +15,10 @@ const STEPS = ["Máy in", "In thử", "Chia sẻ", "iPhone", "Xong"];
 function Line({ ok, children }: { ok: boolean; children: React.ReactNode }) {
   return (
     <li className="flex items-start gap-2 text-sm">
-      <span className={cn("mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border", ok ? "border-ok bg-ok text-on-ink" : "border-line-strong")} aria-hidden>
+      <span className={cn("mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border", ok ? "border-ok bg-ok text-on-ink" : "border-rule")} aria-hidden>
         {ok && <Check className="h-3 w-3" strokeWidth={2.5} />}
       </span>
-      <span className={ok ? "" : "text-muted"}>{children}</span>
+      <span className={ok ? "" : "text-pencil"}>{children}</span>
     </li>
   );
 }
@@ -69,16 +69,16 @@ export default function SetupWizard({ status: initial, onLeave, onDone }: { stat
     <div className="mx-auto flex min-h-[100dvh] max-w-xl flex-col px-4 pb-6 pt-[max(1rem,env(safe-area-inset-top))]">
       <header className="flex items-center justify-between py-2">
         <Wordmark className="text-lg" />
-        <button className="btn-quiet btn-sm text-muted" onClick={onLeave}>Để sau</button>
+        <button className="btn-quiet btn-sm text-pencil" onClick={onLeave}>Để sau</button>
       </header>
 
       <div className="mt-2">
-        <p className="text-xs text-muted" aria-live="polite">Bước {step + 1}/{STEPS.length}</p>
+        <p className="text-xs text-pencil" aria-live="polite">Bước {step + 1}/{STEPS.length}</p>
         <ol className="mt-1 flex gap-1" aria-label="Các bước thiết lập">
           {STEPS.map((s, i) => (
             <li key={s} className="flex-1" aria-current={i === step ? "step" : undefined}>
-              <div className={cn("h-1 rounded-full", i <= step ? "bg-ink" : "bg-line-strong")} />
-              <span className={cn("mt-1 block truncate text-xs", i === step ? "font-medium" : "text-muted")}>{s}</span>
+              <div className={cn("h-1 rounded-full", i <= step ? "bg-ink" : "bg-rule")} />
+              <span className={cn("mt-1 block truncate text-xs", i === step ? "font-medium" : "text-pencil")}>{s}</span>
             </li>
           ))}
         </ol>
@@ -88,22 +88,22 @@ export default function SetupWizard({ status: initial, onLeave, onDone }: { stat
         {step === 0 && (
           <section aria-labelledby="w-h" className="space-y-4">
             <h1 id="w-h" className="text-xl">Kết nối máy in</h1>
-            <p className="text-sm text-muted">Máy in ở nhà được nối qua một máy tính chạy agent. Cắm máy in vào máy tính đó, rồi ghép nối với trang này.</p>
+            <p className="text-sm text-pencil">Máy in ở nhà được nối qua một máy tính chạy agent. Cắm máy in vào máy tính đó, rồi ghép nối với trang này.</p>
             <ul className="space-y-2">
               <Line ok={st.agents_online > 0}>{st.agents_online > 0 ? `${st.agents_online} máy tính đang trực tuyến` : "Chưa có máy tính nào trực tuyến"}</Line>
               <Line ok={st.printers > 0}>{st.printers > 0 ? `${st.printers} máy in được phát hiện${st.brother_printers ? `, ${st.brother_printers} máy Brother` : ""}` : "Chưa phát hiện máy in"}</Line>
             </ul>
             <button className="btn-ghost" onClick={() => { onLeave(); go("devices"); }}>Ghép nối máy ở nhà</button>
-            <p className="text-xs text-muted">Mở trang Thiết bị để lấy lệnh cài agent. Quay lại thiết lập bằng nút ở đầu trang bất cứ lúc nào.</p>
+            <p className="text-xs text-pencil">Mở trang Thiết bị để lấy lệnh cài agent. Quay lại thiết lập bằng nút ở đầu trang bất cứ lúc nào.</p>
           </section>
         )}
 
         {step === 1 && (
           <section aria-labelledby="w-h" className="space-y-4">
             <h1 id="w-h" className="text-xl">Chẩn đoán và in thử</h1>
-            <p className="text-sm text-muted">Kiểm tra kết nối USB, driver rồi in một trang thử để chắc chắn máy in hoạt động.</p>
+            <p className="text-sm text-pencil">Kiểm tra kết nối USB, driver rồi in một trang thử để chắc chắn máy in hoạt động.</p>
             {!first ? (
-              <p className="rounded bg-warn-soft px-3 py-2 text-sm text-warn">Chưa có máy in dùng được. Quay lại bước 1 hoặc bỏ qua bước này.</p>
+              <p className="rounded bg-warn-soft px-3 py-2 text-sm text-warn-text">Chưa có máy in dùng được. Quay lại bước 1 hoặc bỏ qua bước này.</p>
             ) : (
               <>
                 <p className="text-sm">Máy in: <strong className="font-medium">{first.name}</strong></p>
@@ -112,7 +112,7 @@ export default function SetupWizard({ status: initial, onLeave, onDone }: { stat
                   <button className="btn-primary" disabled={test.isPending} onClick={() => test.mutate()}>{test.isPending && <Spinner />} In thử</button>
                 </div>
                 <ul className="space-y-2"><Line ok={st.test_print_ok}>{st.test_print_ok ? "In thử thành công" : "Chưa in thử thành công"}</Line></ul>
-                {diag.isPending && <p role="status" className="text-sm text-muted">Đang chẩn đoán, có thể mất tới 60 giây...</p>}
+                {diag.isPending && <p role="status" className="text-sm text-pencil">Đang chẩn đoán, có thể mất tới 60 giây...</p>}
                 {report && <DiagnosticsView report={report} />}
               </>
             )}
@@ -122,7 +122,7 @@ export default function SetupWizard({ status: initial, onLeave, onDone }: { stat
         {step === 2 && (
           <section aria-labelledby="w-h" className="space-y-4">
             <h1 id="w-h" className="text-xl">Chia sẻ cho người nhà</h1>
-            <p className="text-sm text-muted">Đặt mật khẩu để người khác mở link công khai và in. Họ chỉ thấy lệnh in của chính mình.</p>
+            <p className="text-sm text-pencil">Đặt mật khẩu để người khác mở link công khai và in. Họ chỉ thấy lệnh in của chính mình.</p>
             <ul className="space-y-2">
               <Line ok={st.share_enabled}>{st.share_enabled ? "Đã bật chia sẻ in" : "Chưa bật chia sẻ"}</Line>
               {st.public_url && <Line ok={st.public_url_https}>{st.public_url_https ? `Link công khai dùng HTTPS: ${st.public_url}` : `Link công khai chưa dùng HTTPS: ${st.public_url}`}</Line>}
@@ -142,7 +142,7 @@ export default function SetupWizard({ status: initial, onLeave, onDone }: { stat
         {step === 3 && (
           <section aria-labelledby="w-h" className="space-y-4">
             <h1 id="w-h" className="text-xl">Phím tắt cho iPhone</h1>
-            <p className="text-sm text-muted">
+            <p className="text-sm text-pencil">
               Tạo hai phím tắt "In file" và "In link" một lần theo hướng dẫn trong <code>docs/ios-shortcut.md</code>, rồi dán link iCloud của "In file" vào đây.
               Bỏ qua nếu không ai dùng iPhone.
             </p>
@@ -159,7 +159,7 @@ export default function SetupWizard({ status: initial, onLeave, onDone }: { stat
         {step === 4 && (
           <section aria-labelledby="w-h" className="space-y-4">
             <h1 id="w-h" className="text-xl">Xong</h1>
-            <p className="text-sm text-muted">Tóm tắt thiết lập. Mục chưa xong vẫn làm lại được ở trang Thiết bị và Cài đặt.</p>
+            <p className="text-sm text-pencil">Tóm tắt thiết lập. Mục chưa xong vẫn làm lại được ở trang Thiết bị và Cài đặt.</p>
             <ul className="space-y-2">
               <Line ok={st.printers > 0}>Máy in</Line>
               <Line ok={st.test_print_ok}>In thử</Line>
@@ -170,7 +170,7 @@ export default function SetupWizard({ status: initial, onLeave, onDone }: { stat
         )}
       </main>
 
-      <footer className="flex items-center gap-2 border-t border-line pt-4">
+      <footer className="flex items-center gap-2 border-t border-rule pt-4">
         <button className="btn-quiet" onClick={() => setStep((s) => Math.max(0, s - 1))} disabled={step === 0}>Quay lại</button>
         <span className="flex-1" />
         {last ? (

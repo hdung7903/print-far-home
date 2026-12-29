@@ -7,7 +7,7 @@ function Tri({ label, v }: { label: string; v: boolean | null }) {
 export function CapsSummary({ caps }: { caps?: Capabilities }) {
   if (!caps) return null;
   return (
-    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted">
+    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-pencil">
       <Tri label="2 mặt" v={caps.duplex} />
       <Tri label="Màu" v={caps.color} />
       <span>Khổ giấy: {caps.media.length ? caps.media.join(", ") : "không rõ"}</span>

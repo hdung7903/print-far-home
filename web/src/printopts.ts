@@ -129,16 +129,15 @@ export function colorLabel(o: PrintOptions, c: Capabilities | undefined): string
   return "Màu tự động";
 }
 
-/** "3 tờ · 6 trang · 2 mặt · Đen trắng" for one or several documents (page counts already filtered). */
+/** "4 tờ, in 2 mặt, đen trắng" for one or several documents (page counts already filtered). */
 export function summaryLine(pagesPerDoc: number[], o: PrintOptions, c: Capabilities | undefined): string {
-  const pages = pagesPerDoc.reduce((a, b) => a + b, 0);
   const sheets = pagesPerDoc.reduce((a, p) => a + sheetsPerCopy(p, o), 0) * o.copies;
-  const parts = [`${sheets} tờ`, `${pages} trang`];
+  const parts = [`${sheets} tờ`];
   if (o.copies > 1) parts.push(`${o.copies} bản`);
-  if (o.pages_per_sheet > 1) parts.push(`${o.pages_per_sheet} trang/mặt`);
-  parts.push(o.duplex === "one-sided" ? "1 mặt" : "2 mặt");
-  parts.push(colorLabel(o, c));
-  return parts.join(" · ");
+  if (o.pages_per_sheet > 1) parts.push(`${o.pages_per_sheet} trang trên 1 mặt`);
+  parts.push(o.duplex === "one-sided" ? "in 1 mặt" : "in 2 mặt");
+  parts.push(colorLabel(o, c).toLowerCase());
+  return parts.join(", ");
 }
 
 /** Apply the owner's print policy (the parts the server enforces for non-admin users) to the options. */

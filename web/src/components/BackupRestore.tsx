@@ -54,29 +54,29 @@ export default function BackupRestore() {
     <section className="card space-y-5 p-5" aria-labelledby="h-backup">
       <h2 id="h-backup" className="text-lg">Sao lưu và khôi phục</h2>
       <div className="space-y-2">
-        <p className="text-sm text-muted">Tải về cấu hình: cài đặt, người dùng, link mời còn hiệu lực, máy đã ghép nối, chính sách, liên kết Telegram. Không gồm file và lịch sử in.</p>
+        <p className="text-sm text-pencil">Tải về cấu hình: cài đặt, người dùng, link mời còn hiệu lực, máy đã ghép nối, chính sách, liên kết Telegram. Không gồm file và lịch sử in.</p>
         <label className="flex min-h-[44px] items-center gap-2 text-sm">
           <input type="checkbox" checked={withSecrets} onChange={(e) => setWithSecrets(e.target.checked)} />
           Kèm bí mật: token bot Telegram và mật khẩu chia sẻ (file sẽ chứa bí mật)
         </label>
-        {withSecrets && <p role="note" className="rounded bg-warn-soft p-3 text-sm text-warn">File sẽ chứa bot token. Cất ở nơi an toàn, đừng gửi cho người khác.</p>}
+        {withSecrets && <p role="note" className="rounded bg-warn-soft p-3 text-sm text-warn-text">File sẽ chứa bot token. Cất ở nơi an toàn, đừng gửi cho người khác.</p>}
         <a className="btn-primary inline-flex" href={`/api/backup?secrets=${withSecrets ? 1 : 0}`} download>
           <Download className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} /> Tải bản sao lưu
         </a>
       </div>
-      <div className="space-y-3 border-t border-line pt-4">
+      <div className="space-y-3 border-t border-rule pt-4">
         <h3 className="font-medium">Khôi phục từ file</h3>
         <p className="text-sm font-medium">Chỉ khôi phục từ file do chính bạn sao lưu.</p>
-        <p className="text-sm text-muted">Ghi đè toàn bộ cấu hình hiện tại và đăng xuất mọi người dùng. Không hoàn tác được.</p>
+        <p className="text-sm text-pencil">Ghi đè toàn bộ cấu hình hiện tại và đăng xuất mọi người dùng. Không hoàn tác được.</p>
         <input ref={input} type="file" accept="application/json,.json" aria-label="Chọn file sao lưu" className="block text-sm"
           onChange={(e) => pick(e.target.files?.[0])} />
         {err && <p role="alert" className="text-sm text-err">{err}</p>}
-        {file && check.isPending && <p className="text-sm text-muted"><Spinner /> Đang kiểm tra file...</p>}
+        {file && check.isPending && <p className="text-sm text-pencil"><Spinner /> Đang kiểm tra file...</p>}
         {file && preview && (
           <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (typed === CONFIRM && (!preview.foreign || foreignOk)) restore.mutate(); }}>
             <p className="text-sm">{file.name}: {file.people} người dùng, {file.agents} máy, {file.invites} link mời.</p>
             {preview.notable.length > 0 && (
-              <div role="note" className="rounded bg-warn-soft p-3 text-sm text-warn">
+              <div role="note" className="rounded bg-warn-soft p-3 text-sm text-warn-text">
                 <p className="font-medium">Những thay đổi đáng chú ý:</p>
                 <ul className="list-disc pl-5">{preview.notable.map((n) => <li key={n}>{n}</li>)}</ul>
               </div>

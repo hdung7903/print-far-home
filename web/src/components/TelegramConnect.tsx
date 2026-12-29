@@ -28,7 +28,7 @@ export default function TelegramConnect({ me }: { me: Me }) {
         <h2 id="h-tgc" className="text-lg">Gửi file bằng Telegram</h2>
         <span className={linked ? "badge tone-ok" : "badge tone-mute"}>{linked ? "Đã kết nối" : "Chưa kết nối"}</span>
       </div>
-      <p className="mb-3 mt-1 text-sm text-muted">
+      <p className="mb-3 mt-1 text-sm text-pencil">
         {linked
           ? "Gửi file, ảnh hoặc link cho bot, rồi bấm In ngay hoặc Xem trước & tuỳ chọn. Bot nhắn lại khi in xong."
           : "Kết nối một lần, sau đó gửi file hoặc ảnh cho bot là in được, không cần mở trang web."}
@@ -42,7 +42,7 @@ export default function TelegramConnect({ me }: { me: Me }) {
           {link.isPending ? <Spinner /> : <ExternalLink className="h-[18px] w-[18px]" aria-hidden strokeWidth={1.75} />} Kết nối Telegram
         </button>
       )}
-      {link.isSuccess && !linked && <p role="status" className="mt-2 text-xs text-muted">Mã có hiệu lực 10 phút. Nếu Telegram không tự mở, <a className="underline" href={link.data.url} target="_blank" rel="noreferrer">bấm vào đây</a>.</p>}
+      {link.isSuccess && !linked && <p role="status" className="mt-2 text-xs text-pencil">Mã có hiệu lực 10 phút. Nếu Telegram không tự mở, <a className="underline" href={link.data.url} target="_blank" rel="noreferrer">bấm vào đây</a>.</p>}
     </section>
   );
 }

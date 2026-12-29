@@ -37,13 +37,13 @@ function PrinterQueueCard({ q, printers, onMove }: { q: PrinterQueue; printers: 
 
   return (
     <section className="card" aria-label={`Hàng chờ ${q.name}`}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-4 py-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-rule px-4 py-3">
         <div className="min-w-0 flex-1">
           <h2 className="flex items-center gap-2 text-lg">
             <span className="truncate">{q.name}</span>
             {q.paused && <span className="badge tone-warn">Tạm dừng</span>}
           </h2>
-          <div className="flex items-center gap-2 text-xs text-muted"><span className="truncate">{q.agent_name}</span><OnlineDot online={q.online} /></div>
+          <div className="flex items-center gap-2 text-xs text-pencil"><span className="truncate">{q.agent_name}</span><OnlineDot online={q.online} /></div>
         </div>
         <div className="flex gap-2">
           <button className={q.paused ? "btn-primary" : "btn-ghost"} onClick={() => pause.mutate()} disabled={pause.isPending}
@@ -57,35 +57,35 @@ function PrinterQueueCard({ q, printers, onMove }: { q: PrinterQueue; printers: 
           </button>
         </div>
       </div>
-      {q.paused && <p className="border-b border-line bg-warn-soft px-4 py-2 text-sm text-warn">Đang tạm dừng: lệnh mới vẫn vào hàng chờ nhưng chưa gửi tới máy tính. Bấm Tiếp tục để in theo thứ tự.</p>}
+      {q.paused && <p className="border-b border-rule bg-warn-soft px-4 py-2 text-sm text-warn-text">Đang tạm dừng: lệnh mới vẫn vào hàng chờ nhưng chưa gửi tới máy tính. Bấm Tiếp tục để in theo thứ tự.</p>}
 
       {q.active.length > 0 && (
-        <ul className="divide-y divide-line border-b border-line">
+        <ul className="divide-y divide-rule border-b border-rule">
           {q.active.map((j) => (
             <li key={j.id} className="flex items-center gap-3 px-4 py-3">
-              <span className="w-7 shrink-0 text-center text-sm text-muted" aria-hidden>•</span>
+              <span className="w-7 shrink-0 text-center text-sm text-pencil" aria-hidden>•</span>
               <div className="min-w-0 flex-1">
                 <div className="truncate font-medium">{j.kind === "test" ? "Trang in thử" : j.filename}</div>
-                <div className="text-xs text-muted">{j.person_name} · {nf(j.pages_estimate)} trang</div>
+                <div className="text-xs text-pencil">{j.person_name} · {nf(j.pages_estimate)} trang</div>
               </div>
-              <span className={cn("shrink-0 text-xs font-medium", j.status === "printing" ? "text-accent" : "text-muted")}>{ACTIVE_LABEL[j.status] ?? j.status}</span>
+              <span className={cn("shrink-0 text-xs font-medium", j.status === "printing" ? "text-ink" : "text-pencil")}>{ACTIVE_LABEL[j.status] ?? j.status}</span>
             </li>
           ))}
         </ul>
       )}
 
       {n === 0 ? (
-        <p className="px-4 py-4 text-sm text-muted">Không có lệnh nào đang chờ.</p>
+        <p className="px-4 py-4 text-sm text-pencil">Không có lệnh nào đang chờ.</p>
       ) : (
         <>
-          {!q.paused && canSort && <p className="px-4 pt-3 text-xs text-muted">Tạm dừng máy in trước khi sắp xếp: lệnh đang chờ sẽ được gửi đi ngay khi máy tính trực tuyến.</p>}
-          <ol className="divide-y divide-line">
+          {!q.paused && canSort && <p className="px-4 pt-3 text-xs text-pencil">Tạm dừng máy in trước khi sắp xếp: lệnh đang chờ sẽ được gửi đi ngay khi máy tính trực tuyến.</p>}
+          <ol className="divide-y divide-rule">
             {q.queued.map((j, i) => (
               <li key={j.id} className="flex items-center gap-2 px-4 py-2">
                 <span className="w-7 shrink-0 text-center text-sm font-semibold tabular-nums" aria-label={`Thứ ${j.position}`}>{j.position}</span>
                 <div className="min-w-0 flex-1">
                   <div className="truncate font-medium">{j.kind === "test" ? "Trang in thử" : j.filename}</div>
-                  <div className="text-xs text-muted">{j.person_name} · {nf(j.pages_estimate)} trang · {timeOfDay(j.created_at)}</div>
+                  <div className="text-xs text-pencil">{j.person_name} · {nf(j.pages_estimate)} trang · {timeOfDay(j.created_at)}</div>
                 </div>
                 <div className="flex shrink-0 items-center">
                   <button className="btn-quiet !min-h-[44px] !min-w-[44px] !px-0" aria-label={`Đưa ${j.filename} lên trước`} disabled={i === 0 || reorder.isPending}
@@ -118,8 +118,8 @@ function MoveSheet({ job, from, printers, onClose }: { job: QueueJob | null; fro
   const targets = printers.filter((p) => !(from && p.agent_id === from.agent_id && p.id === from.printer_id));
   return (
     <Sheet open={!!job} onClose={onClose} title="Chuyển sang máy in khác">
-      <p className="mb-3 truncate text-sm text-muted">{job?.filename}</p>
-      <ul className="-my-1 divide-y divide-line">
+      <p className="mb-3 truncate text-sm text-pencil">{job?.filename}</p>
+      <ul className="-my-1 divide-y divide-rule">
         {targets.map((p) => {
           const other = from && p.agent_id !== from.agent_id;
           const blocked = !!other && !p.online;
@@ -128,14 +128,14 @@ function MoveSheet({ job, from, printers, onClose }: { job: QueueJob | null; fro
               <button className="flex min-h-[52px] w-full items-center justify-between gap-3 text-left disabled:opacity-50" disabled={blocked || move.isPending}
                 onClick={() => move.mutate(p)}>
                 <span className="min-w-0"><span className="block truncate font-medium">{p.name}</span>
-                  <span className="block truncate text-xs text-muted">{p.agent_name}{p.paused ? " · đang tạm dừng" : ""}{blocked ? " · ngoại tuyến" : ""}</span></span>
-                {move.isPending && move.variables === p && <Spinner className="h-4 w-4 text-muted" />}
+                  <span className="block truncate text-xs text-pencil">{p.agent_name}{p.paused ? " · đang tạm dừng" : ""}{blocked ? " · ngoại tuyến" : ""}</span></span>
+                {move.isPending && move.variables === p && <Spinner className="h-4 w-4 text-pencil" />}
               </button>
             </li>
           );
         })}
       </ul>
-      <p className="mt-3 text-xs text-muted">Máy in mới phải hỗ trợ màu, hai mặt và khổ giấy của lệnh này. Máy tính khác chỉ nhận được khi đang trực tuyến.</p>
+      <p className="mt-3 text-xs text-pencil">Máy in mới phải hỗ trợ màu, hai mặt và khổ giấy của lệnh này. Máy tính khác chỉ nhận được khi đang trực tuyến.</p>
     </Sheet>
   );
 }
@@ -150,8 +150,8 @@ export default function QueuePage() {
 
   return (
     <div className="mx-auto max-w-3xl">
-      <PageTitle aside={queue.isFetching && queue.data ? <Spinner className="h-4 w-4 text-muted" /> : undefined}>Hàng chờ</PageTitle>
-      {queue.isLoading && <Spinner className="h-5 w-5 text-muted" />}
+      <PageTitle aside={queue.isFetching && queue.data ? <Spinner className="h-4 w-4 text-pencil" /> : undefined}>Hàng chờ</PageTitle>
+      {queue.isLoading && <Spinner className="h-5 w-5 text-pencil" />}
       {queue.isError && <p role="alert" className="text-sm text-err">{(queue.error as Error).message}</p>}
       {queue.data && list.length === 0 && <Empty title="Chưa có máy in nào">Ghép nối máy tính ở trang Thiết bị.</Empty>}
       <div className="space-y-4">
@@ -160,7 +160,7 @@ export default function QueuePage() {
         ))}
         {idle.length > 0 && (
           <section className="card" aria-label="Máy in không có lệnh chờ">
-            <ul className="divide-y divide-line">
+            <ul className="divide-y divide-rule">
               {idle.map((q) => (
                 <PausableRow key={`${q.agent_id}/${q.printer_id}`} q={q} />
               ))}
@@ -184,7 +184,7 @@ function PausableRow({ q }: { q: PrinterQueue }) {
     <li className="flex items-center gap-3 px-4 py-3">
       <div className="min-w-0 flex-1">
         <div className="truncate font-medium">{q.name}</div>
-        <div className="text-xs text-muted">{q.agent_name} · Không có lệnh chờ</div>
+        <div className="text-xs text-pencil">{q.agent_name} · Không có lệnh chờ</div>
       </div>
       <button className="btn-ghost btn-sm" onClick={() => pause.mutate()} disabled={pause.isPending} aria-label={`Tạm dừng ${q.name}`}>
         <Pause className="h-4 w-4" aria-hidden strokeWidth={1.75} /> Tạm dừng

@@ -99,7 +99,7 @@ export default function ScanPage({ scanners }: { scanners: Scanner[] }) {
             </select>
           </Field>
         ) : (
-          <p className="text-sm"><span className="font-medium">{sc.name}</span> <span className="text-muted">· {sc.agent_name}{offline ? " (ngoại tuyến)" : ""}</span></p>
+          <p className="text-sm"><span className="font-medium">{sc.name}</span> <span className="text-pencil">· {sc.agent_name}{offline ? " (ngoại tuyến)" : ""}</span></p>
         )}
         {sc.sources.length > 1 && (
           <Field label="Đặt giấy ở">
@@ -123,21 +123,21 @@ export default function ScanPage({ scanners }: { scanners: Scanner[] }) {
           {busy ? "Đang quét…" : "Quét"}
         </button>
         {offline && <p role="alert" className="text-sm text-err">Máy tính nối với máy quét đang ngoại tuyến. Hãy bật máy tính ở nhà rồi thử lại.</p>}
-        {!busy && !offline && <p className="text-xs text-muted">Đặt tài liệu úp xuống mặt kính (hoặc xếp vào khay tự động) rồi bấm Quét.</p>}
+        {!busy && !offline && <p className="text-xs text-pencil">Đặt tài liệu úp xuống mặt kính (hoặc xếp vào khay tự động) rồi bấm Quét.</p>}
       </section>
 
       {current && <ResultCard scan={current} onDelete={() => del.mutate(current.id)} onPrint={() => printCopy.mutate(current.id)} printing={printCopy.isPending}
         onAgain={() => setCurrentId(null)} />}
 
       {scans.length > 0 && (
-        <section aria-label="Bản quét gần đây" className="card divide-y divide-line">
-          <h2 className="px-4 pb-2 pt-4 text-base">Bản quét gần đây <span className="text-xs font-normal text-muted">(giữ 24 giờ)</span></h2>
+        <section aria-label="Bản quét gần đây" className="card divide-y divide-rule">
+          <h2 className="px-4 pb-2 pt-4 text-base">Bản quét gần đây <span className="text-xs font-normal text-pencil">(giữ 24 giờ)</span></h2>
           {scans.map((s) => (
             <button key={s.id} onClick={() => setCurrentId(s.id)} aria-current={current?.id === s.id ? "true" : undefined}
               className={cn("flex min-h-[52px] w-full items-center justify-between gap-3 px-4 py-2 text-left", current?.id === s.id && "bg-sunken")}>
               <span className="min-w-0">
                 <span className="block truncate text-sm font-medium">{new Date(s.created_at * 1000).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })} · {s.scanner_name}</span>
-                <span className="block text-xs text-muted">{s.format === "pdf" ? "PDF" : "JPEG"} · {s.options.resolution} dpi{s.size ? ` · ${formatSize(s.size)}` : ""}</span>
+                <span className="block text-xs text-pencil">{s.format === "pdf" ? "PDF" : "JPEG"} · {s.options.resolution} dpi{s.size ? ` · ${formatSize(s.size)}` : ""}</span>
               </span>
               <StateBadge scan={s} />
             </button>
@@ -175,10 +175,10 @@ function ResultCard({ scan, onDelete, onPrint, onAgain, printing }: { scan: Scan
   if (ACTIVE.includes(scan.state)) {
     return (
       <section className="card space-y-3 p-5" aria-live="polite">
-        <div className="flex items-center gap-3"><Spinner className="h-5 w-5 text-accent" />
+        <div className="flex items-center gap-3"><Spinner className="h-5 w-5 text-ink" />
           <div>
             <p className="font-medium">{scan.state === "pending" ? "Đang gửi lệnh tới máy quét…" : "Đang quét…"}</p>
-            <p className="text-xs text-muted">{elapsed} giây · tối đa 3 phút. Đừng mở nắp máy quét cho tới khi xong.</p>
+            <p className="text-xs text-pencil">{elapsed} giây · tối đa 3 phút. Đừng mở nắp máy quét cho tới khi xong.</p>
           </div>
         </div>
         <button className="btn-ghost btn-sm" onClick={onDelete}>Hủy</button>
@@ -192,7 +192,7 @@ function ResultCard({ scan, onDelete, onPrint, onAgain, printing }: { scan: Scan
         <p className="text-sm">{scan.error || "Không rõ lý do."}</p>
         <div className="flex gap-2">
           <button className="btn-ghost btn-sm" onClick={onAgain}>Đóng</button>
-          <button className="btn-quiet btn-sm text-muted" onClick={onDelete}>Xóa</button>
+          <button className="btn-quiet btn-sm text-pencil" onClick={onDelete}>Xóa</button>
         </div>
       </section>
     );
@@ -200,9 +200,9 @@ function ResultCard({ scan, onDelete, onPrint, onAgain, printing }: { scan: Scan
   return (
     <section className="card space-y-4 p-4" aria-label="Kết quả quét">
       <div className="flex justify-center rounded bg-sunken p-3">
-        <img src={scanPreviewUrl(scan.id)} alt="Xem trước bản quét" className="max-h-[420px] w-auto border border-line bg-white shadow-none" />
+        <img src={scanPreviewUrl(scan.id)} alt="Xem trước bản quét" className="max-h-[420px] w-auto border border-rule bg-white shadow-none" />
       </div>
-      <p className="text-center text-xs text-muted">{scan.format === "pdf" ? "PDF" : "JPEG"} · {scan.options.resolution} dpi · {formatSize(scan.size)}</p>
+      <p className="text-center text-xs text-pencil">{scan.format === "pdf" ? "PDF" : "JPEG"} · {scan.options.resolution} dpi · {formatSize(scan.size)}</p>
       <div className="grid grid-cols-2 gap-2">
         <a className="btn-primary" href={scanFileUrl(scan.id)} download={filename}><Download className="h-4 w-4" aria-hidden strokeWidth={1.75} />Tải về</a>
         <button className="btn-ghost" onClick={share} disabled={sharing}><Share2 className="h-4 w-4" aria-hidden strokeWidth={1.75} />Chia sẻ</button>
