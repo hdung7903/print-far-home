@@ -26,7 +26,7 @@ New-Item -ItemType Directory -Path $dst | Out-Null
 try {
     $src = Join-Path $root "agent"
     # robocopy exit codes 0-7 are success
-    robocopy $src $dst /E /XD tests __pycache__ .pytest_cache "*.egg-info" /XF "*.pyc" /NFL /NDL /NJH /NJS /NP | Out-Null
+    robocopy $src $dst /E /XD tests __pycache__ .pytest_cache "*.egg-info" (Join-Path $src "build") /XF "*.pyc" /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy that bai (ma $LASTEXITCODE)" }
     $tar = Join-Path $out "pfh_agent.tar.gz"
     tar -czf $tar -C $stage pfh-agent   # bsdtar ships with Windows 10 1803+
