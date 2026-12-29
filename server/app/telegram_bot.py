@@ -249,7 +249,7 @@ async def _ingest(chat_id: int, p: dict, name: str, save) -> None:
     if not devicetokens.rate_ok(p["owner"]):
         return await send(chat_id, "Bạn gửi quá nhanh (tối đa 10 lần mỗi phút), thử lại sau ít phút.")
     try:
-        up = await routes.ingest_upload(name, p["owner"], save, sniff=True)
+        up = await routes.ingest_upload(name, p["owner"], save, sniff=True, source="telegram")
     except Exception as e:
         if not isinstance(e, (HTTPException, TooBig, TgError)):
             log.warning("telegram ingest failed: %s", type(e).__name__)

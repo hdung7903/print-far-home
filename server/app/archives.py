@@ -70,7 +70,7 @@ def extract(src: Path, outdir: Path, allowed: list[str]) -> dict:
     if res and res.get("ok"):
         return res
     if res and isinstance(res.get("err"), list) and len(res["err"]) == 2 and isinstance(res["err"][1], str):
-        raise HTTPException(400, res["err"][1])
+        raise HTTPException(422 if res["err"][0] == 422 else 400, res["err"][1])
     log.warning("archive worker bad result (rc=%s): stdout=%s stderr=%s", proc.returncode, (stdout or "")[-300:],
                 (stderr or "")[-300:])
     raise HTTPException(400, archivework.MSG_BAD)

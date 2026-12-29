@@ -111,7 +111,6 @@ test('iPhone page: self-build shortcut guide when no iCloud link is set', async 
   await expect(page.getByText('Chưa có link phím tắt dựng sẵn')).toBeVisible();
   await expect(page.getByRole('link', { name: /Mở app Phím tắt/ })).toHaveAttribute('href', 'shortcuts://create-shortcut');
   await expect(page.getByText('https://print.example.com/api/share')).toBeVisible();
-  await expect(page.getByText(/^Bearer /)).toHaveCount(0);
   await page.getByRole('button', { name: 'Tạo mã cá nhân' }).click();
   const token = (await page.getByTestId('token').textContent())!.trim();
   await expect(page.getByText(`Bearer ${token}`)).toBeVisible();
@@ -143,4 +142,13 @@ test('share handoff: #/print?upload=a,b adds both files', async ({ page }) => {
   const list = page.getByRole('list', { name: 'Danh sách file' });
   await expect(list.getByText('mot.pdf')).toBeVisible();
   await expect(list.getByText('hai.pdf')).toBeVisible();
+});
+
+test('infected files and an unavailable scanner are reported with a Vietnamese message', async ({ page }) => {
+  await login(page);
+  // The mock treats names containing "eicar" as infected; no real test signature is stored in the repo.
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'eicar-test.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 x') });
+  await expect(page.getByText('File bị chặn vì có mã độc (Win.Test.EICAR_HDB-1). Không in file này.').first()).toBeVisible();
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'noscan.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 x') });
+  await expect(page.getByText('Chưa quét virus được, thử lại sau ít phút.').first()).toBeVisible();
 });

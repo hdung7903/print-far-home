@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 
-from . import channel, config, proxycheck
+from . import avscan, channel, config, proxycheck
 from .safe_env import safe_env
 
 
@@ -27,8 +27,23 @@ def _admin_access() -> dict:
                 "Đặt ADMIN_PORT=8081, hoặc cài Tailscale và để ADMIN_NETWORKS=tailscale")
 
 
+def _antivirus() -> dict:
+    st = avscan.status()
+    if st["mode"] == "off":
+        return _chk("antivirus", "Quét virus", "warn", "Quét virus: tắt (file tải lên không được quét mã độc)",
+                    "Chạy ClamAV (clamav/clamav:stable) rồi đặt CLAMD_HOST, xem docs/huong-dan.md")
+    label = "bắt buộc" if st["mode"] == "required" else "chỉ cảnh báo"
+    if st["ok"]:
+        extra = f", CSDL {st['db_date']}" if st["db_date"] else ""
+        sigs = f" ({st['signatures']} bản)" if st["signatures"] else ""
+        return _chk("antivirus", "Quét virus", "ok", f"Quét virus: bật ({label}) · {st['version']}{sigs}{extra}")
+    return _chk("antivirus", "Quét virus", "fail" if st["mode"] == "required" else "warn",
+                f"Quét virus: bật ({label}) nhưng lỗi: {st['error']}",
+                "Kiểm tra container clamd đang chạy và CLAMD_HOST / CLAMD_PORT đúng")
+
+
 def run() -> list[dict]:
-    out = []
+    out = [_antivirus()]
     if config.SOFFICE:
         try:
             p = subprocess.run([config.SOFFICE, "--version"], capture_output=True, text=True, timeout=20,

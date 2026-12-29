@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 from pypdf import PageObject, PdfReader, PdfWriter, Transformation
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject
 
 MEDIA_PT = {"A4": (595.276, 841.89), "A5": (419.528, 595.276), "A6": (297.638, 419.528), "B5": (498.898, 708.661),
             "Letter": (612.0, 792.0), "Legal": (612.0, 1008.0), "Executive": (522.0, 756.0)}
@@ -44,6 +45,112 @@ def inspect(path: Path) -> tuple[int, str]:
     except Exception:
         raise _bad()
     return len(r.pages), "landscape" if w > h else "portrait"
+
+
+# ---- active content (CONTRACT-v10 antivirus): nothing below may reach the agent ----
+BAD_ACTIONS = {"/JavaScript", "/Launch", "/SubmitForm", "/ImportData", "/GoToR", "/GoToE", "/Rendition", "/Movie",
+               "/Sound", "/RichMediaExecute"}
+BAD_ANNOTS = {"/FileAttachment", "/RichMedia", "/Screen", "/Movie", "/Sound", "/3D"}
+
+
+def _obj(x):
+    try:
+        return x.get_object()
+    except Exception:
+        return x
+
+
+def _action_bad(a, depth: int = 0) -> bool:
+    a = _obj(a)
+    if isinstance(a, ArrayObject):
+        return any(_action_bad(x, depth + 1) for x in a)
+    if not isinstance(a, DictionaryObject):
+        return False
+    if depth > 20 or a.get("/S") in BAD_ACTIONS or "/JS" in a or "/JavaScript" in a:
+        return True
+    return "/Next" in a and _action_bad(a["/Next"], depth + 1)
+
+
+def _clean_holder(d) -> None:
+    """Drop additional-actions and any dangerous action from an annotation / form field / outline item."""
+    d.pop("/AA", None)
+    if "/A" in d and _action_bad(d["/A"]):
+        del d["/A"]
+    d.pop("/JS", None)
+
+
+def _walk_fields(fields, seen: set) -> None:
+    for ref in list(_obj(fields) or []):
+        d = _obj(ref)
+        if not isinstance(d, DictionaryObject) or id(d) in seen:
+            continue
+        seen.add(id(d))
+        _clean_holder(d)
+        if "/Kids" in d:
+            _walk_fields(d["/Kids"], seen)
+
+
+def _walk_outlines(node, seen: set) -> None:
+    while isinstance(node := _obj(node), DictionaryObject) and id(node) not in seen:
+        seen.add(id(node))
+        _clean_holder(node)
+        if "/First" in node:
+            _walk_outlines(node["/First"], seen)
+        node = node.get("/Next")
+
+
+def sanitize(writer: PdfWriter) -> None:
+    """Strip JavaScript, auto-run / additional actions, Launch/SubmitForm/ImportData/GoToR/GoToE, embedded files, file
+    attachment and rich media annotations and XFA from `writer` (document, page and annotation level). Page content stays."""
+    root = writer._root_object
+    for k in ("/OpenAction", "/AA", "/AF", "/NeedsRendering", "/Collection"):
+        root.pop(k, None)
+    names = _obj(root.get("/Names"))
+    if isinstance(names, DictionaryObject):
+        for k in ("/JavaScript", "/EmbeddedFiles", "/AlternatePresentations", "/Renditions"):
+            names.pop(k, None)
+    form = _obj(root.get("/AcroForm"))
+    if isinstance(form, DictionaryObject):
+        form.pop("/XFA", None)
+        _walk_fields(form.get("/Fields", ArrayObject()), set())
+    if "/Outlines" in root:
+        o = _obj(root["/Outlines"])
+        if isinstance(o, DictionaryObject) and "/First" in o:
+            _walk_outlines(o["/First"], set())
+    for page in writer.pages:
+        page.pop("/AA", None)
+        annots = _obj(page.get("/Annots"))
+        if annots is None:
+            continue
+        keep = ArrayObject()
+        for ref in annots:
+            a = _obj(ref)
+            if isinstance(a, DictionaryObject):
+                if a.get("/Subtype") in BAD_ANNOTS or "/RichMediaContent" in a:
+                    continue
+                _clean_holder(a)
+                a.pop("/EF", None)
+            keep.append(ref)
+        page[NameObject("/Annots")] = keep
+    writer.compress_identical_objects(remove_duplicates=False, remove_unreferenced=True)  # drop the unlinked JS/file objects
+
+
+def sanitize_file(path: Path) -> tuple[int, str]:
+    """Rewrite the PDF at `path` without active content (in place) and return inspect(path)."""
+    reader = open_pdf(path)
+    try:
+        w = PdfWriter(clone_from=reader)
+        sanitize(w)
+        tmp = path.with_name(path.name + ".san.tmp")
+        with tmp.open("wb") as f:
+            w.write(f)
+        tmp.replace(path)
+    except HTTPException:
+        raise
+    except Exception:
+        path.with_name(path.name + ".san.tmp").unlink(missing_ok=True)
+        raise HTTPException(400, "Không xử lý được file PDF (có thể file bị hỏng)")
+    return inspect(path)
 
 
 def select_pages(total: int, page_ranges: str, page_set: str, reverse: bool) -> list[int]:
@@ -128,6 +235,7 @@ def build(src_path: Path, out_path: Path, opts: dict) -> int:
     w = PdfWriter()
     try:
         holder = PdfWriter(clone_from=reader)  # pypdf >= 7 only edits pages attached to a writer
+        sanitize(holder)
         pages = []
         for i in idx:
             p = holder.pages[i]
@@ -160,6 +268,7 @@ def build(src_path: Path, out_path: Path, opts: dict) -> int:
         else:
             for src in pages:
                 w.add_page(src)
+        sanitize(w)
         with out_path.open("wb") as f:
             w.write(f)
         return len(w.pages)

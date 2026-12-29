@@ -41,6 +41,11 @@ def w_inspect(path: str):
     return _guard(pdfprep.inspect, Path(path))
 
 
+def w_sanitize(path: str):
+    """Remove active content from the stored PDF in place, then inspect it -> (pages, orientation)."""
+    return _guard(pdfprep.sanitize_file, Path(path))
+
+
 def w_build(src: str, out: str, opts: dict):
     return _guard(pdfprep.build, Path(src), Path(out), opts)
 

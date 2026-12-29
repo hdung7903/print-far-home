@@ -69,7 +69,7 @@ def test_upload_pdf_preview_delete(client):
     assert c.delete(f"/api/uploads/{u['id']}").json() == {"ok": True}
     assert c.get(f"/api/uploads/{u['id']}").status_code == 404
     assert not list(config.UPLOADS_DIR.glob(f"{u['id']}*"))
-    assert c.post("/api/uploads", files={"file": ("x.exe", b"abc")}).status_code == 400
+    assert c.post("/api/uploads", files={"file": ("x.exe", b"abc")}).status_code == 422
 
 
 def test_upload_image_text_and_expiry(client):

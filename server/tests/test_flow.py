@@ -61,7 +61,7 @@ def test_flow():
         assert upload(c, aid, copies="99").status_code == 200
         assert upload(c, aid, copies="100").status_code == 400
         assert upload(c, aid, page_ranges="a-b").status_code == 400
-        assert upload(c, aid, name="x.exe").status_code == 400
+        assert upload(c, aid, name="x.exe").status_code == 422
         queued = c.get("/api/jobs").json()[0]
         assert queued["status"] == "queued"
 

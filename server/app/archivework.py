@@ -24,6 +24,13 @@ MSG_ENCRYPTED = "File nén có mật khẩu, hãy giải nén trên máy rồi g
 MSG_BAD = "Không đọc được file nén (file hỏng hoặc định dạng không được hỗ trợ)"
 MSG_FORMAT = "File nén không hợp lệ hoặc không hỗ trợ (chỉ ZIP, RAR, 7z)"
 MSG_TOO_BIG = "File nén quá lớn để giải nén trên máy chủ"
+MSG_EXEC = "File chạy được (exe, script…) không được phép in."
+EXEC_EXTS = {".exe", ".scr", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jse", ".hta", ".jar", ".apk", ".msi", ".lnk",
+             ".iso", ".com", ".dll"}
+# MZ/PE, ELF, Mach-O (thin and fat, both byte orders; CAFEBABE is also a Java class), "#!" scripts, Windows .lnk header
+EXEC_MAGICS = (b"MZ", b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe",
+               b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf", b"\xbe\xba\xfe\xca", b"\xbf\xba\xfe\xca", b"#!",
+               b"L\x00\x00\x00\x01\x14\x02\x00")
 MSG_SFX = "File nén tự giải nén (.exe) không hỗ trợ, hãy nén lại bằng ZIP/RAR/7z thường"
 MSG_REST_SKIPPED = "file nén quá lớn, phần còn lại bị bỏ qua"
 MSG_NAME_BAD = "tên file không đọc được"
@@ -40,10 +47,21 @@ _CRYPT = re.compile(r"passphrase|password|encrypt", re.I)
 _CHILDREN: list[subprocess.Popen] = []
 
 
+def is_exec_name(name: str) -> bool:
+    """File name ending in an executable/script extension (so also "hoa-don.pdf.exe")."""
+    return Path(name.strip().rstrip(". ")).suffix.lower() in EXEC_EXTS
+
+
+def is_exec_head(head: bytes) -> bool:
+    """True when the first bytes of a file say it is an executable or script, whatever its name claims."""
+    return head.startswith(EXEC_MAGICS)
+
+
 class Abort(Exception):
-    def __init__(self, detail: str):
+    def __init__(self, detail: str, status: int = 400):
         super().__init__(detail)
         self.detail = detail
+        self.status = status
 
 
 def _kill(proc: subprocess.Popen) -> None:
@@ -375,6 +393,8 @@ def run(src: str, outdir: Path, allowed: set[str], max_entries: int, max_files: 
         name = display_name(raw)
         if not name:
             continue
+        if is_exec_name(name):
+            raise Abort(MSG_EXEC, 422)  # one runnable member blocks the whole archive
         ext = Path(name).suffix.lower()
         if hard:
             skipped.append({"name": name, "reason": "liên kết (không phải file thật)"})
@@ -524,7 +544,7 @@ def main(argv: list[str]) -> int:
         res = run(src, Path(outdir), set(allowed), int(max_entries), int(max_files), int(per_file), int(total_cap),
                   float(timeout), set(office_ext), int(max_office), stream_cap=int(stream_cap))
     except Abort as e:
-        res = {"err": [400, e.detail]}
+        res = {"err": [e.status, e.detail]}
     except MemoryError:
         res = {"err": [400, MSG_BAD]}
     except Exception as e:

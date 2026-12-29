@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import agent_ws, archives, audit, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, jobqueue, linkimport, monitor, notify, officeprep, pairing, pdfprep, pdfwork, passkeys, people, policy, printerstatus, uploads, webpush
+from . import agent_ws, archives, archivework, audit, avscan, agentupdate, auth, channel, config, convert, db, devicetokens, hub, hubchecks, jobqueue, linkimport, monitor, notify, officeprep, pairing, pdfprep, pdfwork, passkeys, people, policy, printerstatus, uploads, webpush
 
 log = logging.getLogger("pfh.routes")
 router = APIRouter()
@@ -569,6 +569,8 @@ def _upload_row(upload_id: str, p: dict):
 
 
 def _check_ext(ext: str) -> None:
+    if ext in archivework.EXEC_EXTS:
+        raise HTTPException(422, archivework.MSG_EXEC)
     if ext not in convert.allowed_extensions():
         if ext in convert.OFFICE_EXT:
             raise HTTPException(400, "Server chưa cài LibreOffice nên không in được file này. Hãy xuất PDF trước.")
@@ -576,7 +578,7 @@ def _check_ext(ext: str) -> None:
 
 
 async def ingest_upload(filename: str | None, owner: str, save, spp: bool = False, sniff: bool = False,
-                        allow_archive: bool = True) -> dict:
+                        allow_archive: bool = True, source: str = "upload") -> dict:
     """Shared upload pipeline: `save(dest) -> size` stores the raw bytes, then quota, convert, inspect, DB row.
     sniff=True: when the extension is unusable, infer it from the file's magic bytes."""
     filename = convert.safe_name(filename)
@@ -589,6 +591,11 @@ async def ingest_upload(filename: str | None, owner: str, save, spp: bool = Fals
     out = uploads.pdf_path(upload_id)
     try:
         in_size = await save(part)
+        with part.open("rb") as f:
+            if archivework.is_exec_head(f.read(16)):  # MZ/ELF/Mach-O/#!/.lnk, whatever the name says
+                audit.log(owner, "exec_block", filename)
+                raise HTTPException(422, archivework.MSG_EXEC)
+        await avscan.scan(part, filename, source, owner)  # BEFORE sniffing, conversion or extraction
         if ext not in convert.allowed_extensions():
             guess = await asyncio.to_thread(linkimport.sniff_ext, part) if sniff else None
             if guess:
@@ -606,7 +613,7 @@ async def ingest_upload(filename: str | None, owner: str, save, spp: bool = Fals
             office = await officeprep.ingest(tmp, ext, out, upload_id, spp)
         else:
             await convert.to_pdf(tmp, ext, out, spp)
-        pages, orient = await convert.run_pdf(pdfwork.w_inspect, str(out))
+        pages, orient = await convert.run_pdf(pdfwork.w_sanitize, str(out))  # strips active content, then inspects
         uploads.make_room(out.stat().st_size)  # real size of the converted PDF
     except BaseException:
         uploads.remove_upload_files(upload_id)
@@ -645,8 +652,13 @@ async def _ingest_archive(src: Path, filename: str, owner: str, spp: bool) -> di
                 fp.replace(dest)
                 return size
             try:
-                ups.append(await ingest_upload(f["name"], owner, save, spp, allow_archive=False))
+                ups.append(await ingest_upload(f["name"], owner, save, spp, allow_archive=False, source="archive"))
             except HTTPException as e:
+                if e.status_code in (422, 503):  # infected / runnable / cannot scan: block the whole archive
+                    for u in ups:
+                        uploads.remove_upload_files(u["id"])
+                        db.x("DELETE FROM uploads WHERE id=?", (u["id"],))
+                    raise
                 skipped.append({"name": f["name"], "reason": str(e.detail)})
             except Exception as e:  # noqa: BLE001 - one broken member must not lose the others
                 log.warning("archive member %r failed: %s: %s", f["name"], type(e).__name__, e)
@@ -689,7 +701,7 @@ def _import_semaphore() -> asyncio.Semaphore:
     return _import_sem.setdefault(loop, asyncio.Semaphore(IMPORT_CONCURRENCY))
 
 
-async def import_from_url(url: str, owner: str) -> dict:
+async def import_from_url(url: str, owner: str, source: str = "link") -> dict:
     """Download a share link (SSRF-safe) and push it through the normal upload pipeline."""
     url = url.strip()
     linkimport.check_url(url)
@@ -703,7 +715,7 @@ async def import_from_url(url: str, owner: str) -> dict:
         async def save(dest: Path) -> int:
             raw.replace(dest)
             return info.size
-        return await ingest_upload(info.filename, owner, save)
+        return await ingest_upload(info.filename, owner, save, source=source)
     finally:
         raw.unlink(missing_ok=True)
 
@@ -800,7 +812,7 @@ async def share(request: Request, file: UploadFile | None = File(None), url: str
             raise HTTPException(400, "Không có file hoặc link nào để in")
     _rate_limit(owner)
     if file is not None and file.filename:
-        upload = await ingest_upload(file.filename, owner, _file_saver(file), sniff=True)
+        upload = await ingest_upload(file.filename, owner, _file_saver(file), sniff=True, source="share")
     else:
         upload = await import_from_url(link, owner)
     ids = [upload["id"]] + [u["id"] for u in (upload.get("archive") or {}).get("uploads", [])]
@@ -1323,6 +1335,11 @@ async def dashboard(month: str | None = None):
         return await asyncio.to_thread(monitor.dashboard, None, month)
     except jobqueue.QueueError as e:
         raise HTTPException(e.code, e.msg)
+
+
+@admin_only.get("/api/settings/antivirus")
+async def antivirus_status():
+    return await asyncio.to_thread(avscan.status)
 
 
 class TelegramBody(BaseModel):

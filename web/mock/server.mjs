@@ -614,10 +614,17 @@ const handler = (channel) => async (req, res) => {
     if (d.printer_id === "Brother DCP") setTimeout(() => { tj.status = "failed"; tj.updated_at = now(); tj.message = "SumatraPDF không gửi được trang nào vào hàng đợi in của Windows — kiểm tra driver máy in (Chẩn đoán) hoặc in thử từ Windows"; }, 800);
     return send(res, 200, { job: pub(tj) });
   }
+  // Antivirus (clamd) demo: admin status, and uploads named *eicar*/*virus* are "infected", *.exe/.bat/... are runnable files.
+  if (p === "/api/settings/antivirus" && req.method === "GET") return send(res, 200, process.env.MOCK_AV === "off"
+    ? { mode: "off", enabled: false, host: "", ok: null, version: "", signatures: null, db_date: "", error: "" }
+    : { mode: "required", enabled: true, host: "clamav:3310", ok: true, version: "ClamAV 1.4.1", signatures: 27500, db_date: "Mon Dec 29 07:25:18 2026", error: "" });
   if (p === "/api/uploads" && req.method === "POST") {
     const buf = await body(req);
     const txt = buf.toString("latin1");
     const fn = Buffer.from((txt.match(/filename="([^"]*)"/) ?? [])[1] ?? "file", "latin1").toString("utf8");
+    if (/eicar|virus/i.test(fn)) return send(res, 422, { detail: "File bị chặn vì có mã độc (Win.Test.EICAR_HDB-1). Không in file này." });
+    if (/\.(exe|scr|bat|cmd|ps1|vbs|jse?|hta|jar|apk|msi|lnk|iso|com|dll)$/i.test(fn)) return send(res, 422, { detail: "File chạy được (exe, script…) không được phép in." });
+    if (/noscan/i.test(fn)) return send(res, 503, { detail: "Chưa quét virus được, thử lại sau ít phút." });
     const single = /name="single_page_sheets"\r\n\r\ntrue/.test(txt);
     await new Promise((r) => setTimeout(r, 800));
     const up = mkUpload(fn, buf.length);

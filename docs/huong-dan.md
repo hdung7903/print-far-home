@@ -22,6 +22,54 @@ Trong **Cài đặt**, mục chính sách in cho phép đặt in đen trắng, i
 
 Để bật bot, mở Telegram và nhắn `@BotFather`, dùng `/newbot`, làm theo hướng dẫn và sao chép token. Dán token trong **Cài đặt → Telegram** và lưu. Có thể cấu hình chat nhận cảnh báo rồi dùng nút thử thông báo. Người dùng liên kết tài khoản bằng cách chọn **Kết nối Telegram** trên web, mở bot và gửi lệnh `/start` kèm mã mà web cung cấp. Bot hỗ trợ nhận file để gửi in; job chờ duyệt sẽ báo kết quả qua Telegram.
 
+### Quét virus bằng ClamAV
+
+Hub quét mã độc **mọi file được nhận**, dù đến từ tải lên trực tiếp, dán link, bot Telegram hay Chia sẻ, **trước** khi chuyển đổi hoặc giải nén. Với file nén, hub quét cả file nén lẫn từng file bên trong; chỉ cần một file nhiễm thì cả file nén bị chặn. File nhiễm bị xoá ngay, người gửi thấy "File bị chặn vì có mã độc (<tên mẫu>). Không in file này.", hub ghi nhật ký (hành động `av_block`) và gửi cảnh báo Telegram/push cho quản trị.
+
+Hub không cài ClamAV trong image. ClamAV chạy ở một container riêng (`clamav/clamav:stable`), hub nói chuyện với nó qua TCP (giao thức INSTREAM của `clamd`).
+
+**Chạy clamd cạnh hub trên Coolify**
+
+1. Trong cùng project/environment với hub, thêm một resource mới: **Docker Image** `clamav/clamav:stable`, đặt tên dễ nhớ, ví dụ `clamav`. Không mở cổng ra ngoài (không gắn domain, không publish cổng 3310); hub và clamd phải ở **cùng mạng Docker** (cùng destination/network trong Coolify, chọn "Connect to Predefined Network" cho cả hai nếu cần).
+2. Thêm volume bền vững gắn vào `/var/lib/clamav` để khỏi tải lại cơ sở dữ liệu mẫu virus (khoảng 300 MB) mỗi lần khởi động lại.
+3. Cấp tối thiểu khoảng **1,2 GB RAM** cho container (clamd nạp toàn bộ cơ sở dữ liệu vào bộ nhớ; còn dư thì cập nhật cơ sở dữ liệu mượt hơn). Lần chạy đầu mất vài phút để tải mẫu và nạp, healthcheck xanh khi clamd sẵn sàng.
+4. Đặt biến môi trường cho container clamav: `CLAMD_CONF_StreamMaxLength=100M`, `CLAMD_CONF_MaxFileSize=100M`, `CLAMD_CONF_MaxScanSize=400M`. `StreamMaxLength` phải **lớn hơn hoặc bằng** `MAX_UPLOAD_MB` của hub (mặc định hub 50 MB, clamd mặc định 25 MB nên bắt buộc tăng); file vượt giới hạn này bị clamd từ chối và hub coi là **không quét được** (chặn, không bao giờ coi là sạch).
+5. Trong biến môi trường của **hub**, đặt `CLAMD_HOST` bằng tên container trong mạng Docker (xem tên nội bộ của resource trên Coolify, thường dạng `<uuid>` hoặc tên bạn đặt) và, nếu cần, `CLAMD_PORT=3310`, rồi triển khai lại hub.
+
+Tương đương bằng docker compose:
+
+```yaml
+services:
+  clamav:
+    image: clamav/clamav:stable
+    restart: unless-stopped
+    environment:
+      CLAMD_CONF_StreamMaxLength: 100M
+      CLAMD_CONF_MaxFileSize: 100M
+      CLAMD_CONF_MaxScanSize: 400M
+    volumes:
+      - clamav-db:/var/lib/clamav
+  hub:
+    environment:
+      CLAMD_HOST: clamav
+volumes:
+  clamav-db:
+```
+
+**Biến môi trường của hub**
+
+| Biến | Mặc định | Ý nghĩa |
+| --- | --- | --- |
+| `CLAMD_HOST` | (trống) | Tên máy hoặc IP của clamd. Để trống thì không quét. |
+| `CLAMD_PORT` | `3310` | Cổng TCP của clamd. |
+| `AV_MODE` | `required` nếu có `CLAMD_HOST`, ngược lại `off` | `off`: không quét. `warn`: quét, nếu clamd lỗi thì vẫn cho qua nhưng ghi nhật ký cảnh báo (`av_warn`). `required`: quét, nếu clamd lỗi thì từ chối file với "Chưa quét virus được, thử lại sau ít phút." (HTTP 503) và xoá file. File nhiễm luôn bị chặn ở `warn` và `required`. |
+| `AV_TIMEOUT` | `120` | Số giây tối đa cho mỗi lần quét. |
+| `AV_CONCURRENCY` | `4` | Số lần quét chạy song song tối đa. |
+
+Quản trị xem trạng thái ở **Thiết bị** ("Quét virus: bật/tắt", phiên bản clamd, ngày cơ sở dữ liệu mẫu hoặc lỗi kết nối) và trong **Chẩn đoán** của máy cục bộ. Nên đặt cảnh báo nếu cơ sở dữ liệu quá cũ: container clamav tự chạy `freshclam` mỗi ngày.
+
+Ngoài ClamAV, hub luôn chặn file chạy được theo **nội dung** (không tin đuôi file): MZ/PE (.exe, .dll), ELF, Mach-O, script bắt đầu bằng `#!`, lối tắt Windows `.lnk`, cùng tên có đuôi `.exe .scr .bat .cmd .ps1 .vbs .js .jse .hta .jar .apk .msi .lnk .iso .com .dll` (kể cả dạng `hoa-don.pdf.exe`), trong cả file tải lên lẫn file trong file nén, với thông báo "File chạy được (exe, script…) không được phép in." Mọi PDF lưu trên hub và PDF gửi tới máy in đều được gỡ nội dung chủ động (JavaScript, tự chạy khi mở, Launch, SubmitForm, ImportData, GoToR/GoToE, file đính kèm, RichMedia, XFA); nội dung các trang giữ nguyên.
+
 ### Sao lưu, khôi phục và cập nhật agent
 
 Sao lưu volume `/data` định kỳ và giữ bản sao ở nơi an toàn. Khi khôi phục, dừng hub, phục hồi dữ liệu vào volume đó rồi khởi động lại hub.
